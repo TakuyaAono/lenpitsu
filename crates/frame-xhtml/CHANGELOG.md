@@ -1,0 +1,11 @@
+# Changelog
+
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and version numbers follow [Semantic Versioning](https://semver.org/).
+Tags are `frame-xhtml-v<version>`.
+
+## [Unreleased]
+
+### Added
+- Writes a page of positioned text, shapes and images as fixed-layout XHTML (text stays text)
+- Horizontal text runs (baseline aligned), single vertical characters in cells (including tate-chu-yoko), SVG paths and images
+- CSS for embedding fonts

@@ -1,0 +1,238 @@
+//! Export to PDF (pdf-writer; fonts are subset with subsetter).
+
+use std::collections::BTreeMap;
+
+use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
+use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
+
+use crate::{Color, Document, GlyphRun, Item, glyph_advance};
+
+/// Glyphs used per font, and the characters they stand for.
+#[derive(Default)]
+struct FontUse {
+    glyphs: BTreeMap<u16, String>,
+}
+
+fn collect_run(uses: &mut [FontUse], run: &GlyphRun) {
+    for g in &run.glyphs {
+        let e = uses[run.font].glyphs.entry(g.id).or_default();
+        if e.is_empty() {
+            *e = g.text.clone();
+        }
+    }
+}
+
+/// Turns a document into PDF.
+pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
+    let mut uses: Vec<FontUse> = doc.fonts.iter().map(|_| FontUse::default()).collect();
+    for page in &doc.pages {
+        for item in &page.items {
+            match item {
+                Item::Glyphs(r) => collect_run(&mut uses, r),
+                Item::Cell(c) => collect_run(&mut uses, &c.run),
+                _ => {}
+            }
+        }
+    }
+
+    let mut alloc = Ref::new(1);
+    let catalog_id = alloc.bump();
+    let tree_id = alloc.bump();
+    let info_id = alloc.bump();
+    let mut pdf = Pdf::new();
+
+    // Fonts
+    let mut font_refs: Vec<Option<Ref>> = vec![None; doc.fonts.len()];
+    let mut remappers: Vec<subsetter::GlyphRemapper> = Vec::new();
+    for (fi, (font, u)) in doc.fonts.iter().zip(&uses).enumerate() {
+        let mut remapper = subsetter::GlyphRemapper::new();
+        if u.glyphs.is_empty() {
+            remappers.push(remapper);
+            continue;
+        }
+        for &g in u.glyphs.keys() {
+            remapper.remap(g);
+        }
+        let face = font.face().ok_or("フォントを読めない")?;
+        let upem = f32::from(face.units_per_em());
+        let is_cff = face.tables().cff.is_some();
+        let subset = subsetter::subset(&font.data, font.index, &remapper).map_err(|e| format!("部分埋め込み: {e:?}"))?;
+        let compressed = miniz_compress(&subset);
+
+        let type0 = alloc.bump();
+        let cid = alloc.bump();
+        let descriptor = alloc.bump();
+        let file = alloc.bump();
+        let cmap = alloc.bump();
+        font_refs[fi] = Some(type0);
+
+        let ps_name = face
+            .names()
+            .into_iter()
+            .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME && n.is_unicode())
+            .and_then(|n| n.to_string())
+            .unwrap_or_else(|| format!("Font{fi}"));
+        let base = format!("{}+{}", subset_tag(fi), ps_name.replace(' ', ""));
+
+        pdf.type0_font(type0)
+            .base_font(Name(base.as_bytes()))
+            .encoding_predefined(Name(b"Identity-H"))
+            .descendant_font(cid)
+            .to_unicode(cmap);
+
+        let mut c = pdf.cid_font(cid);
+        c.subtype(if is_cff { CidFontType::Type0 } else { CidFontType::Type2 })
+            .base_font(Name(base.as_bytes()))
+            .system_info(SystemInfo { registry: Str(b"Adobe"), ordering: Str(b"Identity"), supplement: 0 })
+            .font_descriptor(descriptor)
+            .default_width(0.0);
+        if !is_cff {
+            c.cid_to_gid_map_predefined(Name(b"Identity"));
+        }
+        {
+            let mut w = c.widths();
+            for &g in u.glyphs.keys() {
+                let new = remapper.get(g).unwrap_or(0);
+                let adv = face.glyph_hor_advance(ttf_parser::GlyphId(g)).map(f32::from).unwrap_or(0.0);
+                w.consecutive(new, [adv / upem * 1000.0]);
+            }
+        }
+        c.finish();
+
+        let bbox = face.global_bounding_box();
+        let s = |v: i16| f32::from(v) / upem * 1000.0;
+        let mut d = pdf.font_descriptor(descriptor);
+        d.name(Name(base.as_bytes()))
+            .flags(FontFlags::NON_SYMBOLIC)
+            .bbox(Rect::new(s(bbox.x_min), s(bbox.y_min), s(bbox.x_max), s(bbox.y_max)))
+            .italic_angle(0.0)
+            .ascent(s(face.ascender()))
+            .descent(s(face.descender()))
+            .cap_height(s(face.capital_height().unwrap_or(face.ascender())))
+            .stem_v(80.0);
+        if is_cff {
+            d.font_file3(file);
+        } else {
+            d.font_file2(file);
+        }
+        d.finish();
+        let mut st = pdf.stream(file, &compressed);
+        st.filter(Filter::FlateDecode);
+        if is_cff {
+            st.pair(Name(b"Subtype"), Name(b"OpenType"));
+        }
+        st.finish();
+
+        let mut um = UnicodeCmap::new(Name(b"Custom"), SystemInfo {
+            registry: Str(b"Adobe"),
+            ordering: Str(b"UCS"),
+            supplement: 0,
+        });
+        for (&g, text) in &u.glyphs {
+            if !text.is_empty() {
+                um.pair_with_multiple(remapper.get(g).unwrap_or(0), text.chars());
+            }
+        }
+        let um = um.finish();
+        pdf.cmap(cmap, um.as_slice());
+        remappers.push(remapper);
+    }
+
+    // Pages
+    let mut page_ids = Vec::new();
+    for page in &doc.pages {
+        let page_id = alloc.bump();
+        let content_id = alloc.bump();
+        page_ids.push(page_id);
+        let h = page.height;
+        let mut content = Content::new();
+        for item in &page.items {
+            match item {
+                Item::Glyphs(r) => write_run(&mut content, doc, &remappers, r, h),
+                Item::Cell(c) => write_run(&mut content, doc, &remappers, &c.run, h),
+                Item::Line { x1, y1, x2, y2, width, color } => {
+                    set_stroke(&mut content, *color);
+                    content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
+                }
+                Item::Rect { x, y, w, h: rh, stroke, fill } => {
+                    if let Some(f) = fill {
+                        content.set_fill_rgb(f32::from(f.0) / 255.0, f32::from(f.1) / 255.0, f32::from(f.2) / 255.0);
+                        content.rect(*x, h - y - rh, *w, *rh).fill_nonzero();
+                    }
+                    if let Some((c, lw)) = stroke {
+                        set_stroke(&mut content, *c);
+                        content.set_line_width(*lw).rect(*x, h - y - rh, *w, *rh).stroke();
+                    }
+                }
+            }
+        }
+        let data = miniz_compress(&content.finish().into_vec());
+        pdf.stream(content_id, &data).filter(Filter::FlateDecode);
+        let mut p = pdf.page(page_id);
+        p.media_box(Rect::new(0.0, 0.0, page.width, page.height)).parent(tree_id).contents(content_id);
+        let mut res = p.resources();
+        let mut fonts = res.fonts();
+        for (i, r) in font_refs.iter().enumerate() {
+            if let Some(r) = r {
+                fonts.pair(Name(format!("F{i}").as_bytes()), *r);
+            }
+        }
+        fonts.finish();
+        res.finish();
+        p.finish();
+    }
+    pdf.pages(tree_id).kids(page_ids.iter().copied()).count(page_ids.len() as i32);
+    pdf.catalog(catalog_id).pages(tree_id);
+    pdf.document_info(info_id).title(TextStr(&doc.title)).producer(TextStr("Renpitsu (pw-page)"));
+    Ok(pdf.finish())
+}
+
+fn set_stroke(c: &mut Content, color: Color) {
+    c.set_stroke_rgb(f32::from(color.0) / 255.0, f32::from(color.1) / 255.0, f32::from(color.2) / 255.0);
+}
+
+fn write_run(content: &mut Content, doc: &Document, remappers: &[subsetter::GlyphRemapper], run: &GlyphRun, h: f32) {
+    if run.glyphs.is_empty() {
+        return;
+    }
+    let Some(face) = doc.fonts[run.font].face() else { return };
+    let remap = &remappers[run.font];
+    let c = run.color;
+    content.begin_text();
+    content.set_fill_rgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0);
+    content.set_font(Name(format!("F{}", run.font).as_bytes()), run.size);
+    let x0 = run.glyphs[0].x;
+    content.set_text_matrix([run.hscale, 0.0, 0.0, 1.0, x0, h - run.baseline]);
+    let mut pos = content.show_positioned();
+    let mut items = pos.items();
+    let mut pen = x0;
+    for g in &run.glyphs {
+        let dx = g.x - pen;
+        if dx.abs() > 0.001 {
+            // Numbers in TJ are in units of 1/1000 em, and positive values move back to the left
+            items.adjust(-dx / (run.size * run.hscale) * 1000.0);
+        }
+        let id = remap.get(g.id).unwrap_or(0);
+        items.show(Str(&id.to_be_bytes()));
+        pen = g.x + glyph_advance(&face, g.id, run.size) * run.hscale;
+    }
+    items.finish();
+    pos.finish();
+    content.end_text();
+}
+
+/// Name prefix of a subset font (6 uppercase letters).
+fn subset_tag(i: usize) -> String {
+    let mut n = i as u32 * 7919 + 12345;
+    (0..6)
+        .map(|_| {
+            let c = (b'A' + (n % 26) as u8) as char;
+            n /= 26;
+            c
+        })
+        .collect()
+}
+
+fn miniz_compress(data: &[u8]) -> Vec<u8> {
+    miniz_oxide::deflate::compress_to_vec_zlib(data, 6)
+}

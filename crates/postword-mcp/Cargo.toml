@@ -1,0 +1,10 @@
+[package]
+name = "postword-mcp"
+version = "0.1.0"
+description = "Renpitsu: stdio relay that connects MCP clients to the running app"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

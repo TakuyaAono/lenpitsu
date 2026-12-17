@@ -1,0 +1,12 @@
+[package]
+name = "frame-xhtml"
+version = "0.1.0"
+description = "Write laid-out pages (positioned text, shapes, images) as EPUB 3 fixed-layout XHTML with real, selectable text"
+readme = "README.md"
+keywords = ["epub", "fixed-layout", "xhtml", "typesetting"]
+categories = ["text-processing", "encoding"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

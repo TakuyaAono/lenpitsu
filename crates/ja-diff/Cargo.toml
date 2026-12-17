@@ -1,0 +1,9 @@
+[package]
+name = "ja-diff"
+version = "0.1.0"
+description = "Character-level diff for Japanese text, grouped into phrase-sized hunks for display"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

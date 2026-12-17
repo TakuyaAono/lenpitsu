@@ -1,0 +1,98 @@
+//! Page images (tiny-skia). Glyph outlines are read with ttf-parser.
+
+use std::collections::HashMap;
+
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
+
+use crate::{Color, Document, GlyphRun, Item};
+
+struct Outline(PathBuilder);
+
+impl ttf_parser::OutlineBuilder for Outline {
+    fn move_to(&mut self, x: f32, y: f32) {
+        self.0.move_to(x, y);
+    }
+    fn line_to(&mut self, x: f32, y: f32) {
+        self.0.line_to(x, y);
+    }
+    fn quad_to(&mut self, x1: f32, y1: f32, x: f32, y: f32) {
+        self.0.quad_to(x1, y1, x, y);
+    }
+    fn curve_to(&mut self, x1: f32, y1: f32, x2: f32, y2: f32, x: f32, y: f32) {
+        self.0.cubic_to(x1, y1, x2, y2, x, y);
+    }
+    fn close(&mut self) {
+        self.0.close();
+    }
+}
+
+fn paint(c: Color) -> Paint<'static> {
+    let mut p = Paint::default();
+    p.set_color_rgba8(c.0, c.1, c.2, 255);
+    p.anti_alias = true;
+    p
+}
+
+type Cache = HashMap<(usize, u16), Option<tiny_skia::Path>>;
+
+fn draw_run(pm: &mut Pixmap, doc: &Document, cache: &mut Cache, run: &GlyphRun, scale: f32) {
+    let font = &doc.fonts[run.font];
+    let Some(face) = font.face() else { return };
+    let upem = f32::from(face.units_per_em());
+    let s = run.size / upem;
+    let p = paint(run.color);
+    for g in &run.glyphs {
+        let path = cache.entry((run.font, g.id)).or_insert_with(|| {
+            let mut o = Outline(PathBuilder::new());
+            face.outline_glyph(ttf_parser::GlyphId(g.id), &mut o)?;
+            o.0.finish()
+        });
+        if let Some(path) = path {
+            // Glyph coordinates (y up, font units) → page (y down, pt) → pixels
+            let t = Transform::from_row(s * run.hscale, 0.0, 0.0, -s, g.x, run.baseline).post_scale(scale, scale);
+            pm.fill_path(path, &p, FillRule::Winding, t, None);
+        }
+    }
+}
+
+/// Draws one page. `dpi` is the resolution (at 72, 1pt = 1px).
+pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
+    let pg = doc.pages.get(page)?;
+    let scale = dpi / 72.0;
+    let mut pm = Pixmap::new((pg.width * scale).ceil() as u32, (pg.height * scale).ceil() as u32)?;
+    pm.fill(tiny_skia::Color::WHITE);
+    let mut cache = Cache::new();
+    let ts = Transform::from_scale(scale, scale);
+    for item in &pg.items {
+        match item {
+            Item::Glyphs(r) => draw_run(&mut pm, doc, &mut cache, r, scale),
+            Item::Cell(c) => draw_run(&mut pm, doc, &mut cache, &c.run, scale),
+            Item::Line { x1, y1, x2, y2, width, color } => {
+                let mut pb = PathBuilder::new();
+                pb.move_to(*x1, *y1);
+                pb.line_to(*x2, *y2);
+                if let Some(path) = pb.finish() {
+                    let st = Stroke { width: *width, ..Stroke::default() };
+                    pm.stroke_path(&path, &paint(*color), &st, ts, None);
+                }
+            }
+            Item::Rect { x, y, w, h, stroke, fill } => {
+                let Some(rect) = tiny_skia::Rect::from_xywh(*x, *y, *w, *h) else { continue };
+                let path = PathBuilder::from_rect(rect);
+                if let Some(f) = fill {
+                    pm.fill_path(&path, &paint(*f), FillRule::Winding, ts, None);
+                }
+                if let Some((c, lw)) = stroke {
+                    let st = Stroke { width: *lw, ..Stroke::default() };
+                    pm.stroke_path(&path, &paint(*c), &st, ts, None);
+                }
+            }
+        }
+    }
+    Some(pm)
+}
+
+/// Turns one page into PNG.
+pub fn render_png(doc: &Document, page: usize, dpi: f32) -> Option<Vec<u8>> {
+    render_page(doc, page, dpi)?.encode_png().ok()
+}

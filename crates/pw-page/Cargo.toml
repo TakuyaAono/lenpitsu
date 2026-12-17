@@ -1,0 +1,17 @@
+[package]
+name = "pw-page"
+version = "0.1.0"
+description = "Renpitsu: common laid-out page format and output to PDF, raster images and fixed-layout XHTML"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+frame-xhtml.workspace = true
+miniz_oxide.workspace = true
+pdf-writer.workspace = true
+rustybuzz.workspace = true
+subsetter.workspace = true
+tiny-skia.workspace = true
+ttf-parser.workspace = true

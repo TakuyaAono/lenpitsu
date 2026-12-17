@@ -1,0 +1,10 @@
+[package]
+name = "pw-core"
+version = "0.1.0"
+description = "Renpitsu: commands, proposal queue, AI permissions and operation log"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

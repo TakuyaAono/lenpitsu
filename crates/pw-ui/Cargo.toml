@@ -1,0 +1,10 @@
+[package]
+name = "pw-ui"
+version = "0.1.0"
+description = "Renpitsu: egui widgets for the application frame (ribbon, panels, dialogs)"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

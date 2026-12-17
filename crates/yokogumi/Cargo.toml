@@ -1,0 +1,14 @@
+[package]
+name = "yokogumi"
+version = "0.1.0"
+description = "Japanese horizontal typesetting (line breaking with kinsoku, punctuation spacing, justification, ruby) following JIS X 4051 / jlreq"
+readme = "README.md"
+keywords = ["japanese", "typesetting", "kinsoku", "jlreq", "ruby"]
+categories = ["text-processing"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+rustybuzz.workspace = true
+unicode-segmentation.workspace = true

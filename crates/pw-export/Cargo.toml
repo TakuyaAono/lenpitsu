@@ -1,0 +1,10 @@
+[package]
+name = "pw-export"
+version = "0.1.0"
+description = "Renpitsu: export to docx, Markdown and manuscript-paper PDF"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

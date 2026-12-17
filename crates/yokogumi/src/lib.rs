@@ -1,0 +1,1140 @@
+//! # yokogumi
+//!
+//! Horizontal typesetting of Japanese, guided by JIS X 4051 and "Requirements for Japanese Text Layout"
+//! (jlreq).
+//!
+//! - Punctuation (brackets, commas, full stops, middle dots) is treated as "half-em character + space", and
+//!   the space between consecutive ones is reduced by the rules (for example, 「。」」 drops the space after the
+//!   full stop, and 「」「」 has half an em). The space after a closing bracket, comma or full stop at the end of
+//!   a line is dropped
+//! - A quarter em between Japanese and Latin text (shrinks to an eighth, stretches to a half)
+//! - Line breaking keeps kinsoku (characters that must not start or end a line, sequences that must not be
+//!   split), **squeezes in first**, and pushes out if that is not possible
+//! - Line adjustment (justification) shrinks in the order "spaces of punctuation → between Japanese and Latin
+//!   text, and between Latin words", and stretches in the order "between Japanese and Latin text, and between
+//!   Latin words → character spacing (evenly)", **uniformly within the line**
+//! - Ruby is group ruby (centered on the base characters, distributed 1:2:1 to match the longer side)
+//! - Paragraphs are set at constant line spacing and divided into pages (a heading stays with the next
+//!   paragraph)
+//!
+//! Shaping is left to rustybuzz (OpenType GSUB/GPOS). The output is a sequence of glyph IDs and positions
+//! ([`Page`]). It does not draw or make PDF (the caller does that).
+
+mod class;
+
+use std::ops::Range;
+use std::sync::Arc;
+
+use rustybuzz::{Face, Feature, UnicodeBuffer};
+use unicode_segmentation::UnicodeSegmentation;
+
+pub use class::{Class, OBJECT, classify};
+
+// ---------------------------------------------------------------------------
+// Fonts
+
+/// Font (data, and index in the collection).
+#[derive(Clone)]
+pub struct Font {
+    data: Arc<Vec<u8>>,
+    index: u32,
+    upem: f32,
+    /// Ratio from the baseline to the top of the em box (em). Normally 0.88 for Japanese fonts.
+    ascent: f32,
+}
+
+impl std::fmt::Debug for Font {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Font").field("index", &self.index).field("len", &self.data.len()).finish()
+    }
+}
+
+impl Font {
+    /// Reads a font. `None` for invalid data.
+    pub fn new(data: Arc<Vec<u8>>, index: u32) -> Option<Self> {
+        let face = rustybuzz::ttf_parser::Face::parse(&data, index).ok()?;
+        let upem = f32::from(face.units_per_em());
+        let asc = face.typographic_ascender().unwrap_or(face.ascender());
+        let desc = face.typographic_descender().unwrap_or(face.descender());
+        // For Japanese fonts, typo ascender + |descender| is 1em. Compute the ratio of the top of the em box
+        let body = f32::from(asc) - f32::from(desc);
+        let ascent = if body > 0.0 { f32::from(asc) / body } else { 0.88 };
+        Some(Self { data, index, upem, ascent })
+    }
+
+    pub fn data(&self) -> &Arc<Vec<u8>> {
+        &self.data
+    }
+
+    pub fn index(&self) -> u32 {
+        self.index
+    }
+
+    fn face(&self) -> Face<'_> {
+        Face::from_slice(&self.data, self.index).expect("Font::new で検査済み")
+    }
+
+    fn has_glyph(&self, c: char) -> bool {
+        self.face().glyph_index(c).is_some()
+    }
+}
+
+/// List of fonts used for the layout. [`FontId`] is the number in this list.
+#[derive(Debug, Clone, Default)]
+pub struct FontSet {
+    pub fonts: Vec<Font>,
+}
+
+pub type FontId = usize;
+
+impl FontSet {
+    pub fn add(&mut self, font: Font) -> FontId {
+        self.fonts.push(font);
+        self.fonts.len() - 1
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Input
+
+/// The look of characters.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct TextStyle {
+    /// Font for Japanese text.
+    pub cjk_font: FontId,
+    /// Font for Latin text.
+    pub latin_font: FontId,
+    /// Character size (pt).
+    pub size: f32,
+}
+
+/// Paragraph format.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ParaStyle {
+    pub text: TextStyle,
+    /// Line spacing (pt).
+    pub line_height: f32,
+    pub space_before: f32,
+    pub space_after: f32,
+    /// Left indent (pt), for lists and so on.
+    pub left_indent: f32,
+    /// Justified. Left-aligned if `false`.
+    pub justify: bool,
+    /// Keep on the same page as the next paragraph (headings).
+    pub keep_with_next: bool,
+}
+
+/// Ruby (group ruby).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Ruby {
+    /// Range of the base characters (byte range in the string of the paragraph).
+    pub base: Range<usize>,
+    pub text: String,
+}
+
+/// Something placed in a line (math and so on). Put one [`OBJECT`] (U+FFFC) at position `at` of the text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct InlineObject {
+    /// Byte position of U+FFFC in the text.
+    pub at: usize,
+    pub width: f32,
+    /// Height above the baseline.
+    pub ascent: f32,
+    /// Depth below the baseline.
+    pub descent: f32,
+}
+
+/// Paragraph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paragraph {
+    /// ID of the text block (appears in [`Page::block_ids`] of the output).
+    pub id: Option<String>,
+    pub text: String,
+    pub ruby: Vec<Ruby>,
+    pub objects: Vec<InlineObject>,
+    /// Mark put at the start ("・" or "1." of lists). Placed right-aligned within the left indent.
+    pub marker: Option<String>,
+    pub style: ParaStyle,
+}
+
+/// Layout options.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Options {
+    /// Small kana and prolonged sound marks must not start a line ("strict" in jlreq).
+    pub strict: bool,
+    /// Size of ruby characters (relative to the base characters).
+    pub ruby_scale: f32,
+}
+
+impl Default for Options {
+    fn default() -> Self {
+        Self { strict: true, ruby_scale: 0.5 }
+    }
+}
+
+/// Text area. The unit is pt.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PageSpec {
+    pub width: f32,
+    pub height: f32,
+    pub margin_top: f32,
+    pub margin_bottom: f32,
+    pub margin_left: f32,
+    pub margin_right: f32,
+}
+
+impl PageSpec {
+    pub fn measure(&self) -> f32 {
+        self.width - self.margin_left - self.margin_right
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Output
+
+/// A placed glyph.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedGlyph {
+    pub id: u16,
+    /// x of the glyph origin (pt, from the left edge of the page).
+    pub x: f32,
+    /// The characters this glyph stands for (for ligatures and several glyphs, all go to the first glyph and
+    /// the rest are empty).
+    pub text: String,
+    /// The glyph's own advance width (pt).
+    pub advance: f32,
+}
+
+/// A run of glyphs with the same font, size and baseline.
+#[derive(Debug, Clone, PartialEq)]
+pub struct GlyphRun {
+    pub font: FontId,
+    pub size: f32,
+    /// y of the baseline (pt, from the top edge of the page).
+    pub baseline: f32,
+    pub glyphs: Vec<PlacedGlyph>,
+}
+
+/// One page.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub struct Page {
+    pub width: f32,
+    pub height: f32,
+    pub runs: Vec<GlyphRun>,
+    /// IDs of the paragraphs on this page.
+    pub block_ids: Vec<String>,
+}
+
+/// Layout result of one line (also used for tests and checking).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Line {
+    /// String of the line (without ruby).
+    pub text: String,
+    /// Run of glyphs from the start of the line (x is the distance from the start of the line).
+    pub runs: Vec<GlyphRun>,
+    /// Width of the line (pt). Does not include the space after punctuation at the end of the line. Equal to
+    /// the line length for justified lines.
+    pub width: f32,
+    /// Amount added by line adjustment (pt; negative when shrunk).
+    pub adjustment: f32,
+    /// Whether it contains ruby.
+    pub has_ruby: bool,
+    /// A line that was broken by force because kinsoku could not be kept.
+    pub forced: bool,
+    /// Things in the line (number in [`Paragraph::objects`], and x from the start of the line).
+    pub objects: Vec<(usize, f32)>,
+    /// Largest height and depth of the things in the line.
+    pub object_ascent: f32,
+    pub object_descent: f32,
+}
+
+// ---------------------------------------------------------------------------
+// Units (the smallest pieces that cannot be split)
+
+#[derive(Debug, Clone)]
+struct ShapedGlyph {
+    id: u16,
+    /// Position from the start of the unit (pt).
+    x: f32,
+    advance: f32,
+    text: String,
+}
+
+#[derive(Debug, Clone)]
+struct Unit {
+    bytes: Range<usize>,
+    first: Class,
+    last: Class,
+    font: FontId,
+    /// Character width (half an em for punctuation).
+    width: f32,
+    /// How far the glyph origin is shifted from the start of the unit (minus half an em for opening
+    /// brackets).
+    glyph_shift: f32,
+    glyphs: Vec<ShapedGlyph>,
+    /// Space before (in pt, not em) and space after.
+    aki_before: f32,
+    aki_after: f32,
+    ruby: Option<RubyUnit>,
+    /// Number of the thing in the line.
+    object: Option<usize>,
+    /// 1em (pt, the size of Japanese text).
+    em: f32,
+}
+
+#[derive(Debug, Clone)]
+struct RubyUnit {
+    font: FontId,
+    size: f32,
+    glyphs: Vec<ShapedGlyph>,
+}
+
+fn shape(font: &Font, text: &str, size: f32) -> Vec<ShapedGlyph> {
+    let face = font.face();
+    let mut buf = UnicodeBuffer::new();
+    buf.push_str(text);
+    buf.guess_segment_properties();
+    if let Ok(lang) = "ja".parse() {
+        buf.set_language(lang);
+    }
+    // No ligatures, to keep the correspondence between characters and glyphs simple (kerning is used)
+    let features: Vec<Feature> = ["-liga", "-clig"].iter().filter_map(|f| f.parse().ok()).collect();
+    let out = rustybuzz::shape(&face, &features, buf);
+    let scale = size / font.upem;
+    let infos = out.glyph_infos();
+    let poss = out.glyph_positions();
+    let mut glyphs = Vec::with_capacity(infos.len());
+    let mut x = 0.0f32;
+    for (i, (info, pos)) in infos.iter().zip(poss).enumerate() {
+        let start = info.cluster as usize;
+        let end = infos[i + 1..]
+            .iter()
+            .map(|n| n.cluster as usize)
+            .find(|&c| c != start)
+            .unwrap_or(text.len());
+        let first_of_cluster = i == 0 || infos[i - 1].cluster != info.cluster;
+        let t = if first_of_cluster && end > start { text[start.min(end)..end.max(start)].to_string() } else { String::new() };
+        glyphs.push(ShapedGlyph {
+            id: info.glyph_id as u16,
+            x: x + pos.x_offset as f32 * scale,
+            advance: pos.x_advance as f32 * scale,
+            text: t,
+        });
+        x += pos.x_advance as f32 * scale;
+    }
+    glyphs
+}
+
+fn glyphs_width(g: &[ShapedGlyph]) -> f32 {
+    g.iter().map(|g| g.advance).sum()
+}
+
+fn pick_font(fonts: &FontSet, style: &TextStyle, c: char, latin: bool) -> FontId {
+    let (a, b) = if latin { (style.latin_font, style.cjk_font) } else { (style.cjk_font, style.latin_font) };
+    if fonts.fonts[a].has_glyph(c) || !fonts.fonts[b].has_glyph(c) { a } else { b }
+}
+
+/// Divides a paragraph into units.
+fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
+    let style = &para.style.text;
+    let size = style.size;
+    let text = para.text.as_str();
+    let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+    let mut units = Vec::new();
+    let mut i = 0;
+    while i < graphemes.len() {
+        let (start, g) = graphemes[i];
+        let c = g.chars().next().unwrap_or(' ');
+        // Ruby
+        if let Some(r) = para.ruby.iter().find(|r| r.base.start == start && r.base.end > start) {
+            let mut j = i;
+            while j < graphemes.len() && graphemes[j].0 < r.base.end {
+                j += 1;
+            }
+            let base = &text[r.base.clone()];
+            let font = style.cjk_font;
+            let base_glyphs = shape(&fonts.fonts[font], base, size);
+            let rsize = size * opts.ruby_scale;
+            let ruby_glyphs = shape(&fonts.fonts[font], &r.text, rsize);
+            let (bw, rw) = (glyphs_width(&base_glyphs), glyphs_width(&ruby_glyphs));
+            let width = bw.max(rw);
+            let base_glyphs = spread(base_glyphs, width);
+            let ruby_glyphs = spread(ruby_glyphs, width);
+            let last_c = base.chars().last().unwrap_or(c);
+            units.push(Unit {
+                bytes: r.base.clone(),
+                first: classify(c),
+                last: classify(last_c),
+                font,
+                width,
+                glyph_shift: 0.0,
+                glyphs: base_glyphs,
+                aki_before: 0.0,
+                aki_after: 0.0,
+                ruby: Some(RubyUnit { font, size: rsize, glyphs: ruby_glyphs }),
+                object: None,
+                em: size,
+            });
+            i = j;
+            continue;
+        }
+        let class = classify(c);
+        // Something in the line
+        if class == Class::Object
+            && let Some((oi, o)) = para.objects.iter().enumerate().find(|(_, o)| o.at == start)
+        {
+            units.push(Unit {
+                bytes: start..start + g.len(),
+                first: Class::Object,
+                last: Class::Object,
+                font: style.latin_font,
+                width: o.width,
+                glyph_shift: 0.0,
+                glyphs: Vec::new(),
+                aki_before: 0.0,
+                aki_after: 0.0,
+                ruby: None,
+                object: Some(oi),
+                em: size,
+            });
+            i += 1;
+            continue;
+        }
+        // Latin word
+        if class == Class::Latin {
+            let mut j = i;
+            while j < graphemes.len() {
+                let cj = graphemes[j].1.chars().next().unwrap_or(' ');
+                if classify(cj) != Class::Latin || para.ruby.iter().any(|r| r.base.start == graphemes[j].0) {
+                    break;
+                }
+                j += 1;
+            }
+            let end = graphemes.get(j).map(|g| g.0).unwrap_or(text.len());
+            let word = &text[start..end];
+            let font = pick_font(fonts, style, c, true);
+            let glyphs = shape(&fonts.fonts[font], word, size);
+            units.push(Unit {
+                bytes: start..end,
+                first: Class::Latin,
+                last: Class::Latin,
+                font,
+                width: glyphs_width(&glyphs),
+                glyph_shift: 0.0,
+                glyphs,
+                aki_before: 0.0,
+                aki_after: 0.0,
+                ruby: None,
+                object: None,
+                em: size,
+            });
+            i = j;
+            continue;
+        }
+        // Inseparable pair
+        let mut end_i = i + 1;
+        if class == Class::Inseparable && graphemes.get(i + 1).is_some_and(|&(_, n)| n == g) {
+            end_i = i + 2;
+        }
+        let end = graphemes.get(end_i).map(|g| g.0).unwrap_or(text.len());
+        let s = &text[start..end];
+        let font = pick_font(fonts, style, c, class == Class::Space);
+        let glyphs = shape(&fonts.fonts[font], s, size);
+        let adv = glyphs_width(&glyphs);
+        units.push(simple_unit(start..end, class, font, adv, size, glyphs));
+        i = end_i;
+    }
+    units
+}
+
+/// Unit of one character (or two that must not be split). Punctuation is treated as "half em + space" only if
+/// its glyph is full width (1em).
+fn simple_unit(bytes: Range<usize>, class: Class, font: FontId, adv: f32, size: f32, glyphs: Vec<ShapedGlyph>) -> Unit {
+    let full = (adv - size).abs() < size * 0.02;
+    let (width, shift, before, after) = match class {
+        Class::Open if full => (size * 0.5, -size * 0.5, size * 0.5, 0.0),
+        Class::Close | Class::Comma | Class::Stop if full => (size * 0.5, 0.0, 0.0, size * 0.5),
+        Class::Middle if full => (size * 0.5, -size * 0.25, size * 0.25, size * 0.25),
+        _ => (adv, 0.0, 0.0, 0.0),
+    };
+    let class = if class.is_punct() && !full { Class::FullSymbol } else { class };
+    Unit {
+        bytes,
+        first: class,
+        last: class,
+        font,
+        width,
+        glyph_shift: shift,
+        glyphs,
+        aki_before: before,
+        aki_after: after,
+        ruby: None,
+        object: None,
+        em: size,
+    }
+}
+
+/// Distributes glyphs 1:2:1 over `width` (for the shorter of ruby and base characters).
+fn spread(mut glyphs: Vec<ShapedGlyph>, width: f32) -> Vec<ShapedGlyph> {
+    let w = glyphs_width(&glyphs);
+    let n = glyphs.iter().filter(|g| g.advance > 0.0).count().max(1) as f32;
+    let extra = width - w;
+    if extra <= 0.01 {
+        return glyphs;
+    }
+    let d = extra / n;
+    let mut shift = d / 2.0;
+    for g in &mut glyphs {
+        g.x += shift;
+        if g.advance > 0.0 {
+            shift += d;
+        }
+    }
+    glyphs
+}
+
+// ---------------------------------------------------------------------------
+// Spacing between units
+
+/// Space between units a and b (natural amount, minimum, maximum).
+#[derive(Debug, Clone, Copy, Default)]
+struct Glue {
+    natural: f32,
+    /// Amount that can be shrunk (spaces of punctuation).
+    shrink_punct: f32,
+    /// Amount that can be shrunk (between Japanese and Latin text, and between Latin words).
+    shrink_space: f32,
+    /// Amount that can be stretched (between Japanese and Latin text, and between Latin words).
+    stretch_space: f32,
+    /// Whether it takes part in the even distribution of character spacing.
+    inter_char: bool,
+}
+
+fn glue_between(a: &Unit, b: &Unit) -> Glue {
+    let em = a.em.max(b.em);
+    // Things in lines are treated the same as Latin text (spacing next to Japanese text). A thing next to a
+    // Latin word takes no part in character spacing
+    let lat = |c: Class| if c == Class::Object { Class::Latin } else { c };
+    let (a, b) = (
+        &Unit { last: lat(a.last), ..a.clone() },
+        &Unit { first: lat(b.first), ..b.clone() },
+    );
+    // Spaces between Latin words are units, so there is 0 before and after a space
+    if a.last == Class::Space || b.first == Class::Space {
+        return Glue::default();
+    }
+    let mut g = Glue { inter_char: true, ..Glue::default() };
+    // Space of punctuation
+    let after = a.aki_after;
+    let before = b.aki_before;
+    let aki = if a.last.is_closing() && (b.first.is_closing() || b.first == Class::Middle) {
+        // 「。」」「」、」: drop the space after the first punctuation mark
+        before
+    } else if a.last == Class::Open && b.first == Class::Open {
+        // 「「『」: drop the space before the second opening bracket
+        0.0
+    } else {
+        after.max(before)
+    };
+    if aki > 0.0 {
+        g.natural = aki;
+        // The space after a full stop is not shrunk within a line (order of priority in jlreq)
+        let fixed = if a.last == Class::Stop { a.aki_after.min(aki) } else { 0.0 };
+        g.shrink_punct = aki - fixed;
+        g.inter_char = false;
+        return g;
+    }
+    // Between Japanese and Latin text (Japanese characters without punctuation spacing)
+    let latin_cjk =
+        (a.last == Class::Latin && b.first.is_cjk_letter()) || (a.last.is_cjk_letter() && b.first == Class::Latin);
+    if latin_cjk {
+        g.natural = em * 0.25;
+        g.shrink_space = em * 0.125;
+        g.stretch_space = em * 0.25;
+        g.inter_char = false;
+        return g;
+    }
+    if a.last == Class::Latin && b.first == Class::Latin {
+        // Consecutive Latin words (separated by symbols and so on). They take no part in character spacing
+        g.inter_char = false;
+    }
+    g
+}
+
+fn space_glue(u: &Unit) -> (f32, f32, f32) {
+    // Space between Latin words: natural width, shrinking, stretching
+    (u.width, u.width * 0.25, u.width * 0.5)
+}
+
+// ---------------------------------------------------------------------------
+// Line breaking
+
+struct LineSpan {
+    start: usize,
+    end: usize,
+    forced: bool,
+}
+
+/// Natural width of the range [s, e) as one line, and the largest amount it can be shrunk by.
+fn measure_range(units: &[Unit], glues: &[Glue], s: usize, e: usize) -> (f32, f32) {
+    let (s, e) = trim_spaces(units, s, e);
+    if s >= e {
+        return (0.0, 0.0);
+    }
+    let mut w = 0.0;
+    let mut shrink = 0.0;
+    for k in s..e {
+        let u = &units[k];
+        if u.first == Class::Space {
+            let (n, sh, _) = space_glue(u);
+            w += n;
+            shrink += sh;
+        } else {
+            w += u.width;
+        }
+        if k + 1 < e {
+            let g = &glues[k];
+            w += g.natural;
+            shrink += g.shrink_punct + g.shrink_space;
+        }
+    }
+    // The space before an opening bracket at the start of a line stays (full width). The space after a
+    // closing bracket and the like at the end of a line is dropped
+    w += units[s].aki_before;
+    (w, shrink)
+}
+
+fn trim_spaces(units: &[Unit], mut s: usize, mut e: usize) -> (usize, usize) {
+    while s < e && units[s].first == Class::Space {
+        s += 1;
+    }
+    while e > s && units[e - 1].first == Class::Space {
+        e -= 1;
+    }
+    (s, e)
+}
+
+/// Whether the line may be broken at position e (between units e-1 and e).
+fn can_break(units: &[Unit], e: usize, strict: bool) -> bool {
+    if e == 0 || e >= units.len() {
+        return true;
+    }
+    let (a, b) = (&units[e - 1], &units[e]);
+    if a.first == Class::Space || b.first == Class::Space {
+        return true;
+    }
+    !(class::forbids_line_end(a.last) || class::forbids_line_start(b.first, strict))
+}
+
+fn break_lines(units: &[Unit], glues: &[Glue], measure: f32, strict: bool) -> Vec<LineSpan> {
+    let n = units.len();
+    let mut lines = Vec::new();
+    let mut s = 0;
+    while s < n {
+        while s < n && units[s].first == Class::Space {
+            s += 1;
+        }
+        if s >= n {
+            break;
+        }
+        // The last position that fits at natural width
+        let mut fit = s;
+        for e in s + 1..=n {
+            if measure_range(units, glues, s, e).0 <= measure + 0.01 {
+                fit = e;
+            } else {
+                break;
+            }
+        }
+        if fit == n {
+            lines.push(LineSpan { start: s, end: n, forced: false });
+            break;
+        }
+        // If a break is allowed where the natural width fits, break there
+        let mut chosen = (fit > s && can_break(units, fit, strict)).then_some(fit);
+        // Squeezing in: does it fit when shrunk up to the first allowed break after fit
+        if chosen.is_none()
+            && let Some(e) = (fit + 1..=n).find(|&e| can_break(units, e, strict)) {
+            let (w, shrink) = measure_range(units, glues, s, e);
+            if w - shrink <= measure + 0.01 {
+                chosen = Some(e);
+            }
+        }
+        // Pushing out: the last allowed break at or before fit
+        if chosen.is_none() {
+            chosen = (s + 1..=fit).rev().find(|&e| can_break(units, e, strict));
+        }
+        match chosen {
+            Some(e) => {
+                lines.push(LineSpan { start: s, end: e, forced: false });
+                s = e;
+            }
+            None => {
+                // Kinsoku cannot be kept (long Latin text and so on). Break where it fits
+                let e = fit.max(s + 1);
+                lines.push(LineSpan { start: s, end: e, forced: true });
+                s = e;
+            }
+        }
+    }
+    if lines.is_empty() {
+        lines.push(LineSpan { start: 0, end: 0, forced: false });
+    }
+    lines
+}
+
+// ---------------------------------------------------------------------------
+// Line adjustment and placement
+
+fn set_line(
+    units: &[Unit],
+    glues: &[Glue],
+    span: &LineSpan,
+    measure: f32,
+    justify: bool,
+    para_text: &str,
+) -> Line {
+    let (s, e) = trim_spaces(units, span.start, span.end);
+    let mut line = Line {
+        text: String::new(),
+        runs: Vec::new(),
+        width: 0.0,
+        adjustment: 0.0,
+        has_ruby: false,
+        forced: span.forced,
+        objects: Vec::new(),
+        object_ascent: 0.0,
+        object_descent: 0.0,
+    };
+    if s >= e {
+        return line;
+    }
+    line.text = para_text[units[s].bytes.start..units[e - 1].bytes.end].to_string();
+    let (natural, _) = measure_range(units, glues, s, e);
+    let mut excess = measure - natural;
+    if !justify && excess > 0.0 {
+        excess = 0.0;
+    }
+    // The actual amount of each space
+    let mut gaps: Vec<f32> = (s..e.saturating_sub(1)).map(|k| glues[k].natural).collect();
+    let mut spaces: Vec<(usize, f32)> =
+        (s..e).filter(|&k| units[k].first == Class::Space).map(|k| (k, space_glue(&units[k]).0)).collect();
+    if excess < 0.0 {
+        let mut need = -excess;
+        // 1. Spaces of punctuation
+        let cap: f32 = (s..e - 1).map(|k| glues[k].shrink_punct).sum();
+        if cap > 0.0 {
+            let r = (need / cap).min(1.0);
+            for (i, k) in (s..e - 1).enumerate() {
+                gaps[i] -= glues[k].shrink_punct * r;
+            }
+            need -= cap * r;
+        }
+        // 2. Between Japanese and Latin text, and between Latin words
+        if need > 0.001 {
+            let cap: f32 = (s..e - 1).map(|k| glues[k].shrink_space).sum::<f32>()
+                + spaces.iter().map(|&(k, _)| space_glue(&units[k]).1).sum::<f32>();
+            if cap > 0.0 {
+                let r = (need / cap).min(1.0);
+                for (i, k) in (s..e - 1).enumerate() {
+                    gaps[i] -= glues[k].shrink_space * r;
+                }
+                for sp in &mut spaces {
+                    sp.1 -= space_glue(&units[sp.0]).1 * r;
+                }
+            }
+        }
+    } else if excess > 0.0 {
+        let mut left = excess;
+        // 1. Between Japanese and Latin text, and between Latin words
+        let cap: f32 = (s..e - 1).map(|k| glues[k].stretch_space).sum::<f32>()
+            + spaces.iter().map(|&(k, _)| space_glue(&units[k]).2).sum::<f32>();
+        if cap > 0.0 {
+            let r = (left / cap).min(1.0);
+            for (i, k) in (s..e - 1).enumerate() {
+                gaps[i] += glues[k].stretch_space * r;
+            }
+            for sp in &mut spaces {
+                sp.1 += space_glue(&units[sp.0]).2 * r;
+            }
+            left -= cap * r;
+        }
+        // 2. Character spacing (even distribution)
+        if left > 0.001 {
+            let n = (s..e - 1).filter(|&k| glues[k].inter_char).count();
+            if n > 0 {
+                let d = left / n as f32;
+                for (i, k) in (s..e - 1).enumerate() {
+                    if glues[k].inter_char {
+                        gaps[i] += d;
+                    }
+                }
+            } else if !spaces.is_empty() {
+                let d = left / spaces.len() as f32;
+                for sp in &mut spaces {
+                    sp.1 += d;
+                }
+            } else if !gaps.is_empty() {
+                // Character spacing cannot be stretched (a line with only Latin text and punctuation, for
+                // example). Divide equally among all spaces
+                let d = left / gaps.len() as f32;
+                for g in &mut gaps {
+                    *g += d;
+                }
+            }
+        }
+    }
+    line.adjustment = gaps.iter().zip(s..).map(|(g, k)| g - glues[k].natural).sum::<f32>()
+        + spaces.iter().map(|&(k, w)| w - space_glue(&units[k]).0).sum::<f32>();
+
+    // Placement
+    let mut x = units[s].aki_before;
+    for k in s..e {
+        let u = &units[k];
+        if u.first == Class::Space {
+            let w = spaces.iter().find(|sp| sp.0 == k).map(|sp| sp.1).unwrap_or(u.width);
+            // Place spaces as glyphs too (so that words do not run together on text extraction)
+            push_glyphs(&mut line.runs, u.font, u.em, 0.0, &u.glyphs, x);
+            x += w;
+        } else if let Some(oi) = u.object {
+            line.objects.push((oi, x));
+            x += u.width;
+        } else {
+            push_glyphs(&mut line.runs, u.font, u.em, 0.0, &u.glyphs, x + u.glyph_shift);
+            if let Some(r) = &u.ruby {
+                line.has_ruby = true;
+                // The baseline of ruby is where it touches the top of the em box of the base characters (the
+                // caller decides y)
+                push_glyphs(&mut line.runs, r.font, r.size, -1.0, &r.glyphs, x);
+            }
+            x += u.width;
+        }
+        if k + 1 < e {
+            x += gaps[k - s];
+        }
+    }
+    line.width = x;
+    line
+}
+
+/// Adds glyphs to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced when placed on
+/// the page.
+fn push_glyphs(runs: &mut Vec<GlyphRun>, font: FontId, size: f32, baseline: f32, glyphs: &[ShapedGlyph], x: f32) {
+    let placed = glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: x + g.x, text: g.text.clone(), advance: g.advance });
+    match runs.last_mut() {
+        Some(r) if r.font == font && (r.size - size).abs() < 0.001 && r.baseline == baseline => r.glyphs.extend(placed),
+        _ => runs.push(GlyphRun { font, size, baseline, glyphs: placed.collect() }),
+    }
+}
+
+/// Lays out one paragraph, divided into lines. `measure` is the line length (pt, without the indent).
+pub fn layout_paragraph(fonts: &FontSet, para: &Paragraph, measure: f32, opts: &Options) -> Vec<Line> {
+    let units = build_units(fonts, para, opts);
+    if units.is_empty() {
+        return vec![Line {
+            text: String::new(),
+            runs: Vec::new(),
+            width: 0.0,
+            adjustment: 0.0,
+            has_ruby: false,
+            forced: false,
+            objects: Vec::new(),
+            object_ascent: 0.0,
+            object_descent: 0.0,
+        }];
+    }
+    let glues: Vec<Glue> = units.windows(2).map(|w| glue_between(&w[0], &w[1])).collect();
+    let spans = break_lines(&units, &glues, measure, opts.strict);
+    let last = spans.len() - 1;
+    spans
+        .iter()
+        .enumerate()
+        .map(|(i, sp)| {
+            let mut l = set_line(&units, &glues, sp, measure, para.style.justify && i != last, &para.text);
+            for &(oi, _) in &l.objects {
+                l.object_ascent = l.object_ascent.max(para.objects[oi].ascent);
+                l.object_descent = l.object_descent.max(para.objects[oi].descent);
+            }
+            l
+        })
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// Placing lines and pagination
+
+/// Result of placing lines on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PlacedLine {
+    pub runs: Vec<GlyphRun>,
+    /// Things in lines (number, x, y of the baseline).
+    pub objects: Vec<(usize, f32, f32)>,
+    /// Height taken by the line (line spacing + the addition for ruby).
+    pub height: f32,
+    pub baseline: f32,
+}
+
+/// Places glyphs in page coordinates, given the top `y` of the line (top of the line spacing) and the left
+/// end `x0`.
+///
+/// `at_top` tells whether it is at the start of the text area (no line before it). Only when ruby does not
+/// fit between the lines is the line moved down by that much.
+pub fn place_line(
+    fonts: &FontSet,
+    line: &Line,
+    style: &ParaStyle,
+    opts: &Options,
+    x0: f32,
+    y: f32,
+    at_top: bool,
+) -> PlacedLine {
+    let size = style.text.size;
+    let cjk = &fonts.fonts[style.text.cjk_font];
+    let half_leading = (style.line_height - size) / 2.0;
+    let ruby_h = size * opts.ruby_scale;
+    let room = if at_top { half_leading } else { style.line_height - size };
+    let mut extra = if line.has_ruby { (ruby_h - room).max(0.0) } else { 0.0 };
+    // How far things in the line stick out above and below the em box of the characters
+    extra = extra.max(line.object_ascent - cjk.ascent * size - room);
+    let extra_below = (line.object_descent - (1.0 - cjk.ascent) * size - half_leading).max(0.0);
+    let baseline = y + extra + half_leading + cjk.ascent * size;
+    let ruby_baseline = baseline - cjk.ascent * size - (1.0 - cjk.ascent) * ruby_h;
+    let runs = line
+        .runs
+        .iter()
+        .map(|r| GlyphRun {
+            font: r.font,
+            size: r.size,
+            baseline: if r.baseline < 0.0 { ruby_baseline } else { baseline },
+            glyphs: r.glyphs.iter().map(|g| PlacedGlyph { x: g.x + x0, ..g.clone() }).collect(),
+        })
+        .collect();
+    let objects = line.objects.iter().map(|&(i, x)| (i, x + x0, baseline)).collect();
+    PlacedLine { runs, objects, height: extra + style.line_height + extra_below, baseline }
+}
+
+/// Width of a string laid out as one line (for measuring heading numbers, list marks and so on).
+pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
+    let para = Paragraph {
+        id: None,
+        text: text.to_string(),
+        ruby: Vec::new(),
+        objects: vec![],
+        marker: None,
+        style: ParaStyle {
+            text: *style,
+            line_height: style.size,
+            space_before: 0.0,
+            space_after: 0.0,
+            left_indent: 0.0,
+            justify: false,
+            keep_with_next: false,
+        },
+    };
+    layout_paragraph(fonts, &para, f32::MAX / 4.0, &Options::default())[0].width
+}
+
+/// Lays out a sequence of paragraphs and divides it into pages (a simple version for documents with
+/// paragraphs only; the caller lays out tables and so on).
+pub fn layout(fonts: &FontSet, paras: &[Paragraph], page: &PageSpec, opts: &Options) -> Vec<Page> {
+    let blocks: Vec<Vec<Line>> =
+        paras.iter().map(|p| layout_paragraph(fonts, p, page.measure() - p.style.left_indent, opts)).collect();
+    let bottom = page.height - page.margin_bottom;
+    let new_page = || Page { width: page.width, height: page.height, ..Page::default() };
+    let mut pages = vec![new_page()];
+    let mut y = page.margin_top;
+    let mut at_top = true;
+    for (bi, (p, lines)) in paras.iter().zip(&blocks).enumerate() {
+        let st = &p.style;
+        if !at_top {
+            y += st.space_before;
+            // A heading goes on the same page as the next paragraph up to its 2nd line
+            if st.keep_with_next {
+                let mut h = lines.len() as f32 * st.line_height;
+                if let (Some(np), Some(nl)) = (paras.get(bi + 1), blocks.get(bi + 1)) {
+                    h += st.space_after + np.style.space_before + np.style.line_height * nl.len().min(2) as f32;
+                }
+                if y + h > bottom {
+                    pages.push(new_page());
+                    y = page.margin_top;
+                    at_top = true;
+                }
+            }
+        }
+        let x0 = page.margin_left + st.left_indent;
+        for (li, line) in lines.iter().enumerate() {
+            let mut placed = place_line(fonts, line, st, opts, x0, y, at_top);
+            if y + placed.height > bottom + 0.01 && !at_top {
+                pages.push(new_page());
+                y = page.margin_top;
+                at_top = true;
+                placed = place_line(fonts, line, st, opts, x0, y, at_top);
+            }
+            let pg = pages.last_mut().expect("page");
+            if let Some(id) = &p.id
+                && pg.block_ids.last() != Some(id)
+            {
+                pg.block_ids.push(id.clone());
+            }
+            if li == 0
+                && let Some(m) = &p.marker
+            {
+                let w = measure_text(fonts, m, &st.text);
+                let mp = Paragraph { text: m.clone(), ruby: Vec::new(), objects: vec![], marker: None, id: None, style: st.clone() };
+                let ml = layout_paragraph(fonts, &mp, f32::MAX / 4.0, opts);
+                let mx = x0 - w - st.text.size * 0.5;
+                pg.runs.extend(place_line(fonts, &ml[0], st, opts, mx, y, at_top).runs);
+            }
+            pg.runs.extend(placed.runs);
+            y += placed.height;
+            at_top = false;
+        }
+        y += st.space_after;
+    }
+    pages
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const EM: f32 = 10.0;
+
+    /// Makes units without a font (1em for Japanese characters, 0.5em per Latin character, 0.25em for a
+    /// space).
+    fn units(text: &str) -> Vec<Unit> {
+        let mut out = Vec::new();
+        let g: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+        let mut i = 0;
+        while i < g.len() {
+            let (start, s) = g[i];
+            let c = s.chars().next().unwrap();
+            let class = classify(c);
+            if class == Class::Latin {
+                let mut j = i;
+                while j < g.len() && classify(g[j].1.chars().next().unwrap()) == Class::Latin {
+                    j += 1;
+                }
+                let end = g.get(j).map(|x| x.0).unwrap_or(text.len());
+                let w = (j - i) as f32 * EM * 0.5;
+                let mut u = simple_unit(start..end, class, 0, w, EM, Vec::new());
+                u.width = w;
+                out.push(u);
+                i = j;
+                continue;
+            }
+            let mut j = i + 1;
+            if class == Class::Inseparable && g.get(i + 1).is_some_and(|x| x.1 == s) {
+                j = i + 2;
+            }
+            let end = g.get(j).map(|x| x.0).unwrap_or(text.len());
+            let adv = match class {
+                Class::Space => EM * 0.25,
+                Class::Inseparable => EM * (j - i) as f32,
+                _ => EM,
+            };
+            out.push(simple_unit(start..end, class, 0, adv, EM, Vec::new()));
+            i = j;
+        }
+        out
+    }
+
+    fn lines(text: &str, measure_em: f32) -> Vec<Line> {
+        let u = units(text);
+        let glues: Vec<Glue> = u.windows(2).map(|w| glue_between(&w[0], &w[1])).collect();
+        let spans = break_lines(&u, &glues, measure_em * EM, true);
+        let last = spans.len() - 1;
+        spans.iter().enumerate().map(|(i, sp)| set_line(&u, &glues, sp, measure_em * EM, i != last, text)).collect()
+    }
+
+    fn glue(text: &str) -> f32 {
+        let u = units(text);
+        assert_eq!(u.len(), 2, "{text}");
+        glue_between(&u[0], &u[1]).natural / EM
+    }
+
+    #[test]
+    fn punctuation_spacing() {
+        // Full stop + closing bracket: drop the space after the full stop (half + half = 1em)
+        assert_eq!(glue("。」"), 0.0);
+        // Closing bracket + opening bracket: half an em
+        assert_eq!(glue("」「"), 0.5);
+        // Comma + opening bracket: half an em
+        assert_eq!(glue("、「"), 0.5);
+        // Consecutive opening brackets: no space
+        assert_eq!(glue("「『"), 0.0);
+        // Kanji + opening bracket: half an em before the opening bracket
+        assert_eq!(glue("字「"), 0.5);
+        // A quarter em between Japanese and Latin text. None next to brackets, punctuation and full-width
+        // spaces
+        assert_eq!(glue("字A"), 0.25);
+        assert_eq!(glue("A字"), 0.25);
+        assert_eq!(glue("（A"), 0.0);
+        assert_eq!(glue("A、"), 0.0);
+        assert_eq!(glue("　A"), 0.0);
+        assert_eq!(glue("→A"), 0.0);
+    }
+
+    #[test]
+    fn line_end_punctuation_has_no_trailing_space() {
+        // 「あいう。」 is 3 characters + half + half = 4em (the space after the full stop is dropped)
+        let l = &lines("あいう。」", 10.0)[0];
+        assert!((l.width - 4.0 * EM).abs() < 0.01, "{}", l.width);
+        // An opening bracket at the start of a line is full width (keeps the half em before it)
+        let l = &lines("「あ", 10.0)[0];
+        assert!((l.width - 2.0 * EM).abs() < 0.01, "{}", l.width);
+    }
+
+    #[test]
+    fn kinsoku_and_justification() {
+        let text = "「吾輩は猫である。」名前はまだ無い。どこで生れたか、とんと見当がつかぬ。ちょっとしたキャッシュ、ジャッジ――時々……です。RenpitsuはRustで書かれ、MCP（Model Context Protocol）経由で読み書きできる。";
+        for m in 6..=30 {
+            let ls = lines(text, m as f32);
+            let n = ls.len();
+            for (i, l) in ls.iter().enumerate() {
+                let first = classify(l.text.chars().next().unwrap());
+                let last = classify(l.text.chars().last().unwrap());
+                assert!(!class::forbids_line_start(first, true), "行長 {m}: 行頭禁則 {}", l.text);
+                assert!(!class::forbids_line_end(last), "行長 {m}: 行末禁則 {}", l.text);
+                assert!(!l.forced, "行長 {m}: 強制分割 {}", l.text);
+                // A line with a single Latin word has nowhere to stretch, so it is not justified
+                let one_word = l.text.chars().all(|c| c.is_ascii_alphabetic());
+                if i + 1 < n && !one_word {
+                    assert!((l.width - m as f32 * EM).abs() < 0.01, "行長 {m}: 幅 {} {}", l.width, l.text);
+                } else {
+                    assert!(l.width <= m as f32 * EM + 0.01);
+                }
+            }
+            // Must not be split
+            assert!(ls.iter().all(|l| !l.text.ends_with('―') || l.text.ends_with("――")), "行長 {m}");
+        }
+    }
+
+    #[test]
+    fn prefers_natural_break_then_pull_in() {
+        // If exactly 5 characters fit and the next is an ordinary character, break there without shrinking
+        let ls = lines("あいうえおかきくけこ", 5.0);
+        assert_eq!(ls[0].text, "あいうえお");
+        assert_eq!(ls[0].adjustment, 0.0);
+        // Where a comma would start a line, shrink the space of the comma to squeeze it in (it fits if the
+        // half em after 「、」 is shrunk)
+        let ls = lines("あい、うえお。かき", 6.0);
+        assert_eq!(ls[0].text, "あい、うえお。");
+        assert!(ls[0].adjustment < 0.0);
+    }
+
+    #[test]
+    fn push_out_when_pull_in_impossible() {
+        // If an opening bracket would end the line, push it out and stretch the character spacing to justify
+        let ls = lines("あいうえ「かき」くけこ", 5.0);
+        assert_eq!(ls[0].text, "あいうえ");
+        assert!(ls[0].adjustment > 0.0);
+    }
+
+    #[test]
+    fn non_strict_allows_small_kana_at_line_start() {
+        assert!(class::forbids_line_start(Class::SmallKana, true));
+        assert!(!class::forbids_line_start(Class::SmallKana, false));
+        assert!(class::forbids_line_start(classify('々'), false));
+    }
+}

@@ -1,0 +1,10 @@
+[package]
+name = "pw-canvas"
+version = "0.1.0"
+description = "Renpitsu: custom editing surface (layout, glyph rendering, caret, IME)"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

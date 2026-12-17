@@ -1,0 +1,13 @@
+[package]
+name = "suushiki"
+version = "0.1.0"
+description = "Math typesetting from a LaTeX subset using the OpenType MATH table (no TeX, no JavaScript)"
+readme = "README.md"
+keywords = ["math", "latex", "typesetting", "opentype", "mathml"]
+categories = ["text-processing", "mathematics"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+ttf-parser.workspace = true

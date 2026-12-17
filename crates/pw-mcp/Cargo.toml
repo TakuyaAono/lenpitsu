@@ -1,0 +1,10 @@
+[package]
+name = "pw-mcp"
+version = "0.1.0"
+description = "Renpitsu: built-in MCP server and tool definitions"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]

@@ -1,0 +1,16 @@
+[package]
+name = "m0-sample"
+version = "0.0.0"
+description = "M0 technical validation: layout of a Japanese sample, and generation of an EPUB with both versions"
+publish = false
+edition.workspace = true
+license.workspace = true
+
+[dependencies]
+pw-page.workspace = true
+yokogumi.workspace = true
+suushiki.workspace = true
+genko-grid.workspace = true
+epub-multi.workspace = true
+frame-xhtml.workspace = true
+sha2.workspace = true

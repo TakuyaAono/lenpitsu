@@ -1,0 +1,13 @@
+[package]
+name = "genko-grid"
+version = "0.1.0"
+description = "Manuscript-paper (genkō yōshi) grid layout with Japanese vertical line-breaking rules (kinsoku shori)"
+readme = "README.md"
+keywords = ["japanese", "typesetting", "vertical", "kinsoku", "genkou"]
+categories = ["text-processing"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+unicode-segmentation.workspace = true

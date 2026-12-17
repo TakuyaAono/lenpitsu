@@ -1,0 +1,14 @@
+[package]
+name = "epub-multi"
+version = "0.1.0"
+description = "Read and write EPUB 3 containers with multiple renditions (EPUB Multiple-Rendition Publications)"
+readme = "README.md"
+keywords = ["epub", "ebook", "rendition", "epub3"]
+categories = ["parser-implementations", "encoding"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+quick-xml.workspace = true
+zip.workspace = true
