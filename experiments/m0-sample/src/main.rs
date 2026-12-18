@@ -9,6 +9,9 @@
 //! - genko.epub: the author's layout version on manuscript paper (genko-grid → frame-xhtml) + a vertical
 //!   reflowable version
 //! - kinsoku-stress.txt: result of a mechanical check of the kinsoku of yokogumi with varying line lengths
+//!
+//! No fonts go into the EPUB (the default). They are embedded only with `--embed-fonts` (output to
+//! out/m0-embed). The math font is found on the running system (Cambria Math on Windows).
 
 use std::fmt::Write as _;
 use std::fs;
@@ -26,22 +29,25 @@ use genko_grid::{GridSpec, Paragraph, SlotPosition, UnitKind};
 use sha2::{Digest, Sha256};
 use yokogumi as yk;
 
-const IDENTIFIER: &str = "urn:uuid:5f0c1d2e-8a8b-4c39-9d7e-000000000m0";
+const IDENTIFIER: &str = "urn:uuid:5f0c1d2e-8a8b-4c39-9d7e-0000000000a0";
 
 // The BIZ UD fonts that come with Windows (by Morisawa, also published under SIL OFL 1.1). Used only for
 // generating the samples
 const MINCHO: &str = "C:/Windows/Fonts/BIZ-UDMinchoM.ttc";
 const GOTHIC_B: &str = "C:/Windows/Fonts/BIZ-UDGothicB.ttc";
-// Math font (Cambria Math of Windows, the 2nd in the .ttc). The product will bundle a math font with a free
-// license
-const MATH: &str = "C:/Windows/Fonts/cambria.ttc";
-const MATH_INDEX: u32 = 1;
 
 fn main() {
-    let out = Path::new("out/m0");
+    // Output the version with fonts to another folder (so that it can be compared with the default)
+    let (embedding, dir) = if std::env::args().any(|a| a == "--embed-fonts") {
+        (pw_page::FontEmbedding::Embed, "out/m0-embed")
+    } else {
+        (pw_page::FontEmbedding::Reference, "out/m0")
+    };
+    let out = Path::new(dir);
     fs::create_dir_all(out).unwrap();
-    yokogaki(out);
-    genko(out);
+    println!("EPUB のフォント: {embedding:?}");
+    yokogaki(out, embedding);
+    genko(out, embedding);
     kinsoku_stress(out);
 }
 
@@ -105,9 +111,13 @@ fn write_epub(path: &Path, title: &str, renditions: Vec<Rendition>, files: Vec<(
     fs::write(path, bytes).unwrap();
 }
 
-fn app_manifest(flow_hash: &str, engine: &str) -> Vec<u8> {
+fn app_manifest(flow_hash: &str, engine: &str, embedding: pw_page::FontEmbedding) -> Vec<u8> {
+    let fonts = match embedding {
+        pw_page::FontEmbedding::Reference => "reference",
+        pw_page::FontEmbedding::Embed => "embed",
+    };
     format!(
-        "{{\n  \"format_version\": 1,\n  \"app_version\": \"0.0.0-m0\",\n  \"flow_hash\": \"sha256:{flow_hash}\",\n  \"layout_built_from\": \"sha256:{flow_hash}\",\n  \"layout_engine\": \"{engine}\",\n  \"ai_policy\": null,\n  \"protected_ids\": []\n}}\n"
+        "{{\n  \"format_version\": 1,\n  \"app_version\": \"0.0.0-m0\",\n  \"flow_hash\": \"sha256:{flow_hash}\",\n  \"layout_built_from\": \"sha256:{flow_hash}\",\n  \"layout_engine\": \"{engine}\",\n  \"layout_fonts\": \"{fonts}\",\n  \"ai_policy\": null,\n  \"protected_ids\": []\n}}\n"
     )
     .into_bytes()
 }
@@ -117,7 +127,7 @@ fn layout_rendition(
     title: &str,
     modified: &str,
     pages: &[fx::Page],
-    fonts: &[(fx::FontFace, String, Vec<u8>)],
+    fonts: &[pw_page::EpubFont],
     rtl: bool,
     files: &mut Vec<(String, Vec<u8>)>,
 ) -> Rendition {
@@ -128,10 +138,10 @@ fn layout_rendition(
     if rtl {
         pkg.page_progression_direction = Some("rtl".into());
     }
-    let faces: Vec<fx::FontFace> = fonts.iter().map(|f| f.0.clone()).collect();
+    let faces: Vec<fx::FontFace> = fonts.iter().map(|f| f.face.clone()).collect();
     files.push(("layout/css/page.css".into(), fx::page_css(&faces).into_bytes()));
     pkg.add_item(Item::new("css", "css/page.css", "text/css"));
-    for (i, (_, file_name, data)) in fonts.iter().enumerate() {
+    for (i, (file_name, data)) in fonts.iter().filter_map(|f| f.file.as_ref()).enumerate() {
         let mt = if file_name.ends_with(".otf") { "font/otf" } else { "font/ttf" };
         files.push((format!("shared/fonts/{file_name}"), data.clone()));
         pkg.add_item(Item::new(format!("font{}", i + 1), format!("../shared/fonts/{file_name}"), mt));
@@ -193,7 +203,8 @@ fn flow_rendition(
     ));
     (
         Rendition {
-            package_path: "flow/package.opf".into(),
+            // Kindle fails to convert when the zip contains two .opf files, so the 2nd version is .xml
+            package_path: "flow/package.xml".into(),
             package: pkg,
             selection: Selection {
                 layout: Some("reflowable".into()),
@@ -540,7 +551,7 @@ fn flow(
     doc
 }
 
-fn yokogaki(out: &Path) {
+fn yokogaki(out: &Path, embedding: pw_page::FontEmbedding) {
     let title = "連筆 M0 組版見本";
     let mincho_data = load_font(MINCHO, 0);
     let gothic_data = load_font(GOTHIC_B, 0);
@@ -562,21 +573,26 @@ fn yokogaki(out: &Path) {
         margin_left: (mm(148.0) - 330.0) / 2.0,
         margin_right: (mm(148.0) - 330.0) / 2.0,
     };
+    // The math font is one of the running system (Cambria Math on Windows)
+    let t = std::time::Instant::now();
+    let math_sys = pw_page::system_fonts::SystemFonts::load().math_font().expect("実行環境に数式フォントがない");
+    println!("数式フォント: {} ({}, {})、探索 {:?}", math_sys.family, math_sys.path.display(), math_sys.index, t.elapsed());
     let t = std::time::Instant::now();
     let mut log = String::new();
-    let math_data = load_font(MATH, MATH_INDEX);
-    let math = suushiki::MathFont::new(&math_data, MATH_INDEX).expect("Cambria Math に MATH 表がない");
+    let math_index = math_sys.index;
+    let math_data = Arc::new(math_sys.read().expect("数式フォントを読めない"));
+    let math = suushiki::MathFont::new(&math_data, math_index).expect("数式フォントに MATH 表がない");
     let math_font = 4; // Font number in the pw-page document (the 5th of doc.fonts below)
     let mut doc = flow(&fonts, &blocks, &st, &spec, title, &math, math_font, &mut log);
     println!("横書き見本: {} ページ、組版 {:?}", doc.pages.len(), t.elapsed());
     fs::write(out.join("yokogaki-lines.txt"), log).unwrap();
     // Register the fonts in the same order as in the FontSet of yokogumi
     doc.fonts = vec![
-        pw_page::Font { data: mincho_data.clone(), index: 0, family: "rpm".into(), weight: 400, outline_in_xhtml: false },
-        pw_page::Font { data: gothic_data.clone(), index: 0, family: "rpg".into(), weight: 700, outline_in_xhtml: false },
-        pw_page::Font { data: mincho_data, index: 1, family: "rpmp".into(), weight: 400, outline_in_xhtml: false },
-        pw_page::Font { data: gothic_data, index: 1, family: "rpgp".into(), weight: 700, outline_in_xhtml: false },
-        pw_page::Font { data: math_data.clone(), index: MATH_INDEX, family: "rpmath".into(), weight: 400, outline_in_xhtml: true },
+        pw_page::Font { data: mincho_data.clone(), index: 0, family: "rpm".into(), weight: 400, generic: Some("serif".into()), outline_in_xhtml: false },
+        pw_page::Font { data: gothic_data.clone(), index: 0, family: "rpg".into(), weight: 700, generic: Some("sans-serif".into()), outline_in_xhtml: false },
+        pw_page::Font { data: mincho_data, index: 1, family: "rpmp".into(), weight: 400, generic: Some("serif".into()), outline_in_xhtml: false },
+        pw_page::Font { data: gothic_data, index: 1, family: "rpgp".into(), weight: 700, generic: Some("sans-serif".into()), outline_in_xhtml: false },
+        pw_page::Font { data: math_data.clone(), index: math_index, family: "rpmath".into(), weight: 400, generic: None, outline_in_xhtml: true },
     ];
     fs::write(out.join("yokogaki.pdf"), pw_page::write_pdf(&doc).unwrap()).unwrap();
     for i in 0..doc.pages.len() {
@@ -584,12 +600,11 @@ fn yokogaki(out: &Path) {
     }
 
     let pages = pw_page::to_frame_pages(&doc);
-    let fonts: Vec<(fx::FontFace, String, Vec<u8>)> = pw_page::embedded_fonts(&doc, "../../shared/fonts/")
-        .into_iter()
-        .map(|f| (f.face, f.file_name, f.data))
-        .collect();
-    for (f, name, data) in &fonts {
-        println!("  埋め込みフォント {name}: {} ({:.1} MB)", f.family, data.len() as f64 / 1e6);
+    let fonts = pw_page::epub_fonts(&doc, embedding, "../../shared/fonts/");
+    for f in &fonts {
+        if let Some((name, data)) = &f.file {
+            println!("  埋め込みフォント {name}: {} ({:.1} MB)", f.face.family, data.len() as f64 / 1e6);
+        }
     }
     let modified = now_iso();
     let mut files = Vec::new();
@@ -597,7 +612,7 @@ fn yokogaki(out: &Path) {
     let chapter = include_str!("../assets/flow-yokogaki.xhtml");
     let css = include_str!("../assets/theme.css");
     let (flow, flow_hash) = flow_rendition(title, &modified, chapter, css, false, &mut files);
-    files.push(("postword/manifest.json".into(), app_manifest(&flow_hash, "yokogumi 0.1.0")));
+    files.push(("postword/manifest.json".into(), app_manifest(&flow_hash, "yokogumi 0.1.0", embedding)));
     write_epub(&out.join("yokogaki.epub"), title, vec![layout, flow], files);
 }
 
@@ -630,7 +645,7 @@ fn genko_paragraphs() -> Vec<Paragraph> {
         .collect()
 }
 
-fn genko(out: &Path) {
+fn genko(out: &Path, embedding: pw_page::FontEmbedding) {
     let title = "原稿用紙見本";
     let spec = GridSpec::default();
     let paras = genko_paragraphs();
@@ -650,7 +665,7 @@ fn genko(out: &Path) {
     let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
     let mut doc = pw_page::Document { title: title.into(), ..Default::default() };
     let mincho = load_font(MINCHO, 0);
-    let fid = doc.add_font(pw_page::Font { data: mincho.clone(), index: 0, family: "rpm".into(), weight: 400, outline_in_xhtml: false });
+    let fid = doc.add_font(pw_page::Font { data: mincho.clone(), index: 0, family: "rpm".into(), weight: 400, generic: Some("serif".into()), outline_in_xhtml: false });
     let grid_color = pw_page::Color(0xc8, 0x55, 0x3d);
     let font_pt = font_pt as f32;
     for page in 0..layout.page_count {
@@ -686,10 +701,7 @@ fn genko(out: &Path) {
         fs::write(out.join(format!("genko-{}.png", i + 1)), pw_page::render_png(&doc, i, 110.0).unwrap()).unwrap();
     }
     let pages = pw_page::to_frame_pages(&doc);
-    let fonts: Vec<(fx::FontFace, String, Vec<u8>)> = pw_page::embedded_fonts(&doc, "../../shared/fonts/")
-        .into_iter()
-        .map(|f| (f.face, f.file_name, f.data))
-        .collect();
+    let fonts = pw_page::epub_fonts(&doc, embedding, "../../shared/fonts/");
     let modified = now_iso();
     let mut files = Vec::new();
     let layout_r = layout_rendition(title, &modified, &pages, &fonts, true, &mut files);
@@ -710,7 +722,7 @@ fn genko(out: &Path) {
     let chapter = include_str!("../assets/flow-genko.xhtml").replace("BODY", &body);
     let css = include_str!("../assets/theme-genko.css");
     let (flow, flow_hash) = flow_rendition(title, &modified, &chapter, css, true, &mut files);
-    files.push(("postword/manifest.json".into(), app_manifest(&flow_hash, "genko-grid 0.1.0")));
+    files.push(("postword/manifest.json".into(), app_manifest(&flow_hash, "genko-grid 0.1.0", embedding)));
     write_epub(&out.join("genko.epub"), title, vec![layout_r, flow], files);
 }
 

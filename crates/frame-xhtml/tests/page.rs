@@ -1,7 +1,7 @@
 use frame_xhtml::*;
 
 fn font() -> FontRef {
-    FontRef { family: "f".into(), weight: 400, italic: false }
+    FontRef { family: "f".into(), weight: 400, italic: false, generic: None }
 }
 
 fn text(x: f64, s: &str, width: f64, ls: f64) -> Item {
@@ -55,7 +55,44 @@ fn far_apart_runs_are_not_merged_and_text_is_escaped() {
 
 #[test]
 fn css_disables_automatic_spacing() {
-    let css = page_css(&[FontFace { family: "f".into(), href: "f.ttf".into(), weight: "400".into(), italic: false }]);
+    let css = page_css(&[FontFace { family: "f".into(), sources: vec![FontSource::Url("f.ttf".into())], weight: "400".into(), italic: false }]);
     assert!(css.contains("text-spacing-trim: space-all"));
     assert!(css.contains("@font-face { font-family: 'f'; src: url('f.ttf')"));
+}
+
+#[test]
+fn css_refers_to_local_fonts_without_embedding() {
+    let face = FontFace {
+        family: "rpm".into(),
+        sources: vec![FontSource::Local("BIZ UDMincho Medium".into()), FontSource::Local("BIZUDMincho-Medium".into())],
+        weight: "400".into(),
+        italic: false,
+    };
+    let css = page_css(&[face, FontFace { family: "none".into(), sources: vec![], weight: "400".into(), italic: false }]);
+    assert!(css.contains("src: local('BIZ UDMincho Medium'), local('BIZUDMincho-Medium');"));
+    assert!(!css.contains("url("));
+    assert!(!css.contains("'none'"));
+}
+
+#[test]
+fn generic_family_is_written_as_fallback() {
+    let mut f = font();
+    f.generic = Some("sans-serif".into());
+    let page = Page {
+        width: 100.0,
+        height: 100.0,
+        items: vec![Item::Text(Text {
+            x: 0.0,
+            baseline: 10.0,
+            size: 10.0,
+            font: f,
+            color: "#000000".into(),
+            text: "a".into(),
+            letter_spacing: 0.0,
+            width: 0.0,
+        })],
+        src_ids: vec![],
+    };
+    let x = page_xhtml(&page, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
+    assert!(x.contains("font-family:&apos;f&apos;,sans-serif;"), "{x}");
 }

@@ -4,7 +4,7 @@
 //! Characters stay text instead of becoming shapes, so readers can search, select and read them aloud.
 //!
 //! Independent of the layout engine. The caller repacks its layout result into [`Page`]
-//! (Renpitsu builds it from Typst frames and genko-grid placements).
+//! (Renpitsu builds it from pw-page, the common page format of its own typesetting).
 //!
 //! ## How text is placed
 //!
@@ -48,6 +48,9 @@ pub struct FontRef {
     /// 100 to 900.
     pub weight: u16,
     pub italic: bool,
+    /// Generic family for when `family` is not available (`serif`, `sans-serif` and so on). `None` writes
+    /// nothing.
+    pub generic: Option<String>,
 }
 
 /// A horizontal text run. `x` is the left edge of the first character, `baseline` the y of the baseline.
@@ -105,12 +108,21 @@ pub struct Image {
     pub alt: String,
 }
 
-/// A font to embed.
+/// Candidates listed in `src` of `@font-face`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FontSource {
+    /// A font installed on the reader's device (`local()`. Full name or PostScript name).
+    Local(String),
+    /// A font file in the EPUB (`url()`. Path relative to the CSS).
+    Url(String),
+}
+
+/// An `@font-face` declaration. When the font does not go into the EPUB, list only [`FontSource::Local`].
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FontFace {
     pub family: String,
-    /// Path relative to the CSS.
-    pub href: String,
+    /// Candidates, tried from the first.
+    pub sources: Vec<FontSource>,
     /// Value of `font-weight` (a range like `"100 900"` for variable fonts).
     pub weight: String,
     pub italic: bool,
@@ -149,7 +161,11 @@ pub fn num(v: f64) -> String {
 }
 
 fn font_style(f: &FontRef) -> String {
-    let mut s = format!("font-family:'{}';", f.family.replace('\'', ""));
+    let mut s = format!("font-family:'{}'", f.family.replace('\'', ""));
+    if let Some(g) = &f.generic {
+        let _ = write!(s, ",{g}");
+    }
+    s.push(';');
     if f.weight != 400 {
         let _ = write!(s, "font-weight:{};", f.weight);
     }
@@ -328,15 +344,24 @@ fn write_text_run(s: &mut String, run: &[&Text]) {
     s.push_str("</div>\n");
 }
 
-/// CSS shared by all pages (including font embedding).
+/// CSS shared by all pages (including the `@font-face` declarations). A [`FontFace`] with an empty `src` is
+/// not written.
 pub fn page_css(fonts: &[FontFace]) -> String {
     let mut s = String::new();
-    for f in fonts {
+    for f in fonts.iter().filter(|f| !f.sources.is_empty()) {
+        let src: Vec<String> = f
+            .sources
+            .iter()
+            .map(|x| match x {
+                FontSource::Local(name) => format!("local('{}')", name.replace('\'', "")),
+                FontSource::Url(href) => format!("url('{}')", href.replace('\'', "%27")),
+            })
+            .collect();
         let _ = writeln!(
             s,
-            "@font-face {{ font-family: '{}'; src: url('{}'); font-weight: {}; font-style: {}; }}",
+            "@font-face {{ font-family: '{}'; src: {}; font-weight: {}; font-style: {}; }}",
             f.family.replace('\'', ""),
-            f.href.replace('\'', "%27"),
+            src.join(", "),
             f.weight,
             if f.italic { "italic" } else { "normal" }
         );

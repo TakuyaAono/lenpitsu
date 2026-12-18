@@ -1,0 +1,14 @@
+[package]
+name = "tsf-ime"
+version = "0.1.0"
+description = "Japanese input for custom-drawn editors on Windows via the Text Services Framework (clause attributes, vertical-text candidate placement, reconversion)"
+readme = "README.md"
+keywords = ["ime", "tsf", "japanese", "windows", "input"]
+categories = ["text-processing", "gui"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+windows-core.workspace = true

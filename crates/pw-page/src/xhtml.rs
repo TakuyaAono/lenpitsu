@@ -1,4 +1,4 @@
-//! Converts to fixed-layout XHTML (frame-xhtml), and prepares the fonts to embed.
+//! Converts to fixed-layout XHTML (frame-xhtml), and prepares `@font-face`.
 
 use frame_xhtml as fx;
 
@@ -11,7 +11,7 @@ fn px(v: f32) -> f64 {
 }
 
 fn font_ref(font: &Font) -> fx::FontRef {
-    fx::FontRef { family: font.family.clone(), weight: font.weight, italic: false }
+    fx::FontRef { family: font.family.clone(), weight: font.weight, italic: false, generic: font.generic.clone() }
 }
 
 struct SvgOutline<'a> {
@@ -166,36 +166,71 @@ pub fn to_frame_pages(doc: &Document) -> Vec<fx::Page> {
         .collect()
 }
 
-/// A font to put in the EPUB.
-#[derive(Debug, Clone)]
-pub struct EmbeddedFont {
-    pub face: fx::FontFace,
-    pub file_name: String,
-    pub data: Vec<u8>,
+/// How fonts are treated in the author's layout version (fixed-layout XHTML).
+///
+/// The default is [`FontEmbedding::Reference`] (no fonts in the EPUB).
+/// Embedding is used only when the user asks for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum FontEmbedding {
+    /// Embeds no fonts and refers to the fonts of the reading device by name (`local()`). If the device lacks
+    /// them, the substitute font of the reader is used (character positions stay the same, but the look
+    /// changes).
+    #[default]
+    Reference,
+    /// Embeds the whole font files (tries `local()` first, and uses the embedded file if missing).
+    /// Only for fonts that may be redistributed. There is no subsetting yet (M3).
+    Embed,
 }
 
-/// Turns the fonts used in the document into standalone font files that can go into an EPUB.
+/// One `@font-face` of the author's layout version, and the file to put in the EPUB (only when embedding).
+#[derive(Debug, Clone)]
+pub struct EpubFont {
+    pub face: fx::FontFace,
+    /// `(file name, contents)`. `None` with [`FontEmbedding::Reference`].
+    pub file: Option<(String, Vec<u8>)>,
+}
+
+/// Makes the `@font-face` rules for the fonts used in the document.
 ///
-/// `href_prefix` is put before the relative path from the CSS to the font files.
-/// There is no subsetting to reduce glyphs yet (it needs to keep the cmap; to be handled in M3).
-pub fn embedded_fonts(doc: &Document, href_prefix: &str) -> Vec<EmbeddedFont> {
-    let mut out: Vec<EmbeddedFont> = Vec::new();
+/// `href_prefix` is put before the relative path from the CSS to the font files (used only when embedding).
+/// Fonts drawn as outlines ([`Font::outline_in_xhtml`], math fonts) are not included.
+pub fn epub_fonts(doc: &Document, embedding: FontEmbedding, href_prefix: &str) -> Vec<EpubFont> {
+    let mut out: Vec<EpubFont> = Vec::new();
     for (i, f) in doc.fonts.iter().enumerate() {
         if f.outline_in_xhtml || out.iter().any(|e| e.face.family == f.family && e.face.weight == f.weight.to_string()) {
             continue;
         }
-        let Some(data) = font_file(f) else { continue };
-        let file_name = format!("f{}.ttf", i + 1);
-        out.push(EmbeddedFont {
-            face: fx::FontFace {
-                family: f.family.clone(),
-                href: format!("{href_prefix}{file_name}"),
-                weight: f.weight.to_string(),
-                italic: false,
-            },
-            file_name,
-            data,
+        let mut sources: Vec<fx::FontSource> = local_names(f).into_iter().map(fx::FontSource::Local).collect();
+        let mut file = None;
+        if embedding == FontEmbedding::Embed
+            && let Some(data) = font_file(f)
+        {
+            let name = format!("f{}.ttf", i + 1);
+            sources.push(fx::FontSource::Url(format!("{href_prefix}{name}")));
+            file = Some((name, data));
+        }
+        out.push(EpubFont {
+            face: fx::FontFace { family: f.family.clone(), sources, weight: f.weight.to_string(), italic: false },
+            file,
         });
+    }
+    out
+}
+
+/// Names referred to by `local()` (full names and PostScript names in the name table; all languages, no
+/// duplicates).
+pub fn local_names(font: &Font) -> Vec<String> {
+    let Some(face) = font.face() else { return Vec::new() };
+    let mut out: Vec<String> = Vec::new();
+    for id in [ttf_parser::name_id::FULL_NAME, ttf_parser::name_id::POST_SCRIPT_NAME] {
+        for n in face.names().into_iter().filter(|n| n.name_id == id) {
+            if let Some(s) = n.to_string()
+                && !s.is_empty()
+                && !out.contains(&s)
+            {
+                out.push(s);
+            }
+        }
     }
     out
 }
@@ -233,4 +268,49 @@ pub fn font_file(font: &Font) -> Option<Vec<u8>> {
         out.resize(out.len().div_ceil(4) * 4, 0);
     }
     Some(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use super::*;
+
+    fn doc_with(path: &str, index: u32) -> Option<Document> {
+        let data = std::fs::read(path).ok()?;
+        let mut doc = Document::default();
+        let font = Font {
+            data: Arc::new(data),
+            index,
+            family: "rpx".into(),
+            weight: 400,
+            generic: Some("serif".into()),
+            outline_in_xhtml: false,
+        };
+        doc.add_font(font.clone());
+        doc.add_font(Font { family: "rpmath".into(), outline_in_xhtml: true, ..font });
+        Some(doc)
+    }
+
+    #[test]
+    fn default_is_not_to_embed() {
+        assert_eq!(FontEmbedding::default(), FontEmbedding::Reference);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn reference_and_embed() {
+        let Some(doc) = doc_with(r"C:\Windows\Fonts\cambria.ttc", 0) else { return };
+        let r = epub_fonts(&doc, FontEmbedding::Reference, "../fonts/");
+        assert_eq!(r.len(), 1, "輪郭で描くフォントは含めない");
+        assert!(r[0].file.is_none());
+        assert!(r[0].face.sources.contains(&fx::FontSource::Local("Cambria".into())), "{:?}", r[0].face.sources);
+        assert!(r[0].face.sources.iter().all(|s| matches!(s, fx::FontSource::Local(_))));
+
+        let e = epub_fonts(&doc, FontEmbedding::Embed, "../fonts/");
+        let (name, data) = e[0].file.as_ref().expect("埋め込むファイル");
+        assert_eq!(name, "f1.ttf");
+        assert!(ttf_parser::Face::parse(data, 0).is_ok());
+        assert_eq!(e[0].face.sources.last(), Some(&fx::FontSource::Url("../fonts/f1.ttf".into())));
+    }
 }

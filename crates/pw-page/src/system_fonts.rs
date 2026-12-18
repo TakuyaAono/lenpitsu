@@ -1,0 +1,142 @@
+//! Finds fonts installed in the running system (OS).
+//!
+//! The product bundles no fonts. The default fonts are those of the running system, and fonts that may be
+//! redistributed (Google Fonts, M+ and so on) are downloaded and used when the user asks for it. The default
+//! math font is also one of the running system (Cambria Math on Windows).
+
+use std::path::PathBuf;
+
+/// The order in which math fonts are tried. The first one on the running system is used. Cambria Math comes
+/// with Windows. The rest are math fonts that may be redistributed (if the user installed them).
+pub const MATH_FONT_CANDIDATES: &[&str] =
+    &["Cambria Math", "STIX Two Math", "Latin Modern Math", "Libertinus Math", "Noto Sans Math", "TeX Gyre Termes Math"];
+
+/// A font that was found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SystemFont {
+    pub path: PathBuf,
+    /// Index in a font collection (.ttc).
+    pub index: u32,
+    /// The family name under which it was found.
+    pub family: String,
+}
+
+impl SystemFont {
+    /// Reads the font file.
+    pub fn read(&self) -> std::io::Result<Vec<u8>> {
+        std::fs::read(&self.path)
+    }
+}
+
+/// The list of fonts of the running system.
+pub struct SystemFonts {
+    db: fontdb::Database,
+}
+
+impl std::fmt::Debug for SystemFonts {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SystemFonts").field("faces", &self.db.len()).finish()
+    }
+}
+
+impl SystemFonts {
+    /// Reads the font folders of the OS (on Windows, C:\Windows\Fonts and the user's font folder).
+    pub fn load() -> Self {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        Self { db }
+    }
+
+    /// Makes one from the given fonts only (for tests).
+    pub fn from_files(paths: &[PathBuf]) -> Self {
+        let mut db = fontdb::Database::new();
+        for p in paths {
+            let _ = db.load_font_file(p);
+        }
+        Self { db }
+    }
+
+    /// Number of faces.
+    pub fn len(&self) -> usize {
+        self.db.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.db.is_empty()
+    }
+
+    /// Tries candidate family names from the first, and returns the first face of regular weight found.
+    pub fn find(&self, families: &[&str]) -> Option<SystemFont> {
+        families.iter().find_map(|name| {
+            let q = fontdb::Query { families: &[fontdb::Family::Name(name)], ..Default::default() };
+            let id = self.db.query(&q)?;
+            self.to_system_font(id, name)
+        })
+    }
+
+    /// The default math font: tries [`MATH_FONT_CANDIDATES`] in order, and otherwise looks for a face with an
+    /// OpenType MATH table.
+    pub fn math_font(&self) -> Option<SystemFont> {
+        if let Some(f) = self.find(MATH_FONT_CANDIDATES)
+            && self.has_math_table(&f)
+        {
+            return Some(f);
+        }
+        self.db.faces().find_map(|info| {
+            let has_math = self
+                .db
+                .with_face_data(info.id, |data, index| {
+                    ttf_parser::Face::parse(data, index).ok().is_some_and(|f| f.tables().math.is_some())
+                })
+                .unwrap_or(false);
+            if !has_math {
+                return None;
+            }
+            let family = info.families.first().map(|(n, _)| n.clone()).unwrap_or_default();
+            self.to_system_font(info.id, &family)
+        })
+    }
+
+    fn has_math_table(&self, f: &SystemFont) -> bool {
+        f.read()
+            .ok()
+            .is_some_and(|d| ttf_parser::Face::parse(&d, f.index).ok().is_some_and(|face| face.tables().math.is_some()))
+    }
+
+    fn to_system_font(&self, id: fontdb::ID, family: &str) -> Option<SystemFont> {
+        let info = self.db.face(id)?;
+        let path = match &info.source {
+            fontdb::Source::File(p) => p.clone(),
+            // The memmap feature is not used, so SharedFile never comes. Binary is loaded data without a file
+            _ => return None,
+        };
+        Some(SystemFont { path, index: info.index, family: family.to_string() })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn empty_database_finds_nothing() {
+        let fonts = SystemFonts::from_files(&[]);
+        assert!(fonts.is_empty());
+        assert_eq!(fonts.find(&["Cambria Math"]), None);
+        assert_eq!(fonts.math_font(), None);
+    }
+
+    /// On Windows, Cambria Math (the 2nd in cambria.ttc) becomes the default math font.
+    #[cfg(windows)]
+    #[test]
+    fn windows_default_math_font_is_cambria_math() {
+        let path = PathBuf::from(r"C:\Windows\Fonts\cambria.ttc");
+        if !path.exists() {
+            return;
+        }
+        let fonts = SystemFonts::from_files(std::slice::from_ref(&path));
+        let f = fonts.math_font().expect("Cambria Math が見つからない");
+        assert_eq!(f.family, "Cambria Math");
+        assert_eq!(f.index, 1);
+    }
+}

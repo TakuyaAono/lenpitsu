@@ -18,7 +18,8 @@ fn two_rendition_epub() -> Vec<u8> {
     flow.spine.push(Itemref::new("c1"));
 
     let mut w = EpubWriter::new(Cursor::new(Vec::new())).unwrap();
-    for (p, pkg) in [("layout/package.opf", &layout), ("flow/package.opf", &flow)] {
+    // The second version gets an extension other than .opf (Kindle fails when there are two .opf files)
+    for (p, pkg) in [("layout/package.opf", &layout), ("flow/package.xml", &flow)] {
         w.add_file(p, pkg.to_xml().as_bytes()).unwrap();
     }
     w.add_file("layout/page-0001.xhtml", b"<html/>").unwrap();
@@ -30,7 +31,7 @@ fn two_rendition_epub() -> Vec<u8> {
                 label: Some("筆者レイアウト".into()),
                 ..Selection::default()
             }),
-            Rootfile::new("flow/package.opf").with_selection(Selection {
+            Rootfile::new("flow/package.xml").with_selection(Selection {
                 layout: Some("reflowable".into()),
                 label: Some("リフロー".into()),
                 ..Selection::default()
@@ -67,11 +68,14 @@ fn roundtrip_two_renditions() {
     assert_eq!(rs[0].1.meta_value("rendition:layout"), Some("pre-paginated"));
     assert_eq!(rs[0].1.page_progression_direction.as_deref(), Some("rtl"));
     assert_eq!(rs[0].1.spine[0].properties.as_deref(), Some("page-spread-right"));
+    assert_eq!(rs[1].0.full_path, "flow/package.xml");
     assert_eq!(rs[1].1.title, "見本 & <原稿>");
     assert_eq!(rs[1].1.modified, "2026-12-17T00:00:00Z");
     let flow = r.rendition_by_layout("reflowable").unwrap().unwrap();
     let ch = flow.1.item("c1").unwrap();
     let path = resolve_href(&flow.0.full_path, &ch.href);
+    let opfs = r.file_names().iter().filter(|n| n.ends_with(".opf")).count();
+    assert_eq!(opfs, 1);
     assert_eq!(path, "flow/text/ch-001.xhtml");
     assert_eq!(r.read_string(&path).unwrap(), "<p>本文</p>");
     assert!(r.file_names().contains(&"META-INF/metadata.xml".to_string()));

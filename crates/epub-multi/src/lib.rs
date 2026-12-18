@@ -7,6 +7,11 @@
 //! Readers without multiple-rendition support open the first rootfile of container.xml.
 //! Put the version you want as the default first.
 //!
+//! Give the package documents of the second and later renditions an extension other than `.opf` (for example
+//! `flow/package.xml`). Kindle (checked with Kindle Previewer 3.107 to 4.0.6) fails to convert when the zip
+//! contains two or more `.opf` files, whatever container.xml says. The type of a rootfile is given by
+//! `media-type` ([`OPF_MEDIA_TYPE`]), so the specification leaves the extension free, and epubcheck passes.
+//!
 //! ```
 //! use epub_multi::*;
 //! use std::io::Cursor;

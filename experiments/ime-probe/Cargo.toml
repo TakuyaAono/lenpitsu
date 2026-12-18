@@ -8,3 +8,7 @@ license.workspace = true
 
 [dependencies]
 eframe.workspace = true
+raw-window-handle.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tsf-ime.workspace = true

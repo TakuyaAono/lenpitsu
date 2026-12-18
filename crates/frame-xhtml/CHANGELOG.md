@@ -8,4 +8,5 @@ Tags are `frame-xhtml-v<version>`.
 ### Added
 - Writes a page of positioned text, shapes and images as fixed-layout XHTML (text stays text)
 - Horizontal text runs (baseline aligned), single vertical characters in cells (including tate-chu-yoko), SVG paths and images
-- CSS for embedding fonts
+- CSS for `@font-face`. `src` can list fonts on the device (`FontSource::Local`, `local()`) and files in the EPUB (`FontSource::Url`). Not embedding fonts is the default
+- `FontRef::generic`: adds a generic family (`serif` and so on) to `font-family` for when the font is missing

@@ -10,3 +10,6 @@ Tags are `epub-multi-v<version>`.
 - Writes and reads OPF (the parts needed)
 - Writes a ZIP with an uncompressed mimetype first, and checks it on reading
 - Minimal navigation document (nav.xhtml)
+
+### Documentation
+- Note: give the package documents of the second and later renditions an extension other than `.opf` (Kindle fails to convert when there are two `.opf` files)

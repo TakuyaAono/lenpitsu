@@ -16,11 +16,14 @@ frame-xhtml = { path = "crates/frame-xhtml", version = "0.1.0" }
 yokogumi = { path = "crates/yokogumi", version = "0.1.0" }
 suushiki = { path = "crates/suushiki", version = "0.1.0" }
 pw-page = { path = "crates/pw-page" }
+tsf-ime = { path = "crates/tsf-ime", version = "0.1.0" }
 
 # External crates (licenses are checked by deny.toml)
 # The default fonts (which include the Ubuntu Font License) and system_fonts are not used. We load Japanese
 # fonts ourselves
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "links", "wgpu"] }
+# Finds the fonts of the running system (the product bundles no fonts)
+fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs"] }
 pdf-writer = "0.16.0"
 quick-xml = "0.42.0"
 rustybuzz = "0.20.1"
@@ -30,6 +33,20 @@ subsetter = "0.2.6"
 tiny-skia = "0.12.0"
 ttf-parser = "0.25.1"
 unicode-segmentation = "1.14.0"
+# tsf-ime: Text Services Framework of Windows (MIT OR Apache-2.0)
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_Com",
+    "Win32_System_Ole",
+    "Win32_System_Variant",
+    "Win32_UI_Input_Ime",
+    "Win32_UI_TextServices",
+] }
+# #[implement] of windows needs windows-core as a direct dependency (MIT OR Apache-2.0)
+windows-core = "0.62.2"
+# ime-probe: window handle of eframe (MIT OR Apache-2.0 OR Zlib)
+raw-window-handle = "0.6.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.dev.package."*"]

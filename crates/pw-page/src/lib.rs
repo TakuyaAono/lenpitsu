@@ -8,13 +8,14 @@
 
 mod pdf;
 mod raster;
+pub mod system_fonts;
 mod xhtml;
 
 use std::sync::Arc;
 
 pub use pdf::write_pdf;
 pub use raster::{render_png, render_page};
-pub use xhtml::{EmbeddedFont, embedded_fonts, font_file, to_frame_pages};
+pub use xhtml::{EpubFont, FontEmbedding, epub_fonts, font_file, local_names, to_frame_pages};
 
 /// A font used in the document.
 #[derive(Clone)]
@@ -25,6 +26,9 @@ pub struct Font {
     /// Family name used in fixed-layout XHTML (CSS `font-family`).
     pub family: String,
     pub weight: u16,
+    /// The generic family (`serif`, `sans-serif` and so on) used in fixed-layout XHTML when `family` is not
+    /// available.
+    pub generic: Option<String>,
     /// In fixed-layout XHTML, draw as outlines (SVG paths) instead of characters. For fonts that use glyphs
     /// not corresponding to characters (parts of stretched brackets and so on), such as math fonts. Not
     /// embedded in EPUB.
