@@ -47,6 +47,8 @@ pub struct ImeBridge {
     /// The text last put into the TSF document.
     pushed: String,
     focused: bool,
+    /// Notifications from the IME in this frame (for investigation).
+    recent: Vec<tsf_ime::ImeEvent>,
 }
 
 impl ImeBridge {
@@ -58,7 +60,13 @@ impl ImeBridge {
             block: None,
             pushed: String::new(),
             focused: false,
+            recent: Vec::new(),
         })
+    }
+
+    /// Notifications from the IME in this frame (for investigation).
+    pub fn recent_events(&self) -> &[tsf_ime::ImeEvent] {
+        &self.recent
     }
 
     /// State for investigation ([`TsfIme::debug_state`]).
@@ -84,7 +92,7 @@ impl ImeBridge {
     /// Call before drawing the canvas. Puts text committed by the IME into the document and passes the
     /// composition to the canvas for display. True if the document changed.
     pub fn before(&mut self, canvas: &mut Canvas, session: &mut Session, now_ms: u64) -> bool {
-        let _ = self.tsf.take_events();
+        self.recent = self.tsf.take_events();
         if std::mem::take(&mut canvas.commit_requested) {
             let _ = self.tsf.complete_composition();
         }

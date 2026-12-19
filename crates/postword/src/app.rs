@@ -106,6 +106,12 @@ impl App {
 
     fn write_log(&mut self, ctx: &egui::Context) {
         let Some(l) = &mut self.log else { return };
+        #[cfg(windows)]
+        if let Some(ime) = &self.ime {
+            for e in ime.recent_events() {
+                l.line(&format!("  IME: {e:?}"));
+            }
+        }
         let os = ctx.input(|i| i.focused);
         if l.os_focus != Some(os) {
             l.os_focus = Some(os);

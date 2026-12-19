@@ -14,6 +14,8 @@ use pw_model::{
     BlockId, BlockKind, Document, Mark, MarkKind, Position, Selection, Session, text,
 };
 
+mod a11y;
+
 use crate::atlas::{GlyphAtlas, Synth};
 use crate::edit;
 
@@ -89,6 +91,45 @@ struct LayoutKey {
 struct Cached {
     key: LayoutKey,
     layout: Layout<Color32>,
+    /// Rectangles per grapheme (the origin is the top left of the character area of the block). Computed only
+    /// once, when needed for the IME or screen readers.
+    rects: std::cell::OnceCell<Vec<Rect>>,
+}
+
+impl Cached {
+    fn new(key: LayoutKey, layout: Layout<Color32>) -> Self {
+        Self {
+            key,
+            layout,
+            rects: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn grapheme_rects(&self) -> &[Rect] {
+        self.rects.get_or_init(|| {
+            let txt = self.key.text.as_str();
+            let n = text::grapheme_len(txt);
+            let mut out = Vec::with_capacity(n);
+            let mut prev = Cursor::from_byte_index(&self.layout, 0, Affinity::Downstream);
+            for i in 1..=n {
+                let b = text::byte_offset(txt, i).unwrap_or(txt.len());
+                let cur = Cursor::from_byte_index(&self.layout, b, Affinity::Upstream);
+                let r = parley::Selection::new(prev, cur)
+                    .geometry(&self.layout)
+                    .first()
+                    .map(|(bb, _)| {
+                        Rect::from_min_max(
+                            pos2(bb.x0 as f32, bb.y0 as f32),
+                            pos2(bb.x1 as f32, bb.y1 as f32),
+                        )
+                    })
+                    .unwrap_or(Rect::from_min_size(Pos2::ZERO, Vec2::ZERO));
+                out.push(r);
+                prev = Cursor::from_byte_index(&self.layout, b, Affinity::Downstream);
+            }
+            out
+        })
+    }
 }
 
 /// Position of a block laid out in the previous frame (text coordinates; the origin is the top left of the
@@ -285,7 +326,8 @@ impl Canvas {
                                 tab: true,
                                 horizontal_arrows: true,
                                 vertical_arrows: true,
-                                escape: false,
+                                // Do not let Esc take the focus from the text (as in Word)
+                                escape: true,
                             },
                         )
                     });
@@ -300,6 +342,10 @@ impl Canvas {
                     }
                 }
                 self.paint(ui, session.doc(), rect, vp, column_w, side);
+                resp.widget_info(|| {
+                    egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "本文")
+                });
+                self.update_accesskit(ui, id, session.doc(), vp);
                 if self.scroll_to_caret {
                     if let Some(r) = self.caret_rect {
                         ui.scroll_to_rect(r.expand(24.0), None);
@@ -359,7 +405,7 @@ impl Canvas {
                 continue;
             }
             let layout = self.build_layout(&key, width);
-            self.cache.insert(b.id.clone(), Cached { key, layout });
+            self.cache.insert(b.id.clone(), Cached::new(key, layout));
         }
         self.cache.retain(|k, _| alive.contains(k));
     }
@@ -874,28 +920,12 @@ impl Canvas {
         let (Some(g), Some(c)) = (self.geom_of(id), self.cache.get(id)) else {
             return Vec::new();
         };
-        let txt = self.shown_text(doc, id);
-        let base = self.origin + vec2(g.x, g.top);
-        let n = text::grapheme_len(txt);
-        let mut out = Vec::with_capacity(n);
-        let mut prev = Cursor::from_byte_index(&c.layout, 0, Affinity::Downstream);
-        for i in 1..=n {
-            let b = text::byte_offset(txt, i).unwrap_or(txt.len());
-            let cur = Cursor::from_byte_index(&c.layout, b, Affinity::Upstream);
-            let r = parley::Selection::new(prev, cur)
-                .geometry(&c.layout)
-                .first()
-                .map(|(bb, _)| {
-                    Rect::from_min_max(
-                        base + vec2(bb.x0 as f32, bb.y0 as f32),
-                        base + vec2(bb.x1 as f32, bb.y1 as f32),
-                    )
-                })
-                .unwrap_or(Rect::from_min_size(base, Vec2::ZERO));
-            out.push(r);
-            prev = Cursor::from_byte_index(&c.layout, b, Affinity::Downstream);
+        // If the laid-out string differs from the one shown (before relayout), returns an empty result
+        if c.key.text != self.shown_text(doc, id) {
+            return Vec::new();
         }
-        out
+        let base = (self.origin + vec2(g.x, g.top)).to_vec2();
+        c.grapheme_rects().iter().map(|r| r.translate(base)).collect()
     }
 
     /// The rectangle of the canvas (screen coordinates).

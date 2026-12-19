@@ -142,3 +142,67 @@ fn alt_q_moves_to_search_without_typing_q() {
     assert_eq!(h.state_mut().ribbon_mut().search_text(), "太字");
     assert_eq!(plain(&h), "本文");
 }
+
+/// The tree for screen readers (AccessKit) has the text and the positions of the caret and the selection.
+#[test]
+fn accesskit_exposes_text_and_selection() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let mut h = harness();
+    text(&mut h, "吾輩は猫である");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    text(&mut h, "名前はまだ無い");
+    h.run_steps(1);
+    {
+        let node = h.get_by_role(egui::Role::MultilineTextInput);
+        let ak = node.accesskit_node();
+        assert_eq!(ak.document_range().text(), "吾輩は猫である\n名前はまだ無い\n");
+        let sel = ak.text_selection().expect("キャレット");
+        assert!(sel.is_degenerate());
+    }
+    // Select 2 characters from the start of the 2nd paragraph
+    key(&mut h, Key::Home, Modifiers::NONE);
+    key(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    key(&mut h, Key::ArrowRight, Modifiers::SHIFT);
+    h.run_steps(1);
+    let node = h.get_by_role(egui::Role::MultilineTextInput);
+    let ak = node.accesskit_node();
+    let sel = ak.text_selection().expect("選択");
+    assert_eq!(sel.text(), "名前");
+}
+
+/// A wrapped paragraph reads as one continuous string even though it is split into a node per line.
+#[test]
+fn accesskit_wrapped_paragraph_reads_continuously() {
+    use egui_kittest::kittest::{NodeT, Queryable};
+    let doc = postword::sample_document();
+    let expected: String = doc
+        .blocks()
+        .iter()
+        .map(|b| format!("{}\n", b.text()))
+        .collect();
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1000.0, 2000.0))
+        .with_context_setup(|ctx| {
+            App::setup_context(ctx);
+        })
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(doc, None));
+    h.run_steps(3);
+    let node = h.get_by_role(egui::Role::MultilineTextInput);
+    let ak = node.accesskit_node();
+    assert_eq!(ak.document_range().text(), expected);
+    // Because of wrapping there are more line nodes than paragraphs
+    let runs = h.query_all_by_role(egui::Role::TextRun).count();
+    assert!(runs > h.state().session().doc().blocks().len(), "行のノード {runs}");
+}
+
+/// Pressing Esc does not take the focus from the text, and typing continues.
+#[test]
+fn escape_keeps_focus_in_body() {
+    let mut h = harness();
+    text(&mut h, "あ");
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(1);
+    assert!(h.state_mut().canvas_mut().is_focused());
+    text(&mut h, "い");
+    assert_eq!(plain(&h), "あい");
+}
