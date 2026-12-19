@@ -8,7 +8,7 @@ use windows::Win32::Foundation::{E_FAIL, E_INVALIDARG, E_NOTIMPL, E_UNEXPECTED, 
 use windows::Win32::Graphics::Gdi::ClientToScreen;
 use windows::Win32::System::Com::{CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, CoCreateInstance, CoInitializeEx, FORMATETC, IDataObject};
 use windows::Win32::System::Variant::{VARIANT, VARIANT_0, VARIANT_0_0, VARIANT_0_0_0, VT_BOOL, VT_I4};
-use windows::Win32::UI::Input::Ime::{HIMC, IACE_DEFAULT, ImmAssociateContextEx};
+use windows::Win32::UI::Input::Ime::{HIMC, IACE_DEFAULT, ImmAssociateContextEx, ImmGetContext, ImmGetOpenStatus, ImmReleaseContext};
 use windows::Win32::UI::TextServices::*;
 use windows::core::{BOOL, ComObject, GUID, HRESULT, IUnknown, Interface, PCWSTR, PWSTR, Ref, implement};
 
@@ -651,11 +651,14 @@ pub struct TsfIme {
     source: ITfSource,
     edit_cookie: u32,
     hwnd: HWND,
+    /// The document of the window before this one was tied to it (the default document that passes IMM input
+    /// through TSF). [`TsfIme::blur`] returns the focus to it.
+    prev_doc: RefCell<Option<ITfDocumentMgr>>,
 }
 
 impl TsfIme {
-    /// Ties a TSF document to a window (an `HWND` value). While the window has focus, IME input goes into
-    /// this document.
+    /// Creates a TSF document for a window (an `HWND` value). After calling [`TsfIme::focus`], IME input goes
+    /// into this document.
     pub fn new(hwnd: isize) -> Result<Self, Error> {
         let hwnd = HWND(hwnd as *mut core::ffi::c_void);
         unsafe {
@@ -687,20 +690,87 @@ impl TsfIme {
             let source: ITfSource = context.cast()?;
             let edit_sink: ITfTextEditSink = store.to_interface();
             let edit_cookie = source.AdviseSink(&ITfTextEditSink::IID, &edit_sink)?;
-            // When the window gets focus, move the focus to this document (the return value is the previous
-            // association, which is not used)
-            let _ = thread_mgr.AssociateFocus(hwnd, &doc_mgr);
+            // Do not tie it to the window (AssociateFocus is not used). If tied, the default document for
+            // other text boxes in the same window (which passes IMM input through TSF) is not created, and
+            // the IME does not work there. Instead, focus / ensure_focus moves the focus to this document
+            // only while the canvas has focus
+            let prev_doc = RefCell::new(None);
             // winit detaches the IMM input context when the IME is set not to be used. Restore the default
             // context
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT);
-            Ok(Self { shared, store, thread_mgr, doc_mgr, source, edit_cookie, hwnd })
+            Ok(Self { shared, store, thread_mgr, doc_mgr, source, edit_cookie, hwnd, prev_doc })
         }
     }
 
     /// Moves the TSF focus to this document (call it when the canvas gets focus).
     pub fn focus(&self) -> Result<(), Error> {
-        unsafe { self.thread_mgr.SetFocus(&self.doc_mgr)? };
+        unsafe {
+            if let Ok(cur) = self.thread_mgr.GetFocus()
+                && cur != self.doc_mgr
+            {
+                *self.prev_doc.borrow_mut() = Some(cur);
+            }
+            self.thread_mgr.SetFocus(&self.doc_mgr)?;
+        }
         Ok(())
+    }
+
+    /// Moves the TSF focus to this document if it is not there. Call it every frame while the canvas has
+    /// focus and the window is active (when the user switches windows and comes back, Windows moves the focus
+    /// to the default document).
+    pub fn ensure_focus(&self) -> Result<(), Error> {
+        let ok = unsafe { self.thread_mgr.GetFocus() }.is_ok_and(|d| d == self.doc_mgr);
+        if ok { Ok(()) } else { self.focus() }
+    }
+
+    /// Commits the composition if there is one (leaving the composition string in the text as it is). Does
+    /// nothing otherwise. Call it when another place on the canvas is clicked, and so on.
+    pub fn complete_composition(&self) -> Result<(), Error> {
+        if self.shared.borrow().composition.is_none() {
+            return Ok(());
+        }
+        unsafe {
+            let ctx = self.doc_mgr.GetTop()?;
+            let svc: ITfContextOwnerCompositionServices = ctx.cast()?;
+            svc.TerminateComposition(None)?;
+        }
+        Ok(())
+    }
+
+    /// Removes the tie between the window and this document (call it when the focus moved to another text box
+    /// in the same window). While removed, IME input arrives by the conventional route (IMM, IME events of
+    /// winit). [`TsfIme::focus`] restores it.
+    pub fn blur(&self) {
+        unsafe {
+            // Return to the document that had the focus before focus (the default document that passes IMM
+            // input)
+            if let Some(d) = self.prev_doc.borrow().as_ref() {
+                let _ = self.thread_mgr.SetFocus(d);
+            }
+            let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), IACE_DEFAULT);
+        }
+    }
+
+    /// For investigation: returns where the TSF focus is and the state of the IMM input context as a string.
+    pub fn debug_state(&self) -> String {
+        unsafe {
+            let focus = match self.thread_mgr.GetFocus() {
+                Ok(d) if d == self.doc_mgr => "この文書",
+                Ok(d) if self.prev_doc.borrow().as_ref() == Some(&d) => "前の文書",
+                Ok(_) => "別の文書",
+                Err(_) => "なし",
+            };
+            let prev = if self.prev_doc.borrow().is_some() { "あり" } else { "なし" };
+            let himc = ImmGetContext(self.hwnd);
+            let imm = if himc.is_invalid() {
+                "入力文脈なし".to_string()
+            } else {
+                let open = ImmGetOpenStatus(himc).as_bool();
+                let _ = ImmReleaseContext(self.hwnd, himc);
+                format!("入力文脈あり（IME {}）", if open { "オン" } else { "オフ" })
+            };
+            format!("TSF のフォーカス: {focus}、前の文書: {prev}、IMM: {imm}")
+        }
     }
 
     /// Text (including the composition string).
@@ -818,7 +888,9 @@ impl Drop for TsfIme {
     fn drop(&mut self) {
         unsafe {
             let _ = self.source.UnadviseSink(self.edit_cookie);
-            let _ = self.thread_mgr.AssociateFocus(self.hwnd, None::<&ITfDocumentMgr>);
+            if let Some(d) = self.prev_doc.borrow().as_ref() {
+                let _ = self.thread_mgr.SetFocus(d);
+            }
             let _ = self.doc_mgr.Pop(TF_POPF_ALL);
             let _ = self.thread_mgr.Deactivate();
         }

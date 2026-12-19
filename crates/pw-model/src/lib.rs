@@ -1,4 +1,22 @@
-//! Document model (tree of blocks), operations (Op), transactions and undo. Human input and AI proposals go
-//! through the same Ops.
+//! Document model (sequence of blocks), operations (Op), transactions and undo. Human input and AI proposals
+//! go through the same Ops.
 //!
-//! To be implemented in M1.
+//! - All character positions are counted in grapheme clusters ([`text`])
+//! - Changes are expressed as [`Op`], which always has an inverse. Several Ops are applied together as a
+//!   [`Transaction`]
+//! - [`Session`] holds the history. Continuous human input is grouped into one transaction
+
+mod block;
+mod doc;
+mod history;
+mod id;
+mod marks;
+mod op;
+pub mod text;
+
+pub use block::{Block, BlockAttrs, BlockId, BlockKind};
+pub use doc::{Applied, Document, Metadata, Mode, ModelError};
+pub use history::{COALESCE_MS, Coalesce, Restored, Session};
+pub use id::IdGen;
+pub use marks::{Mark, MarkKind, MarkSet};
+pub use op::{Op, Origin, Position, Selection, Transaction};

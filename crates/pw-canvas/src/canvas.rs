@@ -1,0 +1,1044 @@
+//! The canvas widget. Lays out the blocks of the document with parley, draws them with the glyph atlas, and
+//! handles the caret, selection and input.
+
+use std::borrow::Cow;
+use std::collections::HashMap;
+use std::ops::Range;
+
+use egui::{Color32, Mesh, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
+use parley::{
+    Affinity, Cursor, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext,
+    LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
+};
+use pw_model::{
+    BlockId, BlockKind, Document, Mark, MarkKind, Position, Selection, Session, text,
+};
+
+use crate::atlas::{GlyphAtlas, Synth};
+use crate::edit;
+
+/// Color of the text.
+pub const INK: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1A);
+const LINK: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
+const SELECTION: Color32 = Color32::from_rgb(0xC8, 0xD3, 0xF5);
+const COMPOSING: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
+const PAPER: Color32 = Color32::WHITE;
+const DESK: Color32 = Color32::from_rgb(0xEE, 0xEC, 0xE7);
+
+const SERIF: &str = "\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", \"MS Mincho\", serif";
+const SANS: &str = "\"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", \"Meiryo\", sans-serif";
+
+/// Look of a paragraph (for the writing view; separate from the theme of the page view).
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct BlockStyle {
+    family: &'static str,
+    size: f32,
+    weight: f32,
+    line_height: f32,
+    space_before: f32,
+    space_after: f32,
+    indent: f32,
+}
+
+fn block_style(kind: BlockKind) -> BlockStyle {
+    let body = BlockStyle {
+        family: SERIF,
+        size: 16.0,
+        weight: 400.0,
+        line_height: 1.8,
+        space_before: 0.0,
+        space_after: 8.0,
+        indent: 0.0,
+    };
+    match kind {
+        BlockKind::Paragraph => body,
+        BlockKind::Heading(l) => {
+            let size = match l {
+                1 => 26.0,
+                2 => 21.0,
+                3 => 18.0,
+                _ => 16.0,
+            };
+            BlockStyle {
+                family: SANS,
+                size,
+                weight: 700.0,
+                line_height: 1.5,
+                space_before: size * 0.9,
+                space_after: size * 0.4,
+                indent: 0.0,
+            }
+        }
+        BlockKind::ListItem { depth, .. } => BlockStyle {
+            indent: 28.0 * (depth as f32 + 1.0),
+            space_after: 2.0,
+            ..body
+        },
+    }
+}
+
+#[derive(Clone, PartialEq)]
+struct LayoutKey {
+    text: String,
+    marks: Vec<Mark>,
+    kind: BlockKind,
+    width: u32,
+    zoom: u32,
+}
+
+struct Cached {
+    key: LayoutKey,
+    layout: Layout<Color32>,
+}
+
+/// Position of a block laid out in the previous frame (text coordinates; the origin is the top left of the
+/// text).
+#[derive(Clone, Debug)]
+struct Geom {
+    id: BlockId,
+    /// Top left of the area where characters go.
+    x: f32,
+    top: f32,
+    height: f32,
+}
+
+/// Information within the screen used for showing the composition.
+#[derive(Clone, Debug, Default)]
+pub struct Composition {
+    /// The block being composed in.
+    pub block: Option<BlockId>,
+    /// The text being composed (the string of the IME document).
+    pub text: String,
+    /// The range being composed (graphemes).
+    pub range: Range<usize>,
+    /// Clauses (grapheme range, whether it is the target clause).
+    pub clauses: Vec<(Range<usize>, bool)>,
+    /// Caret (grapheme).
+    pub caret: usize,
+}
+
+/// The canvas.
+pub struct Canvas {
+    fcx: FontContext,
+    lcx: LayoutContext<Color32>,
+    atlas: GlyphAtlas,
+    cache: HashMap<BlockId, Cached>,
+    geom: Vec<Geom>,
+    /// Origin of the text (screen coordinates).
+    origin: Pos2,
+    zoom: f32,
+    sel: Selection,
+    /// When a mark is toggled with only a caret, the marks of the next typed characters are held here.
+    pending_marks: Option<Vec<MarkKind>>,
+    preferred_x: Option<f32>,
+    drag_anchor: Option<Position>,
+    scroll_to_caret: bool,
+    focused: bool,
+    request_focus: bool,
+    /// The latest caret rectangle (screen coordinates).
+    caret_rect: Option<Rect>,
+    /// Display of the IME composition (set by the ime module every frame).
+    pub(crate) composition: Composition,
+    viewport_h: f32,
+    /// A click happened while composing (ask the IME to commit).
+    pub(crate) commit_requested: bool,
+}
+
+/// Result of one frame.
+#[derive(Clone, Debug, Default)]
+pub struct CanvasOutput {
+    /// The document changed.
+    pub changed: bool,
+    /// The canvas has the focus.
+    pub focused: bool,
+}
+
+fn quant(f: f32) -> u32 {
+    (f * 100.0).round() as u32
+}
+
+impl Canvas {
+    pub fn new(doc: &Document) -> Self {
+        let first = doc.blocks()[0].id.clone();
+        Self {
+            fcx: FontContext::new(),
+            lcx: LayoutContext::new(),
+            atlas: GlyphAtlas::new(),
+            cache: HashMap::new(),
+            geom: Vec::new(),
+            origin: Pos2::ZERO,
+            zoom: 1.0,
+            sel: Selection::caret(Position::new(first, 0)),
+            pending_marks: None,
+            preferred_x: None,
+            drag_anchor: None,
+            scroll_to_caret: false,
+            focused: false,
+            request_focus: true,
+            caret_rect: None,
+            composition: Composition::default(),
+            viewport_h: 400.0,
+            commit_requested: false,
+        }
+    }
+
+    pub fn selection(&self) -> &Selection {
+        &self.sel
+    }
+
+    /// Sets the selection (positions outside the document are brought inside).
+    pub fn set_selection(&mut self, doc: &Document, sel: Selection) {
+        self.sel = edit::clamp_sel(doc, &sel);
+        self.pending_marks = None;
+        self.preferred_x = None;
+        self.scroll_to_caret = true;
+    }
+
+    pub fn zoom(&self) -> f32 {
+        self.zoom
+    }
+
+    pub fn set_zoom(&mut self, z: f32) {
+        self.zoom = z.clamp(0.5, 3.0);
+    }
+
+    pub fn focus(&mut self) {
+        self.request_focus = true;
+    }
+
+    pub fn is_focused(&self) -> bool {
+        self.focused
+    }
+
+    /// Display of the composition (`block` is `None` when not composing).
+    pub fn composition(&self) -> &Composition {
+        &self.composition
+    }
+
+    /// The latest caret rectangle (screen coordinates).
+    pub fn caret_rect(&self) -> Option<Rect> {
+        self.caret_rect
+    }
+
+    /// Marks of the next typed characters.
+    pub fn typing_marks(&self, doc: &Document) -> Vec<MarkKind> {
+        self.pending_marks
+            .clone()
+            .unwrap_or_else(|| edit::marks_at(doc, &self.sel.focus))
+    }
+
+    /// Marks toggled with only a caret (they apply to the next typed characters).
+    pub fn toggle_pending_mark(&mut self, doc: &Document, kind: MarkKind) {
+        let mut m = self.typing_marks(doc);
+        if let Some(i) = m.iter().position(|k| *k == kind) {
+            m.remove(i);
+        } else {
+            m.push(kind);
+        }
+        self.pending_marks = Some(m);
+    }
+
+    /// Whether mark `kind` is active at the caret (for showing ribbon buttons as pressed).
+    pub fn mark_active(&self, doc: &Document, kind: &MarkKind) -> bool {
+        if self.sel.is_caret() {
+            self.typing_marks(doc).contains(kind)
+        } else {
+            edit::has_mark(doc, &self.sel, kind)
+        }
+    }
+
+    /// Draws. Also handles key input and the mouse.
+    pub fn show(&mut self, ui: &mut Ui, session: &mut Session, now_ms: u64) -> CanvasOutput {
+        let mut out = CanvasOutput::default();
+        self.atlas.begin_frame(ui.ctx());
+        self.sel = edit::clamp_sel(session.doc(), &self.sel);
+        let avail = ui.available_size();
+        self.viewport_h = avail.y;
+        let z = self.zoom;
+        let column_w = (760.0 * z).min(avail.x - 24.0).max(200.0);
+        let pad = 56.0 * z;
+        let text_w = (column_w - pad * 2.0).max(80.0);
+        let side = ((avail.x - column_w) / 2.0).max(0.0);
+
+        // Layout (only changed blocks are laid out again)
+        let y = self.place(session.doc(), text_w, side, pad);
+        let total_h = (y + pad).max(avail.y);
+
+        let id = ui.make_persistent_id("pw-canvas");
+        egui::ScrollArea::vertical()
+            .id_salt("pw-canvas-scroll")
+            .auto_shrink(false)
+            .show_viewport(ui, |ui, vp| {
+                let (rect, _) = ui.allocate_exact_size(vec2(avail.x, total_h), Sense::hover());
+                let resp = ui.interact(rect, id, Sense::click_and_drag());
+                self.origin = rect.min;
+                if self.request_focus {
+                    resp.request_focus();
+                    self.request_focus = false;
+                }
+                self.focused = resp.has_focus();
+                if self.focused {
+                    ui.memory_mut(|m| {
+                        m.set_focus_lock_filter(
+                            id,
+                            egui::EventFilter {
+                                tab: true,
+                                horizontal_arrows: true,
+                                vertical_arrows: true,
+                                escape: false,
+                            },
+                        )
+                    });
+                }
+                self.handle_pointer(ui, &resp, session.doc());
+                if self.focused && self.composition.block.is_none() {
+                    out.changed |= self.handle_keys(ui, session, now_ms);
+                    if out.changed {
+                        // Paragraphs were added or removed, so lay out again before drawing
+                        self.sel = edit::clamp_sel(session.doc(), &self.sel);
+                        self.place(session.doc(), text_w, side, pad);
+                    }
+                }
+                self.paint(ui, session.doc(), rect, vp, column_w, side);
+                if self.scroll_to_caret {
+                    if let Some(r) = self.caret_rect {
+                        ui.scroll_to_rect(r.expand(24.0), None);
+                    }
+                    self.scroll_to_caret = false;
+                }
+            });
+        out.focused = self.focused;
+        if self.focused {
+            // Blinking of the caret
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(500));
+        }
+        out
+    }
+
+    /// Lays out again and decides the position of each block. Returns the bottom of the text.
+    fn place(&mut self, doc: &Document, text_w: f32, side: f32, pad: f32) -> f32 {
+        let z = self.zoom;
+        self.relayout(doc, text_w);
+        let mut y = pad;
+        self.geom.clear();
+        for b in doc.blocks() {
+            let st = block_style(b.kind());
+            let h = self.cache.get(&b.id).map(|c| c.layout.height()).unwrap_or(0.0);
+            y += st.space_before * z;
+            self.geom.push(Geom {
+                id: b.id.clone(),
+                x: side + pad + st.indent * z,
+                top: y,
+                height: h,
+            });
+            y += h + st.space_after * z;
+        }
+        y
+    }
+
+    fn relayout(&mut self, doc: &Document, width: f32) {
+        let z = self.zoom;
+        let comp = self.composition.clone();
+        let mut alive = std::collections::HashSet::new();
+        for b in doc.blocks() {
+            alive.insert(b.id.clone());
+            let (txt, marks): (Cow<str>, Vec<Mark>) = if comp.block.as_ref() == Some(&b.id) {
+                (Cow::Owned(comp.text.clone()), shift_marks(b, &comp))
+            } else {
+                (Cow::Borrowed(b.text()), b.marks().iter().cloned().collect())
+            };
+            let key = LayoutKey {
+                text: txt.to_string(),
+                marks,
+                kind: b.kind(),
+                width: quant(width - block_style(b.kind()).indent * z),
+                zoom: quant(z),
+            };
+            if self.cache.get(&b.id).is_some_and(|c| c.key == key) {
+                continue;
+            }
+            let layout = self.build_layout(&key, width);
+            self.cache.insert(b.id.clone(), Cached { key, layout });
+        }
+        self.cache.retain(|k, _| alive.contains(k));
+    }
+
+    fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Layout<Color32> {
+        let z = self.zoom;
+        let st = block_style(key.kind);
+        let text = &key.text;
+        let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
+        b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
+            st.family,
+        ))));
+        b.push_default(StyleProperty::FontSize(st.size * z));
+        b.push_default(StyleProperty::FontWeight(FontWeight::new(st.weight)));
+        b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
+            st.line_height,
+        )));
+        b.push_default(StyleProperty::Brush(INK));
+        for m in &key.marks {
+            let Some(r) = text::byte_range(text, m.range.clone()) else {
+                continue;
+            };
+            match &m.kind {
+                MarkKind::Bold => b.push(StyleProperty::FontWeight(FontWeight::new(700.0)), r),
+                MarkKind::Italic => b.push(StyleProperty::FontStyle(FontStyle::Italic), r),
+                MarkKind::Underline => b.push(StyleProperty::Underline(true), r),
+                MarkKind::Strike => b.push(StyleProperty::Strikethrough(true), r),
+                MarkKind::Superscript => {
+                    b.push(StyleProperty::FontSize(st.size * z * 0.7), r.clone());
+                    b.push(StyleProperty::VerticalAlign(VerticalAlign::SUPER), r);
+                }
+                MarkKind::Subscript => {
+                    b.push(StyleProperty::FontSize(st.size * z * 0.7), r.clone());
+                    b.push(StyleProperty::VerticalAlign(VerticalAlign::SUB), r);
+                }
+                MarkKind::Link(_) => {
+                    b.push(StyleProperty::Brush(LINK), r.clone());
+                    b.push(StyleProperty::Underline(true), r);
+                }
+            }
+        }
+        let mut layout = b.build(text);
+        layout.break_all_lines(Some((width - st.indent * z).max(40.0)));
+        layout
+    }
+
+    fn geom_of(&self, id: &BlockId) -> Option<&Geom> {
+        self.geom.iter().find(|g| &g.id == id)
+    }
+
+    /// The text being shown (the string of the IME while composing).
+    fn shown_text<'a>(&'a self, doc: &'a Document, id: &BlockId) -> &'a str {
+        if self.composition.block.as_ref() == Some(id) {
+            &self.composition.text
+        } else {
+            doc.block(id).map(|b| b.text()).unwrap_or("")
+        }
+    }
+
+    /// The caret rectangle of a position (grapheme within the block) (text coordinates).
+    fn caret_box(&self, doc: &Document, p: &Position) -> Option<Rect> {
+        let g = self.geom_of(&p.block)?;
+        let c = self.cache.get(&p.block)?;
+        let txt = self.shown_text(doc, &p.block);
+        let byte = text::byte_offset(txt, p.offset).unwrap_or(txt.len());
+        let bb = Cursor::from_byte_index(&c.layout, byte, Affinity::Downstream)
+            .geometry(&c.layout, 1.5 * self.zoom.max(1.0));
+        let st = block_style(c.key.kind);
+        // An empty paragraph can have height 0, so fall back to the character size
+        let h = (bb.y1 - bb.y0).max((st.size * self.zoom * st.line_height) as f64);
+        Some(Rect::from_min_size(
+            pos2(g.x + bb.x0 as f32, g.top + bb.y0 as f32),
+            vec2((bb.x1 - bb.x0) as f32, h as f32),
+        ))
+    }
+
+    /// The position closest to a point in text coordinates.
+    fn hit(&self, doc: &Document, p: Pos2) -> Option<Position> {
+        let g = self
+            .geom
+            .iter()
+            .find(|g| p.y < g.top + g.height)
+            .or(self.geom.last())?;
+        let c = self.cache.get(&g.id)?;
+        let y = (p.y - g.top).clamp(0.0, (g.height - 1.0).max(0.0));
+        let cur = Cursor::from_point(&c.layout, p.x - g.x, y);
+        let txt = self.shown_text(doc, &g.id);
+        Some(Position::new(
+            g.id.clone(),
+            text::grapheme_index(txt, cur.index()),
+        ))
+    }
+
+    fn handle_pointer(&mut self, ui: &Ui, resp: &egui::Response, doc: &Document) {
+        if self.composition.block.is_some() {
+            // A click while composing first commits the composition (as Word does). Positioning is left to a
+            // click after the commit
+            if resp.clicked() || resp.drag_started() {
+                self.commit_requested = true;
+            }
+            return;
+        }
+        let to_content = |p: Pos2| p - self.origin.to_vec2();
+        let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
+            if let Some(p) = resp
+                .interact_pointer_pos()
+                .and_then(|p| self.hit(doc, to_content(p)))
+            {
+                if shift {
+                    self.sel.focus = p.clone();
+                } else {
+                    self.sel = Selection::caret(p.clone());
+                }
+                self.drag_anchor = Some(self.sel.anchor.clone());
+                self.pending_marks = None;
+                self.preferred_x = None;
+            }
+            resp.request_focus();
+        }
+        if resp.double_clicked()
+            && let Some(p) = resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p)))
+        {
+            self.sel = word_at(doc, &p);
+        }
+        if resp.dragged()
+            && let (Some(a), Some(p)) = (
+                self.drag_anchor.clone(),
+                resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p))),
+            )
+        {
+            self.sel = Selection {
+                anchor: a,
+                focus: p,
+            };
+        }
+        if resp.drag_stopped() {
+            self.drag_anchor = None;
+        }
+        if resp.hovered() {
+            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+        }
+    }
+
+    /// Editing keys. True if the document changed.
+    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64) -> bool {
+        let events = ui.input(|i| i.events.clone());
+        let mut changed = false;
+        for ev in events {
+            match ev {
+                egui::Event::Text(t) => {
+                    if t.chars().all(|c| c.is_control()) {
+                        continue;
+                    }
+                    let marks = self.typing_marks(session.doc());
+                    if let Ok(s) = edit::insert_text(session, &self.sel, &t, &marks, now_ms) {
+                        self.after_edit(s);
+                        changed = true;
+                    }
+                }
+                egui::Event::Paste(t) => {
+                    let marks = self.typing_marks(session.doc());
+                    if let Ok(s) = edit::insert_text(session, &self.sel, &t, &marks, now_ms) {
+                        self.after_edit(s);
+                        changed = true;
+                    }
+                }
+                egui::Event::Copy => {
+                    if !self.sel.is_caret() {
+                        ui.ctx().copy_text(edit::selected_text(session.doc(), &self.sel));
+                    }
+                }
+                egui::Event::Cut => {
+                    if !self.sel.is_caret() {
+                        ui.ctx().copy_text(edit::selected_text(session.doc(), &self.sel));
+                        if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
+                            self.after_edit(s);
+                            changed = true;
+                        }
+                    }
+                }
+                egui::Event::Key {
+                    key,
+                    pressed: true,
+                    modifiers,
+                    ..
+                } => {
+                    changed |= self.key(key, modifiers, session, now_ms);
+                }
+                _ => {}
+            }
+        }
+        changed
+    }
+
+    fn after_edit(&mut self, s: Selection) {
+        self.sel = s;
+        self.pending_marks = None;
+        self.preferred_x = None;
+        self.scroll_to_caret = true;
+    }
+
+    fn key(
+        &mut self,
+        key: egui::Key,
+        m: egui::Modifiers,
+        session: &mut Session,
+        now_ms: u64,
+    ) -> bool {
+        use egui::Key as K;
+        let doc = session.doc();
+        let ext = m.shift;
+        let word = m.command;
+        let r = match key {
+            K::Backspace => Some(edit::backspace(session, &self.sel, now_ms)),
+            K::Delete => Some(edit::delete_forward(session, &self.sel, now_ms)),
+            K::Enter if !m.command => Some(edit::split(session, &self.sel, now_ms)),
+            K::Tab if !m.command && !m.alt => {
+                let in_list = edit::selected_blocks(doc, &self.sel)
+                    .iter()
+                    .any(|id| matches!(doc.block(id).map(|b| b.kind()), Some(BlockKind::ListItem { .. })));
+                if in_list {
+                    Some(edit::indent(session, &self.sel, if m.shift { -1 } else { 1 }, now_ms))
+                } else if !m.shift {
+                    let marks = self.typing_marks(doc);
+                    Some(edit::insert_text(session, &self.sel, "\u{3000}", &marks, now_ms))
+                } else {
+                    None
+                }
+            }
+            K::ArrowLeft | K::ArrowRight => {
+                let fwd = key == K::ArrowRight;
+                let p = if !ext && !self.sel.is_caret() {
+                    let (s, e) = edit::ordered(doc, &self.sel);
+                    if fwd { e } else { s }
+                } else {
+                    step(doc, &self.sel.focus, fwd, word)
+                };
+                self.move_to(p, ext);
+                self.preferred_x = None;
+                return false;
+            }
+            K::ArrowUp | K::ArrowDown | K::PageUp | K::PageDown => {
+                let Some(cr) = self.caret_box(doc, &self.sel.focus) else {
+                    return false;
+                };
+                let x = *self.preferred_x.get_or_insert(cr.left());
+                let dy = match key {
+                    K::ArrowUp => -(cr.height() * 0.5 + 2.0),
+                    K::ArrowDown => cr.height() * 1.5 + 2.0,
+                    K::PageUp => -self.viewport_h * 0.9,
+                    _ => self.viewport_h * 0.9,
+                };
+                let ty = cr.top() + dy;
+                let first = self.geom.first().map(|g| g.top).unwrap_or(0.0);
+                let p = if ty < first {
+                    Position::new(doc.blocks()[0].id.clone(), 0)
+                } else {
+                    match self.hit(doc, pos2(x, ty)) {
+                        Some(p) => p,
+                        None => return false,
+                    }
+                };
+                let p = if dy > 0.0 && p == self.sel.focus {
+                    let last = doc.blocks().last().expect("ブロック");
+                    Position::new(last.id.clone(), last.len())
+                } else {
+                    p
+                };
+                self.move_to(p, ext);
+                return false;
+            }
+            K::Home | K::End => {
+                let home = key == K::Home;
+                let p = if m.command {
+                    if home {
+                        Position::new(doc.blocks()[0].id.clone(), 0)
+                    } else {
+                        let last = doc.blocks().last().expect("ブロック");
+                        Position::new(last.id.clone(), last.len())
+                    }
+                } else {
+                    self.line_edge(doc, &self.sel.focus, home)
+                        .unwrap_or_else(|| self.sel.focus.clone())
+                };
+                self.move_to(p, ext);
+                self.preferred_x = None;
+                return false;
+            }
+            _ => None,
+        };
+        match r {
+            Some(Ok(s)) => {
+                self.after_edit(s);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    fn move_to(&mut self, p: Position, extend: bool) {
+        if extend {
+            self.sel.focus = p;
+        } else {
+            self.sel = Selection::caret(p);
+        }
+        self.pending_marks = None;
+        self.scroll_to_caret = true;
+    }
+
+    /// Position of the start or end of the line.
+    fn line_edge(&self, doc: &Document, p: &Position, home: bool) -> Option<Position> {
+        let c = self.cache.get(&p.block)?;
+        let txt = self.shown_text(doc, &p.block);
+        let byte = text::byte_offset(txt, p.offset)?;
+        let s = parley::Selection::from_byte_index(&c.layout, byte, Affinity::Downstream);
+        let s = if home {
+            s.line_start(&c.layout, false)
+        } else {
+            s.line_end(&c.layout, false)
+        };
+        Some(Position::new(
+            p.block.clone(),
+            text::grapheme_index(txt, s.focus().index()),
+        ))
+    }
+
+    fn paint(&mut self, ui: &Ui, doc: &Document, rect: Rect, vp: Rect, column_w: f32, side: f32) {
+        let painter = ui.painter_at(ui.clip_rect());
+        let ppp = ui.ctx().pixels_per_point();
+        // Desk and paper
+        painter.rect_filled(rect, 0.0, DESK);
+        let paper = Rect::from_min_size(
+            rect.min + vec2(side, 0.0),
+            vec2(column_w, rect.height()),
+        );
+        painter.rect_filled(paper, 0.0, PAPER);
+        painter.vline(paper.left(), paper.y_range(), Stroke::new(1.0, Color32::from_rgb(0xDD, 0xDA, 0xD2)));
+        painter.vline(paper.right(), paper.y_range(), Stroke::new(1.0, Color32::from_rgb(0xDD, 0xDA, 0xD2)));
+
+        let o = rect.min.to_vec2();
+        let (s, e) = edit::ordered(doc, &self.sel);
+        let i_s = doc.index_of(&s.block).unwrap_or(0);
+        let i_e = doc.index_of(&e.block).unwrap_or(0);
+        let mut atlas = std::mem::take(&mut self.atlas);
+        let mut mesh = Mesh::default();
+        if let Some(t) = atlas.texture_id() {
+            mesh.texture_id = t;
+        }
+        let mut numbering: Vec<u32> = Vec::new();
+        for (bi, g) in self.geom.iter().enumerate() {
+            let block = &doc.blocks()[bi];
+            // Numbers of ordered lists count invisible places too
+            let label = list_label(block.kind(), &mut numbering);
+            if g.top + g.height < vp.top() - 50.0 || g.top > vp.bottom() + 50.0 {
+                continue;
+            }
+            let Some(c) = self.cache.get(&g.id) else {
+                continue;
+            };
+            let base = o + vec2(g.x, g.top);
+            let txt = self.shown_text(doc, &g.id);
+            // Selection
+            if !self.sel.is_caret() && bi >= i_s && bi <= i_e {
+                let from = if bi == i_s { s.offset } else { 0 };
+                let to = if bi == i_e { e.offset } else { usize::MAX };
+                let fb = text::byte_offset(txt, from).unwrap_or(txt.len());
+                let tb = text::byte_offset(txt, to).unwrap_or(txt.len());
+                let ps = parley::Selection::new(
+                    Cursor::from_byte_index(&c.layout, fb, Affinity::Downstream),
+                    Cursor::from_byte_index(&c.layout, tb, Affinity::Upstream),
+                );
+                for (bb, _) in ps.geometry(&c.layout) {
+                    painter.rect_filled(
+                        Rect::from_min_max(
+                            base.to_pos2() + vec2(bb.x0 as f32, bb.y0 as f32),
+                            base.to_pos2() + vec2(bb.x1 as f32, bb.y1 as f32),
+                        ),
+                        0.0,
+                        SELECTION,
+                    );
+                }
+                if bi < i_e {
+                    // Show that the end of the paragraph is selected too
+                    let end = Cursor::from_byte_index(&c.layout, txt.len(), Affinity::Upstream)
+                        .geometry(&c.layout, 1.0);
+                    painter.rect_filled(
+                        Rect::from_min_size(
+                            base.to_pos2() + vec2(end.x0 as f32, end.y0 as f32),
+                            vec2(6.0 * self.zoom, (end.y1 - end.y0) as f32),
+                        ),
+                        0.0,
+                        SELECTION,
+                    );
+                }
+            }
+            // List bullets and numbers
+            if let Some(label) = label {
+                let st = block_style(block.kind());
+                let first_line_h = c
+                    .layout
+                    .lines()
+                    .next()
+                    .map(|l| l.metrics().baseline)
+                    .unwrap_or(st.size * self.zoom);
+                painter.text(
+                    base.to_pos2() + vec2(-6.0 * self.zoom, first_line_h),
+                    egui::Align2::RIGHT_BOTTOM,
+                    label,
+                    egui::FontId::proportional(st.size * self.zoom * 0.9),
+                    INK,
+                );
+            }
+            // Glyphs
+            for line in c.layout.lines() {
+                for item in line.items() {
+                    let PositionedLayoutItem::GlyphRun(run) = item else {
+                        continue;
+                    };
+                    let style = run.style();
+                    let color = style.brush;
+                    let r = run.run();
+                    let font = r.font();
+                    let size = r.font_size();
+                    let synth = Synth::from_parley(r.synthesis());
+                    for gl in run.positioned_glyphs() {
+                        atlas.add_glyph(
+                            &mut mesh,
+                            font,
+                            gl.id,
+                            size * ppp,
+                            synth,
+                            base.to_pos2() + vec2(gl.x, gl.y),
+                            ppp,
+                            color,
+                        );
+                    }
+                    let x0 = base.x + run.offset();
+                    let x1 = x0 + run.advance();
+                    let by = base.y + run.baseline();
+                    let th = (size * 0.06).max(1.0 / ppp);
+                    if let Some(d) = &style.underline {
+                        let y = by + size * 0.12;
+                        painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(th, d.brush));
+                    }
+                    if let Some(d) = &style.strikethrough {
+                        let y = by - size * 0.32;
+                        painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(th, d.brush));
+                    }
+                }
+            }
+            // Underlines of the clauses being composed
+            if self.composition.block.as_ref() == Some(&g.id) {
+                self.paint_composition(&painter, c, txt, base.to_pos2());
+            }
+        }
+        painter.add(egui::Shape::mesh(mesh));
+        self.atlas = atlas;
+
+        // Caret
+        self.caret_rect = None;
+        let focus = if self.composition.block.is_some() {
+            Position::new(
+                self.composition.block.clone().expect("変換中のブロック"),
+                self.composition.caret,
+            )
+        } else {
+            self.sel.focus.clone()
+        };
+        if let Some(cr) = self.caret_box(doc, &focus) {
+            let r = cr.translate(o);
+            self.caret_rect = Some(r);
+            let t = ui.input(|i| i.time);
+            if self.focused && (t * 2.0) as i64 % 2 == 0 {
+                painter.rect_filled(
+                    Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
+                    0.0,
+                    INK,
+                );
+            }
+        }
+    }
+
+    fn paint_composition(&self, painter: &egui::Painter, c: &Cached, txt: &str, base: Pos2) {
+        let comp = &self.composition;
+        let clauses: Vec<(Range<usize>, bool)> = if comp.clauses.is_empty() {
+            vec![(comp.range.clone(), false)]
+        } else {
+            comp.clauses.clone()
+        };
+        for (i, (r, target)) in clauses.iter().enumerate() {
+            let fb = text::byte_offset(txt, r.start).unwrap_or(txt.len());
+            let tb = text::byte_offset(txt, r.end).unwrap_or(txt.len());
+            let ps = parley::Selection::new(
+                Cursor::from_byte_index(&c.layout, fb, Affinity::Downstream),
+                Cursor::from_byte_index(&c.layout, tb, Affinity::Upstream),
+            );
+            for (bb, _) in ps.geometry(&c.layout) {
+                let gap = if i > 0 { 3.0 } else { 0.0 };
+                let y = base.y + bb.y1 as f32 - 3.0;
+                let x0 = base.x + bb.x0 as f32 + gap;
+                let x1 = base.x + bb.x1 as f32;
+                let w = if *target { 3.0 } else { 1.0 };
+                painter.line_segment([pos2(x0, y), pos2(x1, y)], Stroke::new(w, COMPOSING));
+            }
+        }
+    }
+
+    /// Character rectangles passed to the IME (screen coordinates; per grapheme of the shown text of block
+    /// `id`).
+    pub(crate) fn char_rects(&self, doc: &Document, id: &BlockId) -> Vec<Rect> {
+        let (Some(g), Some(c)) = (self.geom_of(id), self.cache.get(id)) else {
+            return Vec::new();
+        };
+        let txt = self.shown_text(doc, id);
+        let base = self.origin + vec2(g.x, g.top);
+        let n = text::grapheme_len(txt);
+        let mut out = Vec::with_capacity(n);
+        let mut prev = Cursor::from_byte_index(&c.layout, 0, Affinity::Downstream);
+        for i in 1..=n {
+            let b = text::byte_offset(txt, i).unwrap_or(txt.len());
+            let cur = Cursor::from_byte_index(&c.layout, b, Affinity::Upstream);
+            let r = parley::Selection::new(prev, cur)
+                .geometry(&c.layout)
+                .first()
+                .map(|(bb, _)| {
+                    Rect::from_min_max(
+                        base + vec2(bb.x0 as f32, bb.y0 as f32),
+                        base + vec2(bb.x1 as f32, bb.y1 as f32),
+                    )
+                })
+                .unwrap_or(Rect::from_min_size(base, Vec2::ZERO));
+            out.push(r);
+            prev = Cursor::from_byte_index(&c.layout, b, Affinity::Downstream);
+        }
+        out
+    }
+
+    /// The rectangle of the canvas (screen coordinates).
+    pub(crate) fn editor_rect(&self) -> Rect {
+        let h = self.geom.last().map(|g| g.top + g.height).unwrap_or(0.0);
+        Rect::from_min_size(self.origin, vec2(2000.0, h))
+    }
+
+    pub(crate) fn after_external_edit(&mut self, s: Selection) {
+        self.after_edit(s);
+    }
+}
+
+/// Shifts the marks to match the text being composed (everything after the composed range moves by the number
+/// of characters added).
+fn shift_marks(b: &pw_model::Block, comp: &Composition) -> Vec<Mark> {
+    let delta = text::grapheme_len(&comp.text) as isize - b.len() as isize;
+    let at = comp.range.start;
+    b.marks()
+        .iter()
+        .map(|m| {
+            let mv = |p: usize| {
+                if p <= at {
+                    p
+                } else {
+                    (p as isize + delta).max(at as isize) as usize
+                }
+            };
+            Mark::new(m.kind.clone(), mv(m.range.start)..mv(m.range.end))
+        })
+        .filter(|m| !m.range.is_empty())
+        .collect()
+}
+
+/// List bullets and numbers. `counters` are the numbers per depth.
+fn list_label(kind: BlockKind, counters: &mut Vec<u32>) -> Option<String> {
+    match kind {
+        BlockKind::ListItem { ordered, depth } => {
+            let d = depth as usize;
+            counters.truncate(d + 1);
+            while counters.len() <= d {
+                counters.push(0);
+            }
+            if ordered {
+                counters[d] += 1;
+                Some(format!("{}.", counters[d]))
+            } else {
+                counters[d] = 0;
+                Some(["・", "○", "□"][d % 3].to_string())
+            }
+        }
+        _ => {
+            counters.clear();
+            None
+        }
+    }
+}
+
+/// Kind of character (used for moving by word and for selecting by double-click).
+fn char_class(c: char) -> u8 {
+    match c {
+        '\u{3041}'..='\u{309F}' => 1,                          // Hiragana
+        '\u{30A0}'..='\u{30FF}' | '\u{FF66}'..='\u{FF9F}' => 2, // Katakana
+        '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '々' => 3, // Kanji
+        c if c.is_alphanumeric() => 4,
+        c if c.is_whitespace() => 5,
+        _ => 6,
+    }
+}
+
+fn class_at(s: &str, g: usize) -> u8 {
+    text::slice(s, g..g + 1)
+        .and_then(|x| x.chars().next())
+        .map(char_class)
+        .unwrap_or(0)
+}
+
+/// Moves forward or back by one character (with `word`, to where the kind of character changes). At the edge
+/// of a block, goes to the neighboring block.
+fn step(doc: &Document, p: &Position, fwd: bool, word: bool) -> Position {
+    let Some(i) = doc.index_of(&p.block) else {
+        return p.clone();
+    };
+    let b = &doc.blocks()[i];
+    let len = b.len();
+    if fwd {
+        if p.offset >= len {
+            return doc
+                .blocks()
+                .get(i + 1)
+                .map(|n| Position::new(n.id.clone(), 0))
+                .unwrap_or_else(|| p.clone());
+        }
+        let mut o = p.offset + 1;
+        if word {
+            let c = class_at(b.text(), p.offset);
+            while o < len && class_at(b.text(), o) == c {
+                o += 1;
+            }
+        }
+        Position::new(p.block.clone(), o)
+    } else {
+        if p.offset == 0 {
+            return i
+                .checked_sub(1)
+                .map(|j| {
+                    let pb = &doc.blocks()[j];
+                    Position::new(pb.id.clone(), pb.len())
+                })
+                .unwrap_or_else(|| p.clone());
+        }
+        let mut o = p.offset - 1;
+        if word {
+            let c = class_at(b.text(), o);
+            while o > 0 && class_at(b.text(), o - 1) == c {
+                o -= 1;
+            }
+        }
+        Position::new(p.block.clone(), o)
+    }
+}
+
+/// Selects the run of characters of the same kind as the one at the position.
+fn word_at(doc: &Document, p: &Position) -> Selection {
+    let Some(b) = doc.block(&p.block) else {
+        return Selection::caret(p.clone());
+    };
+    let len = b.len();
+    if len == 0 {
+        return Selection::caret(p.clone());
+    }
+    let at = p.offset.min(len - 1);
+    let c = class_at(b.text(), at);
+    let mut s = at;
+    while s > 0 && class_at(b.text(), s - 1) == c {
+        s -= 1;
+    }
+    let mut e = at + 1;
+    while e < len && class_at(b.text(), e) == c {
+        e += 1;
+    }
+    Selection {
+        anchor: Position::new(p.block.clone(), s),
+        focus: Position::new(p.block.clone(), e),
+    }
+}

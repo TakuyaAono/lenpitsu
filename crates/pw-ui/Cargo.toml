@@ -8,3 +8,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+egui.workspace = true
+fontdb.workspace = true
+pw-core.workspace = true

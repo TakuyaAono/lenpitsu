@@ -8,3 +8,10 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+egui.workspace = true
+parley.workspace = true
+swash.workspace = true
+pw-model.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+tsf-ime.workspace = true

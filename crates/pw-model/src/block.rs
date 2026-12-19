@@ -1,0 +1,188 @@
+//! Blocks (headings, paragraphs, list items).
+
+use std::fmt;
+use std::ops::Range;
+
+use crate::marks::{Mark, MarkSet};
+use crate::text;
+
+/// ID of a block. Unique within the document and never changes after creation. Used as it is for `target_id`
+/// in MCP and for the `id` attribute in the XHTML of the reflowable version.
+#[derive(Clone, Debug, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct BlockId(String);
+
+impl BlockId {
+    /// Makes one from a string. Only those usable as an XML `id` (starting with a letter or `_`, followed by
+    /// alphanumerics, `_`, `-` and `.`).
+    pub fn new(s: impl Into<String>) -> Option<Self> {
+        let s = s.into();
+        let mut cs = s.chars();
+        let ok = matches!(cs.next(), Some(c) if c.is_ascii_alphabetic() || c == '_')
+            && cs.all(|c| c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.'));
+        ok.then_some(Self(s))
+    }
+
+    pub fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl fmt::Display for BlockId {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+/// Kind of block.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum BlockKind {
+    Paragraph,
+    /// Heading. Levels 1 to 6.
+    Heading(u8),
+    /// List item. `depth` is the nesting depth (0 is the outermost).
+    ListItem { ordered: bool, depth: u8 },
+}
+
+impl BlockKind {
+    /// Characters put at the start of an ID (a hint of the kind at creation; changing the kind does not
+    /// change the ID).
+    pub fn id_prefix(self) -> &'static str {
+        match self {
+            BlockKind::Paragraph => "p",
+            BlockKind::Heading(_) => "h",
+            BlockKind::ListItem { .. } => "li",
+        }
+    }
+
+    pub fn is_valid(self) -> bool {
+        match self {
+            BlockKind::Heading(l) => (1..=6).contains(&l),
+            BlockKind::ListItem { depth, .. } => depth < 9,
+            BlockKind::Paragraph => true,
+        }
+    }
+}
+
+/// Attributes of a block.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct BlockAttrs {
+    pub kind: BlockKind,
+    /// Style name (`class` in the reflowable version).
+    pub style: Option<String>,
+    /// Whether the AI cannot rewrite the block (`protected_ids`).
+    pub protected: bool,
+}
+
+impl BlockAttrs {
+    pub fn new(kind: BlockKind) -> Self {
+        Self {
+            kind,
+            style: None,
+            protected: false,
+        }
+    }
+}
+
+/// A block. The text is held as one string and ranges of marks (no line breaks).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Block {
+    pub id: BlockId,
+    pub attrs: BlockAttrs,
+    text: String,
+    marks: MarkSet,
+}
+
+impl Block {
+    /// Creates one. Line breaks in the text are removed (blocks express the separation of paragraphs).
+    pub fn new(id: BlockId, attrs: BlockAttrs, text: &str) -> Self {
+        Self {
+            id,
+            attrs,
+            text: strip_newlines(text),
+            marks: MarkSet::new(),
+        }
+    }
+
+    pub fn with_marks(mut self, marks: impl IntoIterator<Item = Mark>) -> Self {
+        let len = self.len();
+        self.marks = MarkSet::from_marks(marks.into_iter().map(|mut m| {
+            m.range.end = m.range.end.min(len);
+            m.range.start = m.range.start.min(m.range.end);
+            m
+        }));
+        self
+    }
+
+    pub fn kind(&self) -> BlockKind {
+        self.attrs.kind
+    }
+
+    pub fn text(&self) -> &str {
+        &self.text
+    }
+
+    pub fn marks(&self) -> &MarkSet {
+        &self.marks
+    }
+
+    /// Number of characters (grapheme clusters).
+    pub fn len(&self) -> usize {
+        text::grapheme_len(&self.text)
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.text.is_empty()
+    }
+
+    /// Inserts `s` at position `at`. If the inserted characters would join a neighboring character into one
+    /// (such as when inserting only a combining character), positions would go wrong, so nothing is done and
+    /// `None` is returned.
+    pub(crate) fn insert(&mut self, at: usize, s: &str, marks: &[Mark]) -> Option<()> {
+        let b = text::byte_offset(&self.text, at)?;
+        let n = text::grapheme_len(s);
+        let before = self.len();
+        self.text.insert_str(b, s);
+        if self.len() != before + n {
+            self.text.replace_range(b..b + s.len(), "");
+            return None;
+        }
+        self.marks.open_gap(at, n);
+        self.marks.add_relative(at, marks);
+        Some(())
+    }
+
+    /// Removes the range `r` and returns the removed string and marks (relative positions). If the removal
+    /// would join the neighboring characters into one, nothing is done and `None` is returned.
+    pub(crate) fn remove(&mut self, r: Range<usize>) -> Option<(String, Vec<Mark>)> {
+        let br = text::byte_range(&self.text, r.clone())?;
+        let before = self.len();
+        let removed: String = self.text.drain(br.clone()).collect();
+        if self.len() + (r.end - r.start) != before {
+            self.text.insert_str(br.start, &removed);
+            return None;
+        }
+        let marks = self.marks.remove(r);
+        Some((removed, marks))
+    }
+
+    pub(crate) fn marks_mut(&mut self) -> &mut MarkSet {
+        &mut self.marks
+    }
+}
+
+pub(crate) fn strip_newlines(s: &str) -> String {
+    s.chars().filter(|c| !matches!(c, '\n' | '\r')).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn block_id_rules() {
+        assert!(BlockId::new("p_01JX4").is_some());
+        assert!(BlockId::new("1abc").is_none());
+        assert!(BlockId::new("a b").is_none());
+        assert!(BlockId::new("").is_none());
+    }
+}

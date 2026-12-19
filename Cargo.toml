@@ -5,7 +5,7 @@ members = ["crates/*", "experiments/*"]
 [workspace.package]
 edition = "2024"
 license = "MIT"
-rust-version = "1.90"
+rust-version = "1.96"
 
 [workspace.dependencies]
 # In-house crates (referenced by path inside the workspace; once published, the crates.io version plus
@@ -16,14 +16,24 @@ frame-xhtml = { path = "crates/frame-xhtml", version = "0.1.0" }
 yokogumi = { path = "crates/yokogumi", version = "0.1.0" }
 suushiki = { path = "crates/suushiki", version = "0.1.0" }
 pw-page = { path = "crates/pw-page" }
+pw-model = { path = "crates/pw-model" }
+pw-core = { path = "crates/pw-core" }
+pw-ui = { path = "crates/pw-ui" }
+pw-canvas = { path = "crates/pw-canvas" }
 tsf-ime = { path = "crates/tsf-ime", version = "0.1.0" }
 
 # External crates (licenses are checked by deny.toml)
 # The default fonts (which include the Ubuntu Font License) and system_fonts are not used. We load Japanese
-# fonts ourselves
+# fonts ourselves The default features of egui (default_fonts) are not used
+egui = { version = "0.38.1", default-features = false }
+# Screenshots for checking the UI (drawn off screen. MIT OR Apache-2.0)
+egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "links", "wgpu"] }
 # Finds the fonts of the running system (the product bundles no fonts)
 fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs"] }
+# pw-canvas: paragraph layout and glyph rasterization for the editing view (Apache-2.0 OR MIT)
+parley = "0.14.0"
+swash = "0.2.11"
 pdf-writer = "0.16.0"
 quick-xml = "0.42.0"
 rustybuzz = "0.20.1"
@@ -33,6 +43,8 @@ subsetter = "0.2.6"
 tiny-skia = "0.12.0"
 ttf-parser = "0.25.1"
 unicode-segmentation = "1.14.0"
+# Property tests (MIT OR Apache-2.0)
+proptest = "1.12.0"
 # tsf-ime: Text Services Framework of Windows (MIT OR Apache-2.0)
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",

@@ -1,4 +1,17 @@
-//! The editing canvas for the text (layout with parley, glyph drawing with swash, manuscript paper with
-//! genko-grid, receiving the IME).
+//! The editing canvas for the text (layout with parley, glyph drawing with swash, caret, selection, receiving
+//! the IME).
 //!
-//! To be implemented in M1.
+//! - [`edit`] — editing on a selection (independent of the UI)
+//! - [`Canvas`] — the canvas widget (horizontal writing. Vertical manuscript paper will be added later with
+//!   `genko-grid`)
+//! - [`ImeBridge`] — connection with TSF of Windows (`tsf-ime`)
+
+mod atlas;
+mod canvas;
+pub mod edit;
+#[cfg(windows)]
+mod ime;
+
+pub use canvas::{Canvas, CanvasOutput, Composition};
+#[cfg(windows)]
+pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};

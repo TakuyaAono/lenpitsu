@@ -1,0 +1,609 @@
+//! The screen of the application (ribbon, outline, text, status bar) and execution of commands.
+
+use std::time::Instant;
+
+use egui::{Key, Modifiers, RichText, Ui};
+use pw_canvas::{Canvas, edit};
+use pw_core::command::{self, CommandId, ids};
+use pw_model::{
+    Block, BlockAttrs, BlockKind, Document, Mark, MarkKind, Op, Position, Selection, Session,
+    Transaction,
+};
+use pw_ui::{CmdState, Ribbon, theme};
+
+/// State of the application.
+pub struct App {
+    session: Session,
+    canvas: Canvas,
+    ribbon: Ribbon,
+    #[cfg(windows)]
+    ime: Option<pw_canvas::ImeBridge>,
+    ime_status: String,
+    title: String,
+    show_outline: bool,
+    show_proposals: bool,
+    start: Instant,
+    message: Option<(String, f64)>,
+    log: Option<DebugLog>,
+}
+
+/// Log for checking (`--log <file>`). Lets the state of the application be read from outside when Japanese
+/// input is checked with automation.
+struct DebugLog {
+    file: std::fs::File,
+    os_focus: Option<bool>,
+    canvas_focus: Option<bool>,
+    rev: u64,
+    composing: String,
+    search: String,
+    /// Frames left before the IME state is written after a focus change.
+    ime_probe_in: u8,
+}
+
+impl DebugLog {
+    fn line(&mut self, s: &str) {
+        use std::io::Write;
+        let _ = writeln!(self.file, "{s}");
+        let _ = self.file.flush();
+    }
+}
+
+impl App {
+    /// Prepares the egui context (UI fonts and colors). True if a UI font was found.
+    pub fn setup_context(ctx: &egui::Context) -> bool {
+        let font = pw_ui::fonts::install_ui_font(ctx);
+        theme::apply(ctx);
+        font.is_some()
+    }
+
+    /// Creates it. `hwnd` is the window handle (when TSF is used for Japanese input on Windows).
+    /// Call [`App::setup_context`] first.
+    pub fn new(doc: Document, hwnd: Option<isize>) -> Self {
+        let canvas = Canvas::new(&doc);
+        #[cfg(windows)]
+        let (ime, ime_status) = match hwnd.map(pw_canvas::ImeBridge::new) {
+            Some(Ok(b)) => (Some(b), "日本語入力: TSF".to_string()),
+            Some(Err(e)) => (None, format!("日本語入力: TSF を使えない（{e}）")),
+            None => (None, "日本語入力: なし".to_string()),
+        };
+        #[cfg(not(windows))]
+        let ime_status = {
+            let _ = hwnd;
+            "日本語入力: 未対応の OS".to_string()
+        };
+        Self {
+            session: Session::new(doc),
+            canvas,
+            ribbon: Ribbon::new(),
+            #[cfg(windows)]
+            ime,
+            ime_status,
+            title: "無題".into(),
+            show_outline: true,
+            show_proposals: false,
+            start: Instant::now(),
+            message: None,
+            log: None,
+        }
+    }
+
+    /// Starts the log for checking.
+    pub fn set_log(&mut self, path: &std::path::Path) -> std::io::Result<()> {
+        let file = std::fs::File::create(path)?;
+        let mut l = DebugLog {
+            file,
+            os_focus: None,
+            canvas_focus: None,
+            rev: u64::MAX,
+            composing: String::new(),
+            search: String::new(),
+            ime_probe_in: 0,
+        };
+        l.line(&self.ime_status.clone());
+        self.log = Some(l);
+        Ok(())
+    }
+
+    fn write_log(&mut self, ctx: &egui::Context) {
+        let Some(l) = &mut self.log else { return };
+        let os = ctx.input(|i| i.focused);
+        if l.os_focus != Some(os) {
+            l.os_focus = Some(os);
+            l.line(&format!("OS のウィンドウフォーカス: {os}"));
+        }
+        let cf = self.canvas.is_focused();
+        if l.canvas_focus != Some(cf) {
+            l.canvas_focus = Some(cf);
+            l.line(if cf { "編集面にフォーカス" } else { "編集面からフォーカスが外れた" });
+            l.ime_probe_in = 3;
+        }
+        let search = self.ribbon.search_text().to_string();
+        if search != l.search {
+            l.line(&format!("検索欄: {search}"));
+            l.search = search;
+            l.ime_probe_in = 1;
+        }
+        #[cfg(windows)]
+        if l.ime_probe_in > 0 {
+            l.ime_probe_in -= 1;
+            if l.ime_probe_in == 0
+                && let Some(ime) = &self.ime
+            {
+                l.line(&format!("IME の状態: {}", ime.debug_state()));
+            }
+        }
+        let comp = self.canvas.composition();
+        let c = if comp.block.is_some() {
+            comp.text.clone()
+        } else {
+            String::new()
+        };
+        if c != l.composing {
+            if c.is_empty() {
+                l.line("変換終了");
+            } else {
+                let clauses: Vec<String> = comp
+                    .clauses
+                    .iter()
+                    .map(|(r, t)| format!("{}{:?}", if *t { "*" } else { "" }, r))
+                    .collect();
+                l.line(&format!("変換中: {c}（文節 {}）", clauses.join(" ")));
+            }
+            l.composing = c;
+        }
+        let rev = self.session.doc().rev();
+        if rev != l.rev {
+            l.rev = rev;
+            let t = self.session.doc().plain_text().replace('\n', " / ");
+            l.line(&format!("文書（版 {rev}）: {t}"));
+        }
+    }
+
+    pub fn session(&self) -> &Session {
+        &self.session
+    }
+
+    pub fn ribbon_mut(&mut self) -> &mut Ribbon {
+        &mut self.ribbon
+    }
+
+    pub fn canvas_mut(&mut self) -> &mut Canvas {
+        &mut self.canvas
+    }
+
+    fn now_ms(&self) -> u64 {
+        self.start.elapsed().as_millis() as u64
+    }
+
+    pub fn notify(&mut self, s: impl Into<String>) {
+        self.message = Some((s.into(), self.start.elapsed().as_secs_f64()));
+    }
+
+    /// The screen of one frame.
+    pub fn ui(&mut self, ui: &mut Ui) {
+        let now = self.now_ms();
+        #[cfg(windows)]
+        if let Some(ime) = &mut self.ime {
+            ime.before(&mut self.canvas, &mut self.session, now);
+        }
+        self.shortcuts(ui.ctx());
+
+        let mut clicked: Option<CommandId> = None;
+        // Compute the command states together before drawing the ribbon
+        let states: std::collections::HashMap<CommandId, CmdState> = command::COMMANDS
+            .iter()
+            .map(|c| (c.id, self.cmd_state(c.id)))
+            .collect();
+        let state = |c: CommandId| states.get(&c).copied().unwrap_or_default();
+        // Top: title bar and ribbon
+        let status = "AI: 未接続（M2 で対応）";
+        let (a, b) = {
+            let ribbon = &mut self.ribbon;
+            let mut a = None;
+            let mut b = None;
+            egui::Panel::top("pw-ribbon")
+                .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::symmetric(8, 4)))
+                .show(ui, |ui| {
+                    a = ribbon.show_title_bar(ui, &self.title, status, &state);
+                    b = ribbon.show(ui, &state);
+                });
+            (a, b)
+        };
+        clicked = clicked.or(a).or(b);
+
+        // Bottom: status bar
+        let doc = self.session.doc();
+        let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
+        let zoom = self.canvas.zoom();
+        let msg = self.message.as_ref().and_then(|(m, t)| {
+            (self.start.elapsed().as_secs_f64() - t < 6.0).then(|| m.clone())
+        });
+        egui::Panel::bottom("pw-status")
+            .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::symmetric(10, 3)))
+            .show(ui, |ui| {
+                ui.horizontal(|ui| {
+                    let small = |s: String| RichText::new(s).size(12.0).color(theme::INK_SOFT);
+                    ui.label(small(format!("{chars} 字")));
+                    ui.separator();
+                    ui.label(small(format!("{} 段落", doc.blocks().len())));
+                    ui.separator();
+                    ui.label(small("横書き（書く画面）".into()));
+                    ui.separator();
+                    ui.label(small(self.ime_status.clone()));
+                    if let Some(m) = msg {
+                        ui.separator();
+                        ui.label(RichText::new(m).size(12.0).color(theme::AI_BLUE));
+                    }
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        ui.label(small(format!("{:.0}%", zoom * 100.0)));
+                        ui.separator();
+                        ui.label(small("保存は M2 で対応（試作版）".into()));
+                    });
+                });
+            });
+
+        // Left: outline (moves the caret to the clicked heading; unrelated to switching ribbon tabs)
+        if self.show_outline {
+            let mut jump = None;
+            egui::Panel::left("pw-outline")
+                .default_size(220.0)
+                .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("見出しの一覧").strong().size(13.0));
+                    ui.add_space(4.0);
+                    let mut any = false;
+                    for b in self.session.doc().blocks() {
+                        if let BlockKind::Heading(l) = b.kind() {
+                            any = true;
+                            let indent = (l.saturating_sub(1)) as f32 * 12.0;
+                            ui.horizontal(|ui| {
+                                ui.add_space(indent);
+                                let t = if b.is_empty() { "（空の見出し）" } else { b.text() };
+                                let size = if l == 1 { 13.5 } else { 12.5 };
+                                if ui
+                                    .add(egui::Button::new(RichText::new(t).size(size)).frame(false))
+                                    .clicked()
+                                {
+                                    jump = Some(b.id.clone());
+                                }
+                            });
+                        }
+                    }
+                    if !any {
+                        ui.label(
+                            RichText::new("見出しを付けると、ここに並びます")
+                                .size(12.0)
+                                .color(theme::INK_SOFT),
+                        );
+                    }
+                });
+            if let Some(id) = jump {
+                let doc = self.session.doc();
+                self.canvas
+                    .set_selection(doc, Selection::caret(Position::new(id, 0)));
+                self.canvas.focus();
+            }
+        }
+        if self.show_proposals {
+            egui::Panel::right("pw-proposals")
+                .default_size(280.0)
+                .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
+                .show(ui, |ui| {
+                    ui.label(RichText::new("AI の提案").strong().size(13.0));
+                    ui.add_space(4.0);
+                    ui.label(
+                        RichText::new("AI の提案は M2（AI 連携）で表示します。")
+                            .size(12.0)
+                            .color(theme::INK_SOFT),
+                    );
+                });
+        }
+
+        // Center: text
+        egui::CentralPanel::default()
+            .frame(egui::Frame::new())
+            .show(ui, |ui| {
+                let now = self.now_ms();
+                self.canvas.show(ui, &mut self.session, now);
+            });
+
+        if let Some(c) = clicked {
+            self.run(c, ui.ctx());
+            // Let typing continue in the text after a button is pressed
+            if !matches!(c, ids::COMMAND_SEARCH) {
+                self.canvas.focus();
+            }
+        }
+
+        #[cfg(windows)]
+        if let Some(ime) = &mut self.ime {
+            let ppp = ui.ctx().pixels_per_point();
+            let window_focused = ui.ctx().input(|i| i.focused);
+            ime.after(&self.canvas, &self.session, ppp, window_focused);
+        }
+        self.write_log(ui.ctx());
+    }
+
+    /// Shortcuts (as listed in pw-core). Taken only when the text has the focus, or when no input box other
+    /// than the text has it.
+    fn shortcuts(&mut self, ctx: &egui::Context) {
+        // For Alt+letter keys, the letter also arrives as text input (Windows). Drop text input while only
+        // Alt is held (so that "q" does not go in when Alt+Q moves to the search box). Keep Ctrl+Alt (AltGr),
+        // which is text input
+        ctx.input_mut(|i| {
+            let alt_only = |m: &Modifiers| m.alt && !m.ctrl;
+            let alt_key = i.events.iter().any(|e| {
+                matches!(e, egui::Event::Key { pressed: true, modifiers, .. } if alt_only(modifiers))
+            });
+            if alt_key || alt_only(&i.modifiers) {
+                i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
+            }
+        });
+        let text_edit_focused = !self.canvas.is_focused() && ctx.memory(|m| m.focused().is_some());
+        let mut list: Vec<_> = command::COMMANDS
+            .iter()
+            .filter_map(|c| c.shortcut.map(|s| (c.id, s)))
+            .collect();
+        // Those with more modifiers first (Ctrl+Shift+X before Ctrl+X)
+        list.sort_by_key(|(_, s)| std::cmp::Reverse(s.ctrl as u8 + s.shift as u8 + s.alt as u8));
+        for (id, sc) in list {
+            // Copy, cut and paste reach the canvas as egui events
+            if matches!(id, ids::COPY | ids::CUT | ids::PASTE) {
+                continue;
+            }
+            if text_edit_focused && id != ids::COMMAND_SEARCH {
+                continue;
+            }
+            let Some(key) = egui_key(sc.key) else { continue };
+            let mut m = Modifiers::NONE;
+            if sc.ctrl {
+                m |= Modifiers::COMMAND;
+            }
+            if sc.shift {
+                m |= Modifiers::SHIFT;
+            }
+            if sc.alt {
+                m |= Modifiers::ALT;
+            }
+            if ctx.input_mut(|i| i.consume_key(m, key)) {
+                // If composing, commit first (as Word does)
+                #[cfg(windows)]
+                {
+                    let now = self.now_ms();
+                    if let Some(ime) = &mut self.ime {
+                        ime.commit_now(&mut self.canvas, &mut self.session, now);
+                    }
+                }
+                self.run(id, ctx);
+            }
+        }
+    }
+
+    /// State of the commands (only those that work in M1 can be pressed).
+    pub fn cmd_state(&self, c: CommandId) -> CmdState {
+        let doc = self.session.doc();
+        let sel = self.canvas.selection();
+        let kind_is = |k: BlockKind| {
+            edit::selected_blocks(doc, sel)
+                .iter()
+                .all(|id| doc.block(id).map(|b| b.kind()) == Some(k))
+        };
+        let list_is = |ordered: bool| {
+            edit::selected_blocks(doc, sel).iter().all(|id| {
+                matches!(doc.block(id).map(|b| b.kind()), Some(BlockKind::ListItem { ordered: o, .. }) if o == ordered)
+            })
+        };
+        let on = |checked: bool| CmdState {
+            enabled: true,
+            checked,
+        };
+        match c {
+            ids::UNDO => CmdState {
+                enabled: self.session.can_undo(),
+                checked: false,
+            },
+            ids::REDO => CmdState {
+                enabled: self.session.can_redo(),
+                checked: false,
+            },
+            ids::BOLD => on(self.canvas.mark_active(doc, &MarkKind::Bold)),
+            ids::ITALIC => on(self.canvas.mark_active(doc, &MarkKind::Italic)),
+            ids::UNDERLINE => on(self.canvas.mark_active(doc, &MarkKind::Underline)),
+            ids::STRIKE => on(self.canvas.mark_active(doc, &MarkKind::Strike)),
+            ids::SUPERSCRIPT => on(self.canvas.mark_active(doc, &MarkKind::Superscript)),
+            ids::SUBSCRIPT => on(self.canvas.mark_active(doc, &MarkKind::Subscript)),
+            ids::BULLETS => on(list_is(false)),
+            ids::NUMBERING => on(list_is(true)),
+            ids::INDENT_LESS | ids::INDENT_MORE => on(false),
+            ids::STYLE_BODY => on(kind_is(BlockKind::Paragraph)),
+            ids::HEADING1 => on(kind_is(BlockKind::Heading(1))),
+            ids::HEADING2 => on(kind_is(BlockKind::Heading(2))),
+            ids::HEADING3 => on(kind_is(BlockKind::Heading(3))),
+            ids::CUT | ids::COPY => CmdState {
+                enabled: !sel.is_caret(),
+                checked: false,
+            },
+            ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT => on(false),
+            ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
+            ids::VIEW_EDIT => on(true),
+            ids::VIEW_OUTLINE => on(self.show_outline),
+            ids::VIEW_PROPOSALS => on(self.show_proposals),
+            ids::YOKOGAKI => on(true),
+            ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
+            ids::COMMAND_SEARCH => on(false),
+            // Does not work yet in M1
+            _ => CmdState {
+                enabled: false,
+                checked: false,
+            },
+        }
+    }
+
+    /// Executes a command.
+    pub fn run(&mut self, c: CommandId, ctx: &egui::Context) {
+        if self.ribbon.handle_builtin(c) {
+            return;
+        }
+        if !self.cmd_state(c).enabled {
+            return;
+        }
+        let now = self.now_ms();
+        let sel = self.canvas.selection().clone();
+        let mark = |k: MarkKind| Some(k);
+        let toggle = match c {
+            ids::BOLD => mark(MarkKind::Bold),
+            ids::ITALIC => mark(MarkKind::Italic),
+            ids::UNDERLINE => mark(MarkKind::Underline),
+            ids::STRIKE => mark(MarkKind::Strike),
+            ids::SUPERSCRIPT => mark(MarkKind::Superscript),
+            ids::SUBSCRIPT => mark(MarkKind::Subscript),
+            _ => None,
+        };
+        if let Some(k) = toggle {
+            if sel.is_caret() {
+                self.canvas.toggle_pending_mark(self.session.doc(), k);
+            } else if let Ok(s) = edit::toggle_mark(&mut self.session, &sel, k, now) {
+                self.canvas.set_selection(self.session.doc(), s);
+            }
+            return;
+        }
+        let result = match c {
+            ids::UNDO => {
+                if let Some(r) = self.session.undo()
+                    && let Some(s) = r.selection
+                {
+                    self.canvas.set_selection(self.session.doc(), s);
+                }
+                return;
+            }
+            ids::REDO => {
+                if let Some(r) = self.session.redo()
+                    && let Some(s) = r.selection
+                {
+                    self.canvas.set_selection(self.session.doc(), s);
+                }
+                return;
+            }
+            ids::BULLETS => edit::toggle_list(&mut self.session, &sel, false, now),
+            ids::NUMBERING => edit::toggle_list(&mut self.session, &sel, true, now),
+            ids::INDENT_LESS => edit::indent(&mut self.session, &sel, -1, now),
+            ids::INDENT_MORE => edit::indent(&mut self.session, &sel, 1, now),
+            ids::STYLE_BODY => edit::set_kind(&mut self.session, &sel, BlockKind::Paragraph, now),
+            ids::HEADING1 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(1), now),
+            ids::HEADING2 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(2), now),
+            ids::HEADING3 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(3), now),
+            ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
+            ids::COPY => {
+                ctx.copy_text(edit::selected_text(self.session.doc(), &sel));
+                return;
+            }
+            ids::CUT => {
+                ctx.copy_text(edit::selected_text(self.session.doc(), &sel));
+                edit::backspace(&mut self.session, &sel, now)
+            }
+            ids::PASTE => {
+                // For pasting, eframe reads the clipboard and the canvas receives it as a paste event
+                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                return;
+            }
+            ids::ZOOM_IN => {
+                self.canvas.set_zoom(self.canvas.zoom() + 0.1);
+                return;
+            }
+            ids::ZOOM_OUT => {
+                self.canvas.set_zoom(self.canvas.zoom() - 0.1);
+                return;
+            }
+            ids::ZOOM_100 => {
+                self.canvas.set_zoom(1.0);
+                return;
+            }
+            ids::VIEW_OUTLINE => {
+                self.show_outline = !self.show_outline;
+                return;
+            }
+            ids::VIEW_PROPOSALS => {
+                self.show_proposals = !self.show_proposals;
+                return;
+            }
+            ids::WORD_COUNT => {
+                let doc = self.session.doc();
+                let all: usize = doc.blocks().iter().map(|b| b.len()).sum();
+                let no_space: usize = doc
+                    .blocks()
+                    .iter()
+                    .map(|b| b.text().chars().filter(|c| !c.is_whitespace()).count())
+                    .sum();
+                self.notify(format!(
+                    "字数 {all}（空白を除くと {no_space}）、段落 {}",
+                    doc.blocks().len()
+                ));
+                return;
+            }
+            _ => return,
+        };
+        if let Ok(s) = result {
+            self.canvas.set_selection(self.session.doc(), s);
+        }
+    }
+}
+
+fn egui_key(k: pw_core::Key) -> Option<Key> {
+    match k {
+        pw_core::Key::Letter(c) => Key::from_name(&c.to_string()),
+        pw_core::Key::Digit(d) => Key::from_name(&d.to_string()),
+        pw_core::Key::Enter => Some(Key::Enter),
+        pw_core::Key::Equals => Some(Key::Equals),
+        pw_core::Key::F(n) => Key::from_name(&format!("F{n}")),
+    }
+}
+
+/// Sample document (opened with `--sample`, for checking the UI).
+pub fn sample_document() -> Document {
+    let mut d = Document::new();
+    let first = d.blocks()[0].id.clone();
+    let mut ops = vec![d.delete_block_op(&first).expect("最初の段落")];
+    let mut after = None;
+    let mut push = |d: &mut Document, kind: BlockKind, text: &str, marks: Vec<Mark>| {
+        let b: Block = d.new_block(BlockAttrs::new(kind), text).with_marks(marks);
+        let id = b.id.clone();
+        ops.push(Op::InsertBlock {
+            after: after.clone(),
+            block: b,
+        });
+        after = Some(id);
+    };
+    use BlockKind::*;
+    push(&mut d, Heading(1), "連筆で書く", vec![]);
+    push(
+        &mut d,
+        Paragraph,
+        "連筆は、書いた文章を AI に添削してもらいながら仕上げるためのワープロです。本文はリフロー版として保存され、ページの体裁は筆者レイアウト版として同じ EPUB に収まります。",
+        vec![Mark::new(MarkKind::Bold, 0..2)],
+    );
+    push(&mut d, Heading(2), "この試作でできること", vec![]);
+    push(&mut d, ListItem { ordered: false, depth: 0 }, "見出し・段落・箇条書きを書く", vec![]);
+    push(&mut d, ListItem { ordered: false, depth: 0 }, "文字を太く・斜めに・下線付きにする", vec![
+        Mark::new(MarkKind::Bold, 3..5),
+        Mark::new(MarkKind::Italic, 6..9),
+        Mark::new(MarkKind::Underline, 10..13),
+    ]);
+    push(&mut d, ListItem { ordered: false, depth: 1 }, "取り消しとやり直し（連続した入力はまとめて戻る）", vec![]);
+    push(&mut d, ListItem { ordered: false, depth: 0 }, "日本語入力（変換中の文節、候補ウィンドウの位置、再変換）", vec![]);
+    push(&mut d, Heading(2), "手順", vec![]);
+    push(&mut d, ListItem { ordered: true, depth: 0 }, "文章を書く", vec![]);
+    push(&mut d, ListItem { ordered: true, depth: 0 }, "AI に提案させる（M2 で対応）", vec![]);
+    push(&mut d, ListItem { ordered: true, depth: 0 }, "提案を確かめて受け入れる", vec![]);
+    push(
+        &mut d,
+        Paragraph,
+        "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。",
+        vec![],
+    );
+    let tx = Transaction {
+        ops,
+        ..Transaction::new(pw_model::Origin::System)
+    };
+    d.apply(tx).expect("見本の文書");
+    d
+}
