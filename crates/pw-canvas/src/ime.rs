@@ -49,6 +49,9 @@ pub struct ImeBridge {
     focused: bool,
     /// Notifications from the IME in this frame (for investigation).
     recent: Vec<tsf_ime::ImeEvent>,
+    /// Mouse operations passed to the IME in this frame (character position in UTF-16, quarter of the
+    /// character, whether pressed, whether the IME took it).
+    recent_mouse: Vec<(usize, u32, bool, bool)>,
 }
 
 impl ImeBridge {
@@ -61,7 +64,13 @@ impl ImeBridge {
             pushed: String::new(),
             focused: false,
             recent: Vec::new(),
+            recent_mouse: Vec::new(),
         })
+    }
+
+    /// Mouse operations passed to the IME in this frame (for investigation).
+    pub fn recent_mouse(&self) -> &[(usize, u32, bool, bool)] {
+        &self.recent_mouse
     }
 
     /// Notifications from the IME in this frame (for investigation).
@@ -93,6 +102,16 @@ impl ImeBridge {
     /// composition to the canvas for display. True if the document changed.
     pub fn before(&mut self, canvas: &mut Canvas, session: &mut Session, now_ms: u64) -> bool {
         self.recent = self.tsf.take_events();
+        let t = self.tsf.text();
+        self.recent_mouse.clear();
+        for m in std::mem::take(&mut canvas.ime_mouse) {
+            let index = grapheme_to_utf16(&t, m.grapheme);
+            let eaten = self.tsf.mouse_event(index, m.quarter, m.pressed);
+            self.recent_mouse.push((index, m.quarter, m.pressed, eaten));
+            if m.pressed && !eaten {
+                canvas.commit_requested = true;
+            }
+        }
         if std::mem::take(&mut canvas.commit_requested) {
             let _ = self.tsf.complete_composition();
         }

@@ -183,6 +183,20 @@ pub struct Canvas {
     viewport_h: f32,
     /// A click happened while composing (ask the IME to commit).
     pub(crate) commit_requested: bool,
+    /// Mouse operation on the text being composed (passed to the IME).
+    pub(crate) ime_mouse: Vec<ImeMouse>,
+    /// A press of the left button was passed to the IME (pass the release too).
+    ime_mouse_down: bool,
+}
+
+/// Mouse operation on the text being composed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct ImeMouse {
+    /// The character under the pointer (grapheme position within the paragraph being composed in).
+    pub grapheme: usize,
+    /// Which quarter of the character it is on, from the left (0 to 3).
+    pub quarter: u32,
+    pub pressed: bool,
 }
 
 /// Result of one frame.
@@ -220,6 +234,8 @@ impl Canvas {
             composition: Composition::default(),
             viewport_h: 400.0,
             commit_requested: false,
+            ime_mouse: Vec::new(),
+            ime_mouse_down: false,
         }
     }
 
@@ -500,14 +516,38 @@ impl Canvas {
     }
 
     fn handle_pointer(&mut self, ui: &Ui, resp: &egui::Response, doc: &Document) {
-        if self.composition.block.is_some() {
-            // A click while composing first commits the composition (as Word does). Positioning is left to a
-            // click after the commit
-            if resp.clicked() || resp.drag_started() {
-                self.commit_requested = true;
+        if let Some(block) = self.composition.block.clone() {
+            // If it is on the text being composed, pass it to the IME (for choosing a clause and so on). If
+            // the IME does not take it, or it is outside the text being composed, commit the composition (as
+            // Word does). Positioning is left to a click after the commit
+            let (pressed, released) = ui.input(|i| {
+                (
+                    i.pointer.button_pressed(egui::PointerButton::Primary),
+                    i.pointer.button_released(egui::PointerButton::Primary),
+                )
+            });
+            if pressed && resp.hovered() {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                match pos.and_then(|p| self.composition_hit(doc, &block, p)) {
+                    Some((grapheme, quarter)) => {
+                        self.ime_mouse.push(ImeMouse { grapheme, quarter, pressed: true });
+                        self.ime_mouse_down = true;
+                    }
+                    None => self.commit_requested = true,
+                }
+                ui.ctx().request_repaint();
+            } else if released && self.ime_mouse_down {
+                let pos = ui.input(|i| i.pointer.interact_pos());
+                let (grapheme, quarter) = pos
+                    .and_then(|p| self.composition_hit(doc, &block, p))
+                    .unwrap_or((self.composition.range.start, 0));
+                self.ime_mouse.push(ImeMouse { grapheme, quarter, pressed: false });
+                self.ime_mouse_down = false;
+                ui.ctx().request_repaint();
             }
             return;
         }
+        self.ime_mouse_down = false;
         let to_content = |p: Pos2| p - self.origin.to_vec2();
         let shift = ui.input(|i| i.modifiers.shift);
         if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
@@ -926,6 +966,20 @@ impl Canvas {
         }
         let base = (self.origin + vec2(g.x, g.top)).to_vec2();
         c.grapheme_rects().iter().map(|r| r.translate(base)).collect()
+    }
+
+    /// The character of the text being composed that is under the screen point `p`, and which quarter of it,
+    /// from the left.
+    fn composition_hit(&self, doc: &Document, block: &BlockId, p: Pos2) -> Option<(usize, u32)> {
+        let rects = self.char_rects(doc, block);
+        self.composition.range.clone().find_map(|gi| {
+            let r = rects.get(gi)?;
+            if !r.contains(p) || r.width() <= 0.0 {
+                return None;
+            }
+            let q = ((p.x - r.left()) / r.width() * 4.0).floor().clamp(0.0, 3.0) as u32;
+            Some((gi, q))
+        })
     }
 
     /// The rectangle of the canvas (screen coordinates).

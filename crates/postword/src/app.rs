@@ -111,6 +111,13 @@ impl App {
             for e in ime.recent_events() {
                 l.line(&format!("  IME: {e:?}"));
             }
+            for (index, quarter, pressed, eaten) in ime.recent_mouse() {
+                l.line(&format!(
+                    "  マウス → IME: 字 {index}、位置 {quarter}/4、{}、IME が{}",
+                    if *pressed { "押した" } else { "離した" },
+                    if *eaten { "受け取った" } else { "受け取らなかった" }
+                ));
+            }
         }
         let os = ctx.input(|i| i.focused);
         if l.os_focus != Some(os) {

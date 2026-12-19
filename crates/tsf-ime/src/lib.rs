@@ -167,6 +167,37 @@ pub enum ImeEvent {
     AttrsRequested(Vec<&'static str>),
     /// The clause boundaries changed.
     ClausesChanged(Vec<Clause>),
+    /// The number of mouse sinks registered by the IME changed (events can be passed with
+    /// [`TsfIme::mouse_event`]).
+    MouseSinks(usize),
+}
+
+/// Turns a mouse position into the arguments of `ITfMouseSink::OnMouseEvent`. `offset` is the position of the
+/// character under the pointer (from the start of the sink's range), and `quarter` is which of the 4 parts of
+/// that character from the left (0 to 3). Returns the closer character boundary (from the start of the
+/// range), and the position of the pointer seen from it (quadrant; 0 and 1 are left of the boundary, 2 and 3
+/// right of it).
+pub fn mouse_edge(offset: usize, quarter: u32) -> (u32, u32) {
+    let quarter = quarter.min(3);
+    // The left half of a character is closer to the boundary before it, the right half to the one after it
+    let edge = offset + usize::from(quarter >= 2);
+    (edge as u32, (quarter + 2) % 4)
+}
+
+#[cfg(test)]
+mod mouse_tests {
+    use super::mouse_edge;
+
+    #[test]
+    fn edge_and_quadrant() {
+        // The leftmost quarter of the 3rd character: the boundary is 3, to the right of the boundary
+        assert_eq!(mouse_edge(3, 0), (3, 2));
+        assert_eq!(mouse_edge(3, 1), (3, 3));
+        // The right half: the boundary is 4, to the left of the boundary
+        assert_eq!(mouse_edge(3, 2), (4, 0));
+        assert_eq!(mouse_edge(3, 3), (4, 1));
+        assert_eq!(mouse_edge(0, 9), (1, 1));
+    }
 }
 
 /// Error.

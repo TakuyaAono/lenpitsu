@@ -40,7 +40,7 @@ impl Shared {
 }
 
 /// The text store passed to TSF. Exchanges with TSF happen only on the same thread (the UI thread).
-#[implement(ITextStoreACP, ITfContextOwnerCompositionSink, ITfTextEditSink)]
+#[implement(ITextStoreACP, ITfContextOwnerCompositionSink, ITfTextEditSink, ITfMouseTrackerACP)]
 struct Store {
     shared: Rc<RefCell<Shared>>,
     hwnd: HWND,
@@ -54,6 +54,15 @@ struct Store {
     requested: RefCell<Vec<GUID>>,
     cat_mgr: ITfCategoryMgr,
     attr_mgr: ITfDisplayAttributeMgr,
+    /// Mouse sinks registered by the IME (to pass clicks on the composition string to the IME).
+    mouse_sinks: RefCell<Vec<MouseSink>>,
+    next_cookie: Cell<u32>,
+}
+
+struct MouseSink {
+    cookie: u32,
+    range: ITfRangeACP,
+    sink: ITfMouseSink,
 }
 
 const READ: u32 = TS_LF_READ.0;
@@ -613,6 +622,24 @@ impl ITfContextOwnerCompositionSink_Impl for Store_Impl {
     }
 }
 
+impl ITfMouseTrackerACP_Impl for Store_Impl {
+    fn AdviseMouseSink(&self, range: Ref<ITfRangeACP>, psink: Ref<ITfMouseSink>) -> windows::core::Result<u32> {
+        let range = range.ok()?.clone();
+        let sink = psink.ok()?.clone();
+        let cookie = self.next_cookie.get().wrapping_add(1).max(1);
+        self.next_cookie.set(cookie);
+        self.mouse_sinks.borrow_mut().push(MouseSink { cookie, range, sink });
+        self.push(ImeEvent::MouseSinks(self.mouse_sinks.borrow().len()));
+        Ok(cookie)
+    }
+
+    fn UnadviseMouseSink(&self, dwcookie: u32) -> windows::core::Result<()> {
+        self.mouse_sinks.borrow_mut().retain(|m| m.cookie != dwcookie);
+        self.push(ImeEvent::MouseSinks(self.mouse_sinks.borrow().len()));
+        Ok(())
+    }
+}
+
 impl ITfTextEditSink_Impl for Store_Impl {
     fn OnEndEdit(&self, pic: Ref<ITfContext>, ecreadonly: u32, _peditrecord: Ref<ITfEditRecord>) -> windows::core::Result<()> {
         let ctx = pic.ok()?;
@@ -679,6 +706,8 @@ impl TsfIme {
                 requested: RefCell::new(Vec::new()),
                 cat_mgr,
                 attr_mgr,
+                mouse_sinks: RefCell::new(Vec::new()),
+                next_cookie: Cell::new(0),
             });
             let doc_mgr = thread_mgr.CreateDocumentMgr()?;
             let unk: IUnknown = store.to_interface();
@@ -749,6 +778,43 @@ impl TsfIme {
             }
             let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), IACE_DEFAULT);
         }
+    }
+
+    /// Passes a mouse operation on the composition string to the IME. `index` is the position of the
+    /// character under the pointer (UTF-16), `quarter` is which of the 4 parts of that character from the
+    /// left (0 to 3), and `pressed` is whether the left button is down. True if the IME took and handled it
+    /// (if false, the application handles it, for example by committing the composition). Always false if the
+    /// IME has registered no mouse sink.
+    pub fn mouse_event(&self, index: usize, quarter: u32, pressed: bool) -> bool {
+        let sinks: Vec<(ITfRangeACP, ITfMouseSink)> = self
+            .store
+            .mouse_sinks
+            .borrow()
+            .iter()
+            .map(|m| (m.range.clone(), m.sink.clone()))
+            .collect();
+        let quarter = quarter.min(3);
+        for (range, sink) in sinks {
+            let (mut start, mut len) = (0i32, 0i32);
+            if unsafe { range.GetExtent(&mut start, &mut len) }.is_err() || start < 0 || len < 0 {
+                continue;
+            }
+            let (start, len) = (start as usize, len as usize);
+            if index < start || index >= start + len {
+                continue;
+            }
+            let (edge, quadrant) = crate::mouse_edge(index - start, quarter);
+            let status = if pressed { 0x0001 } else { 0 }; // MK_LBUTTON
+            if let Ok(eaten) = unsafe { sink.OnMouseEvent(edge, quadrant, status) } {
+                return eaten.as_bool();
+            }
+        }
+        false
+    }
+
+    /// Whether the IME has registered a mouse sink.
+    pub fn tracks_mouse(&self) -> bool {
+        !self.store.mouse_sinks.borrow().is_empty()
     }
 
     /// For investigation: returns where the TSF focus is and the state of the IMM input context as a string.
@@ -888,6 +954,7 @@ impl Drop for TsfIme {
     fn drop(&mut self) {
         unsafe {
             let _ = self.source.UnadviseSink(self.edit_cookie);
+            self.store.mouse_sinks.borrow_mut().clear();
             if let Some(d) = self.prev_doc.borrow().as_ref() {
                 let _ = self.thread_mgr.SetFocus(d);
             }
