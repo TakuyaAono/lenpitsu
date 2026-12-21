@@ -1,5 +1,5 @@
 //! Screenshots for checking the UI languages. For each language, takes every ribbon tab and the "Display
-//! language" window (no window is opened).
+//! language" and "Connecting AI" windows (no window is opened).
 //!
 //! `cargo run -p postword --example lang_shots -- <output folder> [language tag ...]` (default
 //! `out/lang-shots`, `ja en`)
@@ -47,5 +47,12 @@ fn main() {
         h.state_mut().run(pw_core::command::ids::VIEW_PROPOSALS, &ctx);
         h.run_steps(3);
         save(&mut h, &dir, &format!("{tag}-language.png"));
+
+        // Connecting AI (only reads the state of the clients installed on this PC; does not rewrite settings)
+        let mut app = App::new(sample_document(), None);
+        app.show_connect_window();
+        let mut h = harness(app);
+        h.run_steps(4);
+        save(&mut h, &dir, &format!("{tag}-connect.png"));
     }
 }

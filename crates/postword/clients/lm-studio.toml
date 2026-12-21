@@ -1,0 +1,17 @@
+# LM Studio (an app that runs Llama and other models on the PC). 0.3.17 or later
+# https://lmstudio.ai/docs/app/mcp (checked 2026-12-21)
+name = "LM Studio"
+order = 40
+installed = ["~/.lmstudio"]
+
+[config]
+format = "json"
+paths = ["~/.lmstudio/mcp.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+command = "{relay}"
+
+[note]
+ja = "LM Studio のチャットで、使うツールの一覧から「lenpitsu」をオンにすると使えます。"
+en = "In an LM Studio chat, turn on “lenpitsu” in the list of tools to use it."

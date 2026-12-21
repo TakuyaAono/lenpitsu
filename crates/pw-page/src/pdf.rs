@@ -54,8 +54,8 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
             remapper.remap(g);
         }
         let face = font.face().ok_or("フォントを読めない")?;
-        let upem = f32::from(face.units_per_em());
-        let is_cff = face.tables().cff.is_some();
+        let upem = face.units_per_em();
+        let is_cff = face.is_cff();
         let subset = subsetter::subset(&font.data, font.index, &remapper).map_err(|e| format!("部分埋め込み: {e:?}"))?;
         let compressed = miniz_compress(&subset);
 
@@ -67,10 +67,9 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         font_refs[fi] = Some(type0);
 
         let ps_name = face
-            .names()
+            .names(skrifa::string::StringId::POSTSCRIPT_NAME)
             .into_iter()
-            .find(|n| n.name_id == ttf_parser::name_id::POST_SCRIPT_NAME && n.is_unicode())
-            .and_then(|n| n.to_string())
+            .next()
             .unwrap_or_else(|| format!("Font{fi}"));
         let base = format!("{}+{}", subset_tag(fi), ps_name.replace(' ', ""));
 
@@ -93,22 +92,22 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
             let mut w = c.widths();
             for &g in u.glyphs.keys() {
                 let new = remapper.get(g).unwrap_or(0);
-                let adv = face.glyph_hor_advance(ttf_parser::GlyphId(g)).map(f32::from).unwrap_or(0.0);
-                w.consecutive(new, [adv / upem * 1000.0]);
+                w.consecutive(new, [face.advance(g) / upem * 1000.0]);
             }
         }
         c.finish();
 
-        let bbox = face.global_bounding_box();
-        let s = |v: i16| f32::from(v) / upem * 1000.0;
+        let m = &face.metrics;
+        let bbox = m.bounds.unwrap_or_default();
+        let s = |v: f32| v / upem * 1000.0;
         let mut d = pdf.font_descriptor(descriptor);
         d.name(Name(base.as_bytes()))
             .flags(FontFlags::NON_SYMBOLIC)
             .bbox(Rect::new(s(bbox.x_min), s(bbox.y_min), s(bbox.x_max), s(bbox.y_max)))
             .italic_angle(0.0)
-            .ascent(s(face.ascender()))
-            .descent(s(face.descender()))
-            .cap_height(s(face.capital_height().unwrap_or(face.ascender())))
+            .ascent(s(m.ascent))
+            .descent(s(m.descent))
+            .cap_height(s(m.cap_height.unwrap_or(m.ascent)))
             .stem_v(80.0);
         if is_cff {
             d.font_file3(file);

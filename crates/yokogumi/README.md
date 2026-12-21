@@ -18,7 +18,7 @@ Made for [Lenpitsu (連筆)](../../README.md) and published as an independent cr
 - **Ruby**: group ruby. The shorter side is distributed 1:2:1
 - **Flowing paragraphs**: constant line spacing, and simple pagination that keeps headings with the next paragraph (documents with tables and so on are flowed by the caller)
 
-Shaping is left to [rustybuzz](https://crates.io/crates/rustybuzz) (OpenType GSUB/GPOS).
+Shaping is left to [harfrust](https://crates.io/crates/harfrust) (OpenType GSUB/GPOS).
 The output is a sequence of glyph IDs and positions; it does not draw or make PDF.
 
 ## Usage

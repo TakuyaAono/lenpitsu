@@ -71,6 +71,13 @@ fn main() -> eframe::Result {
             app.find_recoverable();
             #[cfg(windows)]
             app.start_mcp();
+            // Write down the location, so that a relay placed elsewhere, such as by the extension (.mcpb),
+            // can start Lenpitsu
+            if let (Some(file), Ok(exe)) = (pw_mcp::location::default_file(), std::env::current_exe())
+                && let Err(e) = pw_mcp::location::record(&file, &exe)
+            {
+                eprintln!("lenpitsu: {}: {e}", file.display());
+            }
             if let Some(p) = &log
                 && let Err(e) = app.set_log(p)
             {

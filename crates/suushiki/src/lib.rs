@@ -78,27 +78,26 @@ impl MathBox {
 
 /// Math font.
 pub struct MathFont<'a> {
-    face: ttf_parser::Face<'a>,
+    face: skrifa::FontRef<'a>,
 }
 
 impl<'a> MathFont<'a> {
     /// Reads a font with a MATH table. `None` if it has none.
     pub fn new(data: &'a [u8], index: u32) -> Option<Self> {
-        let face = ttf_parser::Face::parse(data, index).ok()?;
-        face.tables().math?.constants?;
+        let face = skrifa::FontRef::from_index(data, index).ok()?;
+        layout::Ctx::new(&face, 1.0)?;
         Some(Self { face })
     }
 
     /// Height of the math axis (pt): the height of fraction bars and of the center of operators.
     pub fn axis_height(&self, size: f32) -> f32 {
-        let c = self.face.tables().math.and_then(|m| m.constants);
-        c.map(|c| f32::from(c.axis_height().value) / f32::from(self.face.units_per_em()) * size).unwrap_or(size * 0.25)
+        layout::Ctx::new(&self.face, size).map(|c| c.axis_height()).unwrap_or(size * 0.25)
     }
 
     /// Typesets. `size` is the character size (pt), and `display` is display style (larger operators, with
     /// limits above and below).
     pub fn layout(&self, nodes: &[Node], size: f32, display: bool) -> MathBox {
-        let ctx = layout::Ctx::new(self.face.clone(), size).expect("MathFont::new で検査済み");
+        let ctx = layout::Ctx::new(&self.face, size).expect("MathFont::new で検査済み");
         layout::layout_root(&ctx, nodes, display)
     }
 

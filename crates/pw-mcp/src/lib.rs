@@ -12,6 +12,7 @@
 pub mod calllog;
 pub mod forward;
 pub mod http;
+pub mod location;
 #[cfg(windows)]
 pub mod pipe;
 pub mod prompts;

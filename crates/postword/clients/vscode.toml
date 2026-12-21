@@ -1,0 +1,25 @@
+# VS Code (GitHub Copilot). Uses the same settings as Copilot CLI
+# https://code.visualstudio.com/docs/agents/reference/mcp-configuration (checked 2026-12-21;
+# the previous location, servers in mcp.json of the profile, is now considered old)
+name = "VS Code (Copilot)"
+order = 50
+installed = [
+  "{LOCALAPPDATA}/Programs/Microsoft VS Code/Code.exe",
+  "{ProgramFiles}/Microsoft VS Code/Code.exe",
+  "{COPILOT_HOME|~/.copilot}/mcp-config.json",
+]
+
+[config]
+format = "json"
+paths = ["{COPILOT_HOME|~/.copilot}/mcp-config.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+type = "stdio"
+command = "{relay}"
+args = []
+tools = ["*"]
+
+[note]
+ja = "VS Code のチャットで新しい Copilot のセッションを始めると使えます。"
+en = "Start a new Copilot session in the VS Code chat to use it."

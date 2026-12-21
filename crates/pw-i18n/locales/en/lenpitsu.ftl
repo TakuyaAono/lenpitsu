@@ -537,21 +537,20 @@ client-elsewhere = Connected to Lenpitsu in another location ({ $path })
 client-unreadable = Cannot read the settings ({ $error })
 client-no-command = no command
 client-config-not-object = The settings file has an unexpected shape (not a JSON object)
-client-config-bad-servers = mcpServers has an unexpected shape
+client-config-bad-servers = { $key } has an unexpected shape
+client-not-found = { $client } was not found
+client-run-failed = Cannot run { $client }: { $error }
+client-connected = Connected to { $client }.
+client-disconnected = Disconnected from { $client }. Reopen { $client } to apply.
+client-change-failed = Cannot change the { $client } settings: { $error }
+client-others = Also supported (not found on this PC): { $clients }
+client-definition-bad = Cannot read the client definition file { $file }: { $error }
 client-backup-failed = Cannot make a backup copy: { $error }
-client-code-not-found = Claude Code was not found
-client-code-run-failed = Cannot run Claude Code: { $error }
-client-code-changed = Changed the Claude Code settings. Reopen Claude Code to use it.
-client-code-change-failed = Cannot change the Claude Code settings: { $error }
 client-relay-missing = Cannot find the relay (postword-mcp.exe)
 client-intro = Press a button and Lenpitsu adds itself to the client's settings.
 client-connect = Connect to { $client }
 client-disconnect = Disconnect from { $client }
-client-desktop-restart = Quit Claude Desktop once (also from the notification area icon) and start it again to use it.
 client-changing = Changing the settings…
-client-desktop-connected = Changed the Claude Desktop settings and connected. Restart Claude Desktop to apply.
-client-desktop-disconnected = Changed the Claude Desktop settings and disconnected. Restart Claude Desktop to apply.
-client-desktop-change-failed = Cannot change the Claude Desktop settings: { $error }
 
 ## Editing surface
 

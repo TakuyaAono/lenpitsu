@@ -32,4 +32,6 @@ unknown-git = "deny"
 allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 
 [advisories]
+# Notices of discontinued maintenance are failures, including indirect dependencies
+unmaintained = "all"
 yanked = "warn"

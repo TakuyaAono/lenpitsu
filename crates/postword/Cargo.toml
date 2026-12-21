@@ -26,6 +26,9 @@ pw-mcp.workspace = true
 pw-export.workspace = true
 ja-diff.workspace = true
 serde_json.workspace = true
+serde.workspace = true
+toml_edit.workspace = true
+jsonc-parser.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true

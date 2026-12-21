@@ -99,7 +99,7 @@ impl SystemFonts {
             let has_math = self
                 .db
                 .with_face_data(info.id, |data, index| {
-                    ttf_parser::Face::parse(data, index).ok().is_some_and(|f| f.tables().math.is_some())
+                    crate::Face::new(data, index).is_some_and(|f| f.has_math())
                 })
                 .unwrap_or(false);
             if !has_math {
@@ -113,7 +113,7 @@ impl SystemFonts {
     fn has_math_table(&self, f: &SystemFont) -> bool {
         f.read()
             .ok()
-            .is_some_and(|d| ttf_parser::Face::parse(&d, f.index).ok().is_some_and(|face| face.tables().math.is_some()))
+            .is_some_and(|d| crate::Face::new(&d, f.index).is_some_and(|face| face.has_math()))
     }
 
     fn to_system_font(&self, id: fontdb::ID, family: &str) -> Option<SystemFont> {

@@ -1,0 +1,22 @@
+# Claude Desktop (Anthropic)
+name = "Claude Desktop"
+order = 10
+
+[config]
+format = "json"
+# The location differs between versions, and two may be in use, so write to every one found
+pick = "all"
+paths = [
+  "{LOCALAPPDATA}/Claude-Data/*/claude_desktop_config.json",
+  "{LOCALAPPDATA}/Packages/Claude_*/LocalCache/Roaming/Claude/claude_desktop_config.json",
+  "{APPDATA}/Claude/claude_desktop_config.json",
+]
+servers = ["mcpServers"]
+
+[config.entry]
+command = "{relay}"
+args = []
+
+[note]
+ja = "Claude Desktop を一度終了して（通知領域のアイコンからも終了）、起動し直すと使えます。"
+en = "Quit Claude Desktop once (also from the notification area icon) and start it again to use it."

@@ -1,0 +1,24 @@
+# Claude Code (Anthropic)
+# Claude Code rewrites its settings file while it runs, so leave it to the claude mcp command instead of
+# writing directly. Only definitions embedded in Lenpitsu may use [cli] (definition files placed by the user
+# never run commands).
+name = "Claude Code"
+order = 20
+
+# Used only to read the state
+[config]
+format = "json"
+paths = ["~/.claude.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+command = "{relay}"
+
+[cli]
+program = ["~/.local/bin/claude.exe", "claude.exe", "claude.cmd"]
+add = ["mcp", "add", "--scope", "user", "{name}", "--", "{relay}"]
+remove = ["mcp", "remove", "--scope", "user", "{name}"]
+
+[note]
+ja = "Claude Code を開き直すと使えます。"
+en = "Reopen Claude Code to use it."

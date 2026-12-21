@@ -1,7 +1,14 @@
 //! Lays out the syntax tree according to the values of the MATH table of the math font.
 
-use ttf_parser::math::{Constants, GlyphConstruction, MathValue};
-use ttf_parser::{Face, GlyphId};
+use skrifa::charmap::Charmap;
+use skrifa::instance::{LocationRef, Size};
+use skrifa::metrics::GlyphMetrics;
+use skrifa::raw::TableProvider;
+use skrifa::raw::tables::math::{
+    GlyphPartRecord, MathConstants, MathGlyphConstruction, MathItalicsCorrectionInfo, MathValueRecord, MathVariants, PartFlags,
+    StretchAxis,
+};
+use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 use crate::parse::{Atom, Node, Variant};
 use crate::{MathBox, MathItem};
@@ -51,19 +58,42 @@ impl Style {
 }
 
 pub(crate) struct Ctx<'a> {
-    face: Face<'a>,
-    c: Constants<'a>,
-    math: ttf_parser::math::Table<'a>,
+    charmap: Charmap<'a>,
+    glyphs: GlyphMetrics<'a>,
+    c: MathConstants<'a>,
+    italics: Option<MathItalicsCorrectionInfo<'a>>,
+    variants: Option<MathVariants<'a>>,
     upem: f32,
     size: f32,
 }
 
 impl<'a> Ctx<'a> {
-    pub(crate) fn new(face: Face<'a>, size: f32) -> Option<Self> {
-        let math = face.tables().math?;
-        let c = math.constants?;
-        let upem = f32::from(face.units_per_em());
-        Some(Self { face, c, math, upem, size })
+    /// `None` for a font without a MATH table (constants).
+    pub(crate) fn new(face: &FontRef<'a>, size: f32) -> Option<Self> {
+        let math = face.math().ok()?;
+        let c = math.math_constants().ok()?;
+        let upem = f32::from(face.head().ok()?.units_per_em());
+        if upem == 0.0 {
+            return None;
+        }
+        Some(Self {
+            charmap: face.charmap(),
+            glyphs: face.glyph_metrics(Size::unscaled(), LocationRef::default()),
+            c,
+            italics: math.math_glyph_info().ok().and_then(|g| g.math_italics_correction_info()?.ok()),
+            variants: math.math_variants().ok(),
+            upem,
+            size,
+        })
+    }
+
+    /// Height of the axis at body text size (pt).
+    pub(crate) fn axis_height(&self) -> f32 {
+        self.axis(Style { level: Level::Text, cramped: false })
+    }
+
+    fn vertical(&self, gid: GlyphId) -> Option<MathGlyphConstruction<'a>> {
+        self.variants.as_ref()?.glyph_construction(gid, StretchAxis::Vertical)
     }
 
     fn style_size(&self, st: Style) -> f32 {
@@ -74,8 +104,8 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn v(&self, m: MathValue<'_>, st: Style) -> f32 {
-        f32::from(m.value) / self.upem * self.style_size(st)
+    fn v(&self, m: &MathValueRecord, st: Style) -> f32 {
+        f32::from(m.value().to_i16()) / self.upem * self.style_size(st)
     }
 
     fn units(&self, u: f32, st: Style) -> f32 {
@@ -87,30 +117,24 @@ impl<'a> Ctx<'a> {
     }
 
     fn gid(&self, ch: char) -> Option<GlyphId> {
-        self.face.glyph_index(ch)
+        self.charmap.map(ch).filter(|g| g.to_u32() != 0)
     }
 
     /// Box of one glyph. The 2nd return value is the italic correction.
     fn glyph_box(&self, gid: GlyphId, ch: Option<char>, st: Style) -> (MathBox, f32) {
         let size = self.style_size(st);
         let s = size / self.upem;
-        let adv = f32::from(self.face.glyph_hor_advance(gid).unwrap_or(0)) * s;
-        let (asc, desc) = match self.face.glyph_bounding_box(gid) {
-            Some(b) => (f32::from(b.y_max) * s, -f32::from(b.y_min) * s),
+        let adv = self.glyphs.advance_width(gid).unwrap_or(0.0) * s;
+        let (asc, desc) = match self.glyphs.bounds(gid) {
+            Some(b) => (b.y_max * s, -b.y_min * s),
             None => (0.0, 0.0),
         };
-        let ic = self
-            .math
-            .glyph_info
-            .and_then(|gi| gi.italic_corrections)
-            .and_then(|ics| ics.get(gid))
-            .map(|v| f32::from(v.value) * s)
-            .unwrap_or(0.0);
+        let ic = self.italics.as_ref().and_then(|i| i.correction(gid)).map(|v| v as f32 * s).unwrap_or(0.0);
         let b = MathBox {
             width: adv,
             ascent: asc,
             descent: desc,
-            items: vec![MathItem::Glyph { id: gid.0, x: 0.0, y: 0.0, size, ch }],
+            items: vec![MathItem::Glyph { id: gid.to_u32() as u16, x: 0.0, y: 0.0, size, ch }],
         };
         (b, ic)
     }
@@ -141,11 +165,11 @@ impl<'a> Ctx<'a> {
         if base.ascent + base.descent >= target {
             return base;
         }
-        let Some(cons) = self.math.variants.and_then(|v| v.vertical_constructions.get(gid)) else { return base };
+        let Some(cons) = self.vertical(gid) else { return base };
         let mut best = base;
-        for v in cons.variants {
-            let b = self.glyph_box(v.variant_glyph, Some(ch), st).0;
-            let h = self.units(f32::from(v.advance_measurement), st);
+        for v in cons.math_glyph_variant_records() {
+            let b = self.glyph_box(v.variant_glyph().into(), Some(ch), st).0;
+            let h = self.units(f32::from(v.advance_measurement().to_u16()), st);
             best = b;
             if h >= target {
                 return best;
@@ -157,20 +181,23 @@ impl<'a> Ctx<'a> {
         }
     }
 
-    fn assembly(&self, cons: &GlyphConstruction<'_>, ch: char, target: f32, st: Style) -> Option<MathBox> {
-        let asm = cons.assembly?;
-        let parts: Vec<_> = asm.parts.into_iter().collect();
+    fn assembly(&self, cons: &MathGlyphConstruction<'_>, ch: char, target: f32, st: Style) -> Option<MathBox> {
+        let asm = cons.glyph_assembly()?.ok()?;
+        let parts = asm.part_records();
         if parts.is_empty() {
             return None;
         }
-        let overlap = f32::from(self.math.variants?.min_connector_overlap);
+        let overlap = f32::from(self.variants.as_ref()?.min_connector_overlap().to_u16());
         let target_u = target / self.style_size(st) * self.upem;
         let mut repeat = 0usize;
-        let seq = |r: usize| -> Vec<ttf_parser::math::GlyphPart> {
-            parts.iter().flat_map(|p| std::iter::repeat_n(*p, if p.part_flags.extender() { r } else { 1 })).collect()
+        let seq = |r: usize| -> Vec<GlyphPartRecord> {
+            parts
+                .iter()
+                .flat_map(|p| std::iter::repeat_n(*p, if p.part_flags().contains(PartFlags::EXTENDER_FLAG) { r } else { 1 }))
+                .collect()
         };
-        let total = |s: &[ttf_parser::math::GlyphPart]| -> f32 {
-            s.iter().map(|p| f32::from(p.full_advance)).sum::<f32>() - overlap * (s.len().saturating_sub(1)) as f32
+        let total = |s: &[GlyphPartRecord]| -> f32 {
+            s.iter().map(|p| f32::from(p.full_advance().to_u16())).sum::<f32>() - overlap * (s.len().saturating_sub(1)) as f32
         };
         while total(&seq(repeat)) < target_u && repeat < 200 {
             repeat += 1;
@@ -182,7 +209,7 @@ impl<'a> Ctx<'a> {
         let excess = (total(&s) - target_u).max(0.0);
         let max_extra = s
             .windows(2)
-            .map(|w| f32::from(w[0].end_connector_length.min(w[1].start_connector_length)) - overlap)
+            .map(|w| f32::from(w[0].end_connector_length().to_u16().min(w[1].start_connector_length().to_u16())) - overlap)
             .fold(f32::MAX, f32::min)
             .max(0.0);
         let extra = if n_joints > 0.0 { (excess / n_joints).min(max_extra) } else { 0.0 };
@@ -194,13 +221,14 @@ impl<'a> Ctx<'a> {
         let mut bottom = f32::MAX;
         let mut width = 0.0f32;
         for (i, p) in s.iter().enumerate() {
-            if let Some(b) = self.face.glyph_bounding_box(p.glyph_id) {
-                top = top.max(offset + f32::from(b.y_max));
-                bottom = bottom.min(offset + f32::from(b.y_min));
+            let gid = GlyphId::from(p.glyph_id());
+            if let Some(b) = self.glyphs.bounds(gid) {
+                top = top.max(offset + b.y_max);
+                bottom = bottom.min(offset + b.y_min);
             }
-            width = width.max(f32::from(self.face.glyph_hor_advance(p.glyph_id).unwrap_or(0)));
-            items.push(MathItem::Glyph { id: p.glyph_id.0, x: 0.0, y: -offset * k, size, ch: (i == 0).then_some(ch) });
-            offset += f32::from(p.full_advance) - overlap - extra;
+            width = width.max(self.glyphs.advance_width(gid).unwrap_or(0.0));
+            items.push(MathItem::Glyph { id: p.glyph_id().to_u16(), x: 0.0, y: -offset * k, size, ch: (i == 0).then_some(ch) });
+            offset += f32::from(p.full_advance().to_u16()) - overlap - extra;
         }
         Some(MathBox { width: width * k, ascent: top * k, descent: -bottom * k, items })
     }
@@ -291,13 +319,13 @@ impl<'a> Ctx<'a> {
         let Some(gid) = self.gid(ch) else { return self.char_box(ch, Variant::Upright, st) };
         let (mut b, mut ic) = self.glyph_box(gid, Some(ch), st);
         if st.level == Level::Display {
-            let min = self.units(f32::from(self.c.display_operator_min_height()), st);
-            if let Some(cons) = self.math.variants.and_then(|v| v.vertical_constructions.get(gid)) {
-                for v in cons.variants {
-                    let (vb, vic) = self.glyph_box(v.variant_glyph, Some(ch), st);
+            let min = self.units(f32::from(self.c.display_operator_min_height().to_u16()), st);
+            if let Some(cons) = self.vertical(gid) {
+                for v in cons.math_glyph_variant_records() {
+                    let (vb, vic) = self.glyph_box(v.variant_glyph().into(), Some(ch), st);
                     b = vb;
                     ic = vic;
-                    if self.units(f32::from(v.advance_measurement), st) >= min {
+                    if self.units(f32::from(v.advance_measurement().to_u16()), st) >= min {
                         break;
                     }
                 }
@@ -480,7 +508,7 @@ impl<'a> Ctx<'a> {
         let delta = (b.ascent - a).max(b.descent + a);
         let em = self.style_size(st);
         let target = (2.0 * delta * 0.901).max(2.0 * delta - 0.5 * em);
-        let min = self.units(f32::from(self.c.delimited_sub_formula_min_height()), st);
+        let min = self.units(f32::from(self.c.delimited_sub_formula_min_height().to_u16()), st);
         let mut out = MathBox::default();
         let make = |ch: char| {
             let d = if b.ascent + b.descent < min { self.char_box(ch, Variant::Upright, st).0 } else { self.stretch_v(ch, target, st) };

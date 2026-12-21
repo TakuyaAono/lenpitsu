@@ -1,0 +1,22 @@
+# opencode. The V1 form (server names directly under mcp). V2 reads the V1 form too
+# https://opencode.ai/docs/migrate-v1/ (checked 2026-12-21)
+name = "opencode"
+order = 80
+installed = ["{XDG_CONFIG_HOME|~/.config}/opencode"]
+
+[config]
+format = "json"
+paths = [
+  "{XDG_CONFIG_HOME|~/.config}/opencode/opencode.jsonc",
+  "{XDG_CONFIG_HOME|~/.config}/opencode/opencode.json",
+]
+servers = ["mcp"]
+
+[config.entry]
+type = "local"
+command = ["{relay}"]
+enabled = true
+
+[note]
+ja = "opencode を起動し直すと使えます。"
+en = "Restart opencode to use it."

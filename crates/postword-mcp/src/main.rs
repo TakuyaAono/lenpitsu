@@ -4,8 +4,10 @@
 //! information itself. Only when the AI calls a tool does it connect to the named pipe of the running
 //! Lenpitsu (`\\.\pipe\postword-<SID of the user>`) and send the call (`pw_mcp::forward`), so that a client
 //! merely starting up does not open a Lenpitsu window. If Lenpitsu is not running when a tool is called, it
-//! starts `lenpitsu.exe` in the same folder and then connects. It does not connect if the other end is not a
-//! process of the same user (a guard against someone taking over the name).
+//! starts `lenpitsu.exe` in the same folder (or, failing that, at the location Lenpitsu recorded;
+//! `pw_mcp::location`) and then connects.
+//! It does not connect if the other end is not a process of the same user (a guard against someone taking
+//! over the name).
 //!
 //! Standard output carries the MCP traffic, so notices go to standard error.
 //!
@@ -121,22 +123,20 @@ mod relay {
         }
     }
 
-    /// Starts Lenpitsu in the same folder. Lenpitsu should stay when the client ends this relay, so
+    /// Starts Lenpitsu. Lenpitsu should stay when the client ends this relay, so
     /// start it outside the job (the unit a client terminates as a whole) if possible.
     fn launch() -> io::Result<()> {
         use std::os::windows::process::CommandExt;
         const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
         const DETACHED_PROCESS: u32 = 0x0000_0008;
-        let exe = std::env::current_exe()?
-            .parent()
-            .map(|d| d.join("lenpitsu.exe"))
-            .ok_or_else(|| io::Error::new(io::ErrorKind::NotFound, "cannot find where Lenpitsu is"))?;
-        if !exe.exists() {
-            return Err(io::Error::new(
+        let me = std::env::current_exe()?;
+        let dir = me.parent().unwrap_or(std::path::Path::new("."));
+        let exe = pw_mcp::location::find_app(dir, pw_mcp::location::default_file().as_deref()).ok_or_else(|| {
+            io::Error::new(
                 io::ErrorKind::NotFound,
-                format!("Lenpitsu is not running, and {} was not found", exe.display()),
-            ));
-        }
+                "Lenpitsu is not running, and its location is unknown. Ask the user to start Lenpitsu once",
+            )
+        })?;
         eprintln!("postword-mcp: starting Lenpitsu");
         let mut cmd = std::process::Command::new(&exe);
         cmd.stdin(std::process::Stdio::null())

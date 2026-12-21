@@ -19,5 +19,6 @@ windows = { workspace = true }
 tokio = { workspace = true, features = ["process"] }
 rmcp = { workspace = true, features = ["client"] }
 serde_json.workspace = true
+zip.workspace = true
 pw-model.workspace = true
 pw-core.workspace = true

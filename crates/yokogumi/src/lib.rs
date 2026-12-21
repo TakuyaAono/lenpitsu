@@ -17,7 +17,7 @@
 //! - Paragraphs are set at constant line spacing and divided into pages (a heading stays with the next
 //!   paragraph)
 //!
-//! Shaping is left to rustybuzz (OpenType GSUB/GPOS). The output is a sequence of glyph IDs and positions
+//! Shaping is left to harfrust (OpenType GSUB/GPOS). The output is a sequence of glyph IDs and positions
 //! ([`Page`]). It does not draw or make PDF (the caller does that).
 
 mod class;
@@ -25,7 +25,9 @@ mod class;
 use std::ops::Range;
 use std::sync::Arc;
 
-use rustybuzz::{Face, Feature, UnicodeBuffer};
+use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub use class::{Class, OBJECT, classify};
@@ -38,6 +40,8 @@ pub use class::{Class, OBJECT, classify};
 pub struct Font {
     data: Arc<Vec<u8>>,
     index: u32,
+    /// For shaping (already parsed; copies are shared, so they are cheap).
+    shaper: harfrust::Font,
     upem: f32,
     /// Ratio from the baseline to the top of the em box (em). Normally 0.88 for Japanese fonts.
     ascent: f32,
@@ -52,14 +56,22 @@ impl std::fmt::Debug for Font {
 impl Font {
     /// Reads a font. `None` for invalid data.
     pub fn new(data: Arc<Vec<u8>>, index: u32) -> Option<Self> {
-        let face = rustybuzz::ttf_parser::Face::parse(&data, index).ok()?;
-        let upem = f32::from(face.units_per_em());
-        let asc = face.typographic_ascender().unwrap_or(face.ascender());
-        let desc = face.typographic_descender().unwrap_or(face.descender());
+        let face = FontRef::from_index(&data, index).ok()?;
+        let metrics = face.metrics(Size::unscaled(), LocationRef::default());
+        if metrics.units_per_em == 0 {
+            return None;
+        }
+        let upem = f32::from(metrics.units_per_em);
+        let (asc, desc) = match face.os2() {
+            Ok(os2) => (f32::from(os2.s_typo_ascender()), f32::from(os2.s_typo_descender())),
+            Err(_) => (metrics.ascent, metrics.descent),
+        };
         // For Japanese fonts, typo ascender + |descender| is 1em. Compute the ratio of the top of the em box
-        let body = f32::from(asc) - f32::from(desc);
-        let ascent = if body > 0.0 { f32::from(asc) / body } else { 0.88 };
-        Some(Self { data, index, upem, ascent })
+        let body = asc - desc;
+        let ascent = if body > 0.0 { asc / body } else { 0.88 };
+        let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
+        let shaper = harfrust::Font::new(shared, index)?;
+        Some(Self { data, index, shaper, upem, ascent })
     }
 
     pub fn data(&self) -> &Arc<Vec<u8>> {
@@ -70,12 +82,8 @@ impl Font {
         self.index
     }
 
-    fn face(&self) -> Face<'_> {
-        Face::from_slice(&self.data, self.index).expect("Font::new で検査済み")
-    }
-
     fn has_glyph(&self, c: char) -> bool {
-        self.face().glyph_index(c).is_some()
+        self.shaper.charmap().map_unicode(c).is_some()
     }
 }
 
@@ -290,19 +298,19 @@ struct RubyUnit {
 }
 
 fn shape(font: &Font, text: &str, size: f32) -> Vec<ShapedGlyph> {
-    let face = font.face();
-    let mut buf = UnicodeBuffer::new();
+    let face = ShaperFont::new(&font.shaper);
+    let mut buf = Buffer::new();
     buf.push_str(text);
     buf.guess_segment_properties();
     if let Ok(lang) = "ja".parse() {
-        buf.set_language(lang);
+        buf.set_language(Some(lang));
     }
     // No ligatures, to keep the correspondence between characters and glyphs simple (kerning is used)
     let features: Vec<Feature> = ["-liga", "-clig"].iter().filter_map(|f| f.parse().ok()).collect();
-    let out = rustybuzz::shape(&face, &features, buf);
+    harfrust::shape(&face, &mut buf, ShapeOptions::new().features(&features)).expect("向きは guess_segment_properties で決めた");
     let scale = size / font.upem;
-    let infos = out.glyph_infos();
-    let poss = out.glyph_positions();
+    let infos = buf.glyph_infos();
+    let poss = buf.glyph_positions();
     let mut glyphs = Vec::with_capacity(infos.len());
     let mut x = 0.0f32;
     for (i, (info, pos)) in infos.iter().zip(poss).enumerate() {

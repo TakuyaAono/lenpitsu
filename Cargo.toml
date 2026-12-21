@@ -38,12 +38,14 @@ parley = "0.14.0"
 swash = "0.2.11"
 pdf-writer = "0.16.0"
 quick-xml = "0.42.0"
-rustybuzz = "0.20.1"
+# Shaping (the Rust port of HarfBuzz. MIT). Fonts are read with skrifa (MIT OR Apache-2.0); keep its
+# read-fonts version in step with harfrust
+harfrust = "0.16.2"
+skrifa = "0.50.0"
 miniz_oxide = "0.9.1"
 sha2 = "0.11.3"
 subsetter = "0.2.6"
 tiny-skia = "0.12.0"
-ttf-parser = "0.25.1"
 unicode-segmentation = "1.14.0"
 # ja-diff: character-level diff (Myers. Apache-2.0)
 similar = { version = "3.3.0", default-features = false, features = ["std"] }
@@ -97,6 +99,10 @@ unic-langid = "0.9.6"
 fluent-syntax = "0.12.0"
 # Settings file settings.toml (MIT OR Apache-2.0)
 toml = "1.2.3"
+# Rewriting the settings files of clients (keeps comments and formatting. toml_edit is MIT OR Apache-2.0,
+# jsonc-parser is MIT)
+toml_edit = "0.25.22"
+jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json", "preserve_order"] }
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.dev.package."*"]

@@ -13,6 +13,10 @@ mod xhtml;
 
 use std::sync::Arc;
 
+use skrifa::instance::{LocationRef, Size};
+use skrifa::raw::TableProvider;
+use skrifa::{FontRef, GlyphId, MetadataProvider};
+
 pub use pdf::write_pdf;
 pub use raster::{render_png, render_page};
 pub use xhtml::{EpubFont, FontEmbedding, epub_fonts, font_file, local_names, to_frame_pages};
@@ -42,8 +46,68 @@ impl std::fmt::Debug for Font {
 }
 
 impl Font {
-    pub fn face(&self) -> Option<ttf_parser::Face<'_>> {
-        ttf_parser::Face::parse(&self.data, self.index).ok()
+    /// Reads a font. `None` if it cannot be read.
+    pub fn face(&self) -> Option<Face<'_>> {
+        Face::new(&self.data, self.index)
+    }
+}
+
+/// The font that was read (at the default axis location; dimensions in font units).
+#[derive(Clone)]
+pub struct Face<'a> {
+    font: FontRef<'a>,
+    metrics: skrifa::metrics::Metrics,
+    glyphs: skrifa::metrics::GlyphMetrics<'a>,
+}
+
+impl<'a> Face<'a> {
+    pub fn new(data: &'a [u8], index: u32) -> Option<Self> {
+        let font = FontRef::from_index(data, index).ok()?;
+        let metrics = font.metrics(Size::unscaled(), LocationRef::default());
+        if metrics.units_per_em == 0 {
+            return None;
+        }
+        let glyphs = font.glyph_metrics(Size::unscaled(), LocationRef::default());
+        Some(Self { font, metrics, glyphs })
+    }
+
+    pub fn units_per_em(&self) -> f32 {
+        f32::from(self.metrics.units_per_em)
+    }
+
+    /// Advance width of a glyph (value of hmtx).
+    pub fn advance(&self, id: u16) -> f32 {
+        self.glyphs.advance_width(GlyphId::from(id)).unwrap_or(0.0)
+    }
+
+    /// Top and bottom of the em box (typo values of OS/2, or the line height values without them). The bottom
+    /// is negative.
+    pub(crate) fn body(&self) -> (f32, f32) {
+        match self.font.os2() {
+            Ok(os2) => (f32::from(os2.s_typo_ascender()), f32::from(os2.s_typo_descender())),
+            Err(_) => (self.metrics.ascent, self.metrics.descent),
+        }
+    }
+
+    /// Draws the outline of a glyph. `false` if it has none.
+    pub(crate) fn outline(&self, id: u16, pen: &mut impl skrifa::outline::OutlinePen) -> bool {
+        let settings = skrifa::outline::DrawSettings::unhinted(Size::unscaled(), LocationRef::default());
+        self.font.outline_glyphs().get(GlyphId::from(id)).is_some_and(|g| g.draw(settings, pen).is_ok())
+    }
+
+    /// Whether the outlines are CFF (TrueType otherwise).
+    pub(crate) fn is_cff(&self) -> bool {
+        self.font.cff().is_ok()
+    }
+
+    /// Whether it has an OpenType MATH table.
+    pub(crate) fn has_math(&self) -> bool {
+        self.font.math().is_ok()
+    }
+
+    /// Names in the name table (all languages, in table order).
+    pub(crate) fn names(&self, id: skrifa::string::StringId) -> Vec<String> {
+        self.font.localized_strings(id).map(|s| s.to_string()).collect()
     }
 }
 
@@ -131,9 +195,8 @@ impl Document {
 }
 
 /// Advance width of a glyph (value of hmtx, pt).
-pub(crate) fn glyph_advance(face: &ttf_parser::Face<'_>, id: u16, size: f32) -> f32 {
-    let upem = f32::from(face.units_per_em());
-    face.glyph_hor_advance(ttf_parser::GlyphId(id)).map(|a| f32::from(a) / upem * size).unwrap_or(0.0)
+pub(crate) fn glyph_advance(face: &Face<'_>, id: u16, size: f32) -> f32 {
+    face.advance(id) / face.units_per_em() * size
 }
 
 /// Makes the glyphs placed in a cell of vertical writing.
@@ -145,25 +208,27 @@ pub(crate) fn glyph_advance(face: &ttf_parser::Face<'_>, id: u16, size: f32) -> 
 /// `square` is x and y of the top left of the cell, and its side length.
 pub fn cell(font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32, text: &str, tcy: bool) -> Cell {
     let (x, y, size) = square;
-    let face = rustybuzz::Face::from_slice(&font.data, font.index).expect("フォントを読めない");
-    let upem = face.units_per_em() as f32;
-    let mut buf = rustybuzz::UnicodeBuffer::new();
+    let face = font.face().expect("フォントを読めない");
+    let upem = face.units_per_em();
+    let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = font.data.clone();
+    let shaper = harfrust::Font::new(shared, font.index).expect("フォントを読めない");
+    let mut buf = harfrust::Buffer::new();
     buf.push_str(text);
     buf.guess_segment_properties();
-    let features: Vec<rustybuzz::Feature> =
+    let features: Vec<harfrust::Feature> =
         if tcy { Vec::new() } else { ["vert"].iter().filter_map(|f| f.parse().ok()).collect() };
-    let out = rustybuzz::shape(&face, &features, buf);
+    harfrust::shape(&harfrust::ShaperFont::new(&shaper), &mut buf, harfrust::ShapeOptions::new().features(&features))
+        .expect("向きは guess_segment_properties で決めた");
     let scale = font_size / upem;
-    let width: f32 = out.glyph_positions().iter().map(|p| p.x_advance as f32 * scale).sum();
+    let width: f32 = buf.glyph_positions().iter().map(|p| p.x_advance as f32 * scale).sum();
     let hscale = if tcy && width > font_size { font_size / width } else { 1.0 };
     // Top of the em box (for Japanese fonts, typo ascender + |descender| = 1em)
-    let asc = f32::from(face.typographic_ascender().unwrap_or(face.ascender()));
-    let desc = f32::from(face.typographic_descender().unwrap_or(face.descender()));
+    let (asc, desc) = face.body();
     let ascent = if asc - desc > 0.0 { asc / (asc - desc) } else { 0.88 };
     let baseline = y + (size - font_size) / 2.0 + ascent * font_size;
     let mut gx = x + (size - width * hscale) / 2.0;
     let mut glyphs = Vec::new();
-    for (i, (info, pos)) in out.glyph_infos().iter().zip(out.glyph_positions()).enumerate() {
+    for (i, (info, pos)) in buf.glyph_infos().iter().zip(buf.glyph_positions()).enumerate() {
         glyphs.push(Glyph {
             id: info.glyph_id as u16,
             x: gx + pos.x_offset as f32 * scale * hscale,

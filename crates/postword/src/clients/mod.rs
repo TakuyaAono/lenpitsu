@@ -1,0 +1,150 @@
+//! Registration with AI clients (the buttons of the "Connecting AI" window). Saves the user from editing
+//! settings files by hand (a mandatory requirement).
+//!
+//! To avoid depending on a particular AI, the differences between clients are written in definition files
+//! ([`def`]). A new client only needs one more definition file. For the format, see `docs/clients.md`.
+//!
+//! The registered name is [`SERVER_NAME`].
+
+pub mod def;
+mod edit;
+mod panel;
+#[cfg(test)]
+mod tests;
+
+use std::path::{Path, PathBuf};
+
+use pw_i18n::t;
+
+pub use def::Definition;
+pub use panel::Panel;
+
+/// The name written in the settings of clients.
+pub const SERVER_NAME: &str = "lenpitsu";
+
+/// State of the registration.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Status {
+    /// The client was not found.
+    NotInstalled,
+    NotRegistered,
+    /// Registered with this relay.
+    Registered,
+    /// Registered with a relay in another place (Lenpitsu was moved, a development build and so on).
+    Elsewhere(String),
+    /// The settings file cannot be read.
+    Unreadable(String),
+}
+
+impl Status {
+    pub fn label(&self) -> String {
+        match self {
+            Status::NotInstalled => t!("client-not-installed"),
+            Status::NotRegistered => t!("client-not-registered"),
+            Status::Registered => t!("client-registered"),
+            Status::Elsewhere(p) => t!("client-elsewhere", path = p.as_str()),
+            Status::Unreadable(e) => t!("client-unreadable", error = e.as_str()),
+        }
+    }
+}
+
+fn file_status(path: &Path, d: &Definition, relay: &Path) -> Status {
+    match edit::entry(path, &d.config) {
+        Err(e) => Status::Unreadable(e),
+        Ok(None) => Status::NotRegistered,
+        Ok(Some(entry)) => match edit::command_of(&entry) {
+            Some(c) if Path::new(c) == relay => Status::Registered,
+            Some(c) => Status::Elsewhere(c.to_string()),
+            None => Status::Elsewhere(t!("client-no-command")),
+        },
+    }
+}
+
+/// State of the registration. With several settings files, if even one is not registered, returns that state.
+pub fn status(d: &Definition, relay: &Path) -> Status {
+    status_in(d, relay, &def::system_env)
+}
+
+fn status_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Status {
+    if d.cli.is_some() && d.program(env).is_none() {
+        return Status::NotInstalled;
+    }
+    let files = d.config_files(env);
+    if files.is_empty() {
+        return Status::NotInstalled;
+    }
+    files.iter().map(|p| file_status(p, d, relay)).find(|s| *s != Status::Registered).unwrap_or(Status::Registered)
+}
+
+/// Registers.
+pub fn register(d: &Definition, relay: &Path) -> Result<(), String> {
+    register_in(d, relay, &def::system_env)
+}
+
+fn register_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Result<(), String> {
+    if let Some(cli) = &d.cli {
+        // If there is an earlier registration (such as a relay in another place), remove it before adding
+        let _ = run(d, &cli.remove, relay, env);
+        return run(d, &cli.add, relay, env);
+    }
+    each_file(d, env, |p| edit::add(p, &d.config, relay))
+}
+
+/// Removes the registration.
+pub fn unregister(d: &Definition, relay: &Path) -> Result<(), String> {
+    unregister_in(d, relay, &def::system_env)
+}
+
+fn unregister_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Result<(), String> {
+    match &d.cli {
+        Some(cli) => run(d, &cli.remove, relay, env),
+        None => each_file(d, env, |p| edit::remove(p, &d.config)),
+    }
+}
+
+fn each_file(d: &Definition, env: def::Env<'_>, f: impl Fn(&Path) -> Result<(), String>) -> Result<(), String> {
+    let files = d.config_files(env);
+    if files.is_empty() {
+        return Err(t!("client-not-found", client = d.name.as_str()));
+    }
+    let errs: Vec<String> = files.iter().filter_map(|p| f(p).err().map(|e| format!("{}: {e}", p.display()))).collect();
+    if errs.is_empty() { Ok(()) } else { Err(errs.join(" / ")) }
+}
+
+/// Runs a command of the client (without a console window).
+fn run(d: &Definition, args: &[String], relay: &Path, env: def::Env<'_>) -> Result<(), String> {
+    let exe = d.program(env).ok_or_else(|| t!("client-not-found", client = d.name.as_str()))?;
+    let mut cmd = if exe.extension().is_some_and(|e| e.eq_ignore_ascii_case("cmd")) {
+        let mut c = std::process::Command::new("cmd");
+        c.arg("/C").arg(&exe);
+        c
+    } else {
+        std::process::Command::new(&exe)
+    };
+    let relay = relay.to_string_lossy();
+    cmd.args(args.iter().map(|a| a.replace("{relay}", &relay).replace("{name}", SERVER_NAME)));
+    cmd.stdin(std::process::Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    let out = cmd.output().map_err(|e| t!("client-run-failed", client = d.name.as_str(), error = e.to_string()))?;
+    if out.status.success() {
+        return Ok(());
+    }
+    let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
+    Err(text.trim().to_string())
+}
+
+/// The relay of this Lenpitsu (`postword-mcp.exe` in the same folder as `lenpitsu.exe`).
+pub fn relay_path() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    // When run from tests or examples, it is one level up (target\debug)
+    [dir.join("postword-mcp.exe"), dir.parent()?.join("postword-mcp.exe")]
+        .into_iter()
+        .find(|p| p.is_file())
+        .or_else(|| Some(dir.join("postword-mcp.exe")))
+}

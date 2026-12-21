@@ -1,4 +1,4 @@
-//! Page images (tiny-skia). Glyph outlines are read with ttf-parser.
+//! Page images (tiny-skia). Glyph outlines are read with skrifa.
 
 use std::collections::HashMap;
 
@@ -8,7 +8,7 @@ use crate::{Color, Document, GlyphRun, Item};
 
 struct Outline(PathBuilder);
 
-impl ttf_parser::OutlineBuilder for Outline {
+impl skrifa::outline::OutlinePen for Outline {
     fn move_to(&mut self, x: f32, y: f32) {
         self.0.move_to(x, y);
     }
@@ -38,14 +38,13 @@ type Cache = HashMap<(usize, u16), Option<tiny_skia::Path>>;
 fn draw_run(pm: &mut Pixmap, doc: &Document, cache: &mut Cache, run: &GlyphRun, scale: f32) {
     let font = &doc.fonts[run.font];
     let Some(face) = font.face() else { return };
-    let upem = f32::from(face.units_per_em());
+    let upem = face.units_per_em();
     let s = run.size / upem;
     let p = paint(run.color);
     for g in &run.glyphs {
         let path = cache.entry((run.font, g.id)).or_insert_with(|| {
             let mut o = Outline(PathBuilder::new());
-            face.outline_glyph(ttf_parser::GlyphId(g.id), &mut o)?;
-            o.0.finish()
+            if face.outline(g.id, &mut o) { o.0.finish() } else { None }
         });
         if let Some(path) = path {
             // Glyph coordinates (y up, font units) → page (y down, pt) → pixels

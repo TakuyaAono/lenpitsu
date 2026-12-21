@@ -1,0 +1,19 @@
+# Cursor
+# https://cursor.com/docs/mcp (checked 2026-12-21)
+name = "Cursor"
+order = 60
+installed = ["{LOCALAPPDATA}/Programs/cursor/Cursor.exe", "~/.cursor"]
+
+[config]
+format = "json"
+paths = ["~/.cursor/mcp.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+type = "stdio"
+command = "{relay}"
+args = []
+
+[note]
+ja = "Cursor の設定の MCP の一覧で「lenpitsu」が有効になっていることを確かめてください。"
+en = "Check that “lenpitsu” is enabled in the MCP list in the Cursor settings."

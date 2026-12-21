@@ -10,5 +10,6 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
-rustybuzz.workspace = true
+harfrust.workspace = true
+skrifa.workspace = true
 unicode-segmentation.workspace = true

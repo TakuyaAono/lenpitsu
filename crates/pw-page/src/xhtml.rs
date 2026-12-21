@@ -28,7 +28,7 @@ impl SvgOutline<'_> {
     }
 }
 
-impl ttf_parser::OutlineBuilder for SvgOutline<'_> {
+impl skrifa::outline::OutlinePen for SvgOutline<'_> {
     fn move_to(&mut self, x: f32, y: f32) {
         let p = self.p(x, y);
         self.d.push_str(&format!("M{p}"));
@@ -53,11 +53,11 @@ impl ttf_parser::OutlineBuilder for SvgOutline<'_> {
 /// Turns the outline of a glyph into an SVG path.
 fn run_paths(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
     let Some(face) = doc.fonts[run.font].face() else { return };
-    let s = run.size / f32::from(face.units_per_em());
+    let s = run.size / face.units_per_em();
     let mut d = String::new();
     for g in &run.glyphs {
         let mut o = SvgOutline { d: &mut d, x: g.x, y: run.baseline, sx: s * run.hscale, sy: s };
-        face.outline_glyph(ttf_parser::GlyphId(g.id), &mut o);
+        face.outline(g.id, &mut o);
     }
     if !d.is_empty() {
         out.push(fx::Item::Path(fx::Path { d, fill: Some(run.color.css()), stroke: None, stroke_width: 0.0 }));
@@ -222,12 +222,9 @@ pub fn epub_fonts(doc: &Document, embedding: FontEmbedding, href_prefix: &str) -
 pub fn local_names(font: &Font) -> Vec<String> {
     let Some(face) = font.face() else { return Vec::new() };
     let mut out: Vec<String> = Vec::new();
-    for id in [ttf_parser::name_id::FULL_NAME, ttf_parser::name_id::POST_SCRIPT_NAME] {
-        for n in face.names().into_iter().filter(|n| n.name_id == id) {
-            if let Some(s) = n.to_string()
-                && !s.is_empty()
-                && !out.contains(&s)
-            {
+    for id in [skrifa::string::StringId::FULL_NAME, skrifa::string::StringId::POSTSCRIPT_NAME] {
+        for s in face.names(id) {
+            if !s.is_empty() && !out.contains(&s) {
                 out.push(s);
             }
         }
@@ -310,7 +307,7 @@ mod tests {
         let e = epub_fonts(&doc, FontEmbedding::Embed, "../fonts/");
         let (name, data) = e[0].file.as_ref().expect("埋め込むファイル");
         assert_eq!(name, "f1.ttf");
-        assert!(ttf_parser::Face::parse(data, 0).is_ok());
+        assert!(crate::Face::new(data, 0).is_some());
         assert_eq!(e[0].face.sources.last(), Some(&fx::FontSource::Url("../fonts/f1.ttf".into())));
     }
 }

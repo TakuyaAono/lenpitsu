@@ -513,21 +513,20 @@ client-elsewhere = 別の場所の連筆につないであります（{ $path }�
 client-unreadable = 設定を読めません（{ $error }）
 client-no-command = command がない
 client-config-not-object = 設定ファイルの形が違います（JSON のオブジェクトではない）
-client-config-bad-servers = mcpServers の形が違います
+client-config-bad-servers = { $key } の形が違います
+client-not-found = { $client } が見つかりません
+client-run-failed = { $client } を動かせません: { $error }
+client-connected = { $client } につなぎました。
+client-disconnected = { $client } につなぐのをやめました。{ $client } を開き直すと反映されます。
+client-change-failed = { $client } の設定を変えられません: { $error }
+client-others = ほかに対応しているもの（この PC では見つかりません）: { $clients }
+client-definition-bad = クライアントの定義ファイル { $file } を読めません: { $error }
 client-backup-failed = 控えを作れません: { $error }
-client-code-not-found = Claude Code が見つかりません
-client-code-run-failed = Claude Code を動かせません: { $error }
-client-code-changed = Claude Code の設定を変えました。Claude Code を開き直すと使えます。
-client-code-change-failed = Claude Code の設定を変えられません: { $error }
 client-relay-missing = 中継（postword-mcp.exe）の場所が分かりません
 client-intro = ボタンを押すと、連筆がクライアントの設定に書き足します。
 client-connect = { $client } につなぐ
 client-disconnect = { $client } につなぐのをやめる
-client-desktop-restart = Claude Desktop を一度終了して（通知領域のアイコンからも終了）、起動し直すと使えます。
 client-changing = 設定を変えています…
-client-desktop-connected = Claude Desktop の設定を変えてつなぎました。Claude Desktop を起動し直すと反映されます。
-client-desktop-disconnected = Claude Desktop の設定を変えてつなぐのをやめました。Claude Desktop を起動し直すと反映されます。
-client-desktop-change-failed = Claude Desktop の設定を変えられません: { $error }
 
 ## Editing canvas
 

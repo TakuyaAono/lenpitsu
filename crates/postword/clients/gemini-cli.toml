@@ -1,0 +1,18 @@
+# Gemini CLI (Google)
+# https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md (checked 2026-12-21; not
+# tested on a real PC)
+name = "Gemini CLI"
+order = 70
+installed = ["~/.gemini"]
+
+[config]
+format = "json"
+paths = ["~/.gemini/settings.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+command = "{relay}"
+
+[note]
+ja = "Gemini CLI を起動し直すと使えます。"
+en = "Restart Gemini CLI to use it."

@@ -72,7 +72,14 @@ fn relay_carries_mcp_over_stdio() {
             let inp = child.stdin.take().unwrap();
             let c = ().serve((out, inp)).await.unwrap();
             // The relay answers the lists of tools and prompts (no connection to Lenpitsu yet)
-            let tools = c.list_all_tools().await.unwrap().len();
+            let tools = c.list_all_tools().await.unwrap();
+            // Read-only tools are marked as such (without the mark, some clients ask for approval on every
+            // read, for example Codex)
+            for t in &tools {
+                let read_only = t.annotations.as_ref().and_then(|a| a.read_only_hint);
+                assert_eq!(read_only, Some(t.name != "propose_edit"), "{}", t.name);
+            }
+            let tools = tools.len();
             let prompts = c.list_all_prompts().await.unwrap().len();
             listed_tx.send(()).unwrap();
             ack_rx.recv_timeout(Duration::from_secs(10)).unwrap();
