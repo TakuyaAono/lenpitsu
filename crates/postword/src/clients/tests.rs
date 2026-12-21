@@ -54,7 +54,18 @@ fn embedded_definitions_are_valid() {
     let (defs, errors) = load(None);
     assert!(errors.is_empty());
     let ids: Vec<_> = defs.iter().map(|d| d.id.as_str()).collect();
-    assert_eq!(ids, ["claude-desktop", "claude-code", "codex", "lm-studio", "vscode", "cursor", "gemini-cli", "opencode"]);
+    let want = [
+        "claude-desktop",
+        "claude-code",
+        "codex",
+        "lm-studio",
+        "vscode",
+        "cursor",
+        "antigravity-cli",
+        "opencode",
+        "gemini-cli",
+    ];
+    assert_eq!(ids, want);
     // Every definition in the folder is embedded
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/clients")).unwrap().count();
     assert_eq!(files, defs.len());
@@ -78,7 +89,7 @@ fn every_file_client_connects_and_disconnects() {
             t.write("Roaming/Claude/Preferences", "{}");
         } else {
             let p = expand(&d.installed[0], &env).unwrap();
-            if p.extension().is_some_and(|e| e == "exe") {
+            if p.extension().is_some_and(|e| e == "exe" || e == "json") {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(p, "").unwrap();
             } else {
@@ -93,6 +104,26 @@ fn every_file_client_connects_and_disconnects() {
         unregister_in(&d, relay, &env).unwrap();
         assert_eq!(status_in(&d, relay, &env), Status::NotRegistered, "{}", d.id);
     }
+}
+
+/// Does not confuse Antigravity CLI and Gemini CLI, which use the same `~/.gemini`.
+#[test]
+fn antigravity_and_gemini_share_a_folder_but_are_told_apart() {
+    let relay = Path::new(RELAY);
+    let (agy, gemini) = (builtin("antigravity-cli"), builtin("gemini-cli"));
+    let t = Tmp::new("agy");
+    let env = t.env();
+    t.write("Local/agy/bin/agy.exe", "");
+    register_in(&agy, relay, &env).unwrap();
+    let v: Value = serde_json::from_str(&read(&t.0.join("home/.gemini/config/mcp_config.json"))).unwrap();
+    assert_eq!(v["mcpServers"][SERVER_NAME]["command"], RELAY);
+    assert_eq!(status_in(&gemini, relay, &env), Status::NotInstalled);
+
+    let t = Tmp::new("gemini");
+    let env = t.env();
+    t.write("home/.gemini/settings.json", "{}");
+    assert_eq!(status_in(&gemini, relay, &env), Status::NotRegistered);
+    assert_eq!(status_in(&agy, relay, &env), Status::NotInstalled);
 }
 
 #[test]

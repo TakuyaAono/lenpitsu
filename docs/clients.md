@@ -43,6 +43,30 @@ en = "Restart My App to use it."
 - `[cli]`, which runs a command (`claude mcp add` of Claude Code), is only for embedded definitions. It is not read if a definition placed by the user has it
 - Only the entry of Lenpitsu is rewritten. Other settings, comments, order and indentation stay. The contents before the first rewrite are kept in `<settings file name>.lenpitsu-backup`. Nothing is written to a settings file that cannot be read or has a different form
 
+## The Claude Desktop extension (.mcpb)
+
+Claude Desktop can be connected with just the "Connect" button. The extension is another way, for people who do not want their settings file rewritten and so on. **Use only one of the two** (with both, the same tools are listed twice).
+
+To make it: `cargo run -p postword-mcp --example make_mcpb`. This also makes the release build of the relay and produces `out/lenpitsu.mcpb`.
+
+To install it:
+
+1. Start Lenpitsu once (the extension finds Lenpitsu from the record of its location, which Lenpitsu writes at startup)
+2. If it was registered with the "Connect" button, remove that with "Disconnect"
+3. Open the "Extensions" page in the settings of Claude Desktop, and drag and drop `lenpitsu.mcpb` onto the window
+
+**To reinstall**, first remove the old extension, quit Claude Desktop (from the task tray too), and then install. Installing over the old one can leave the display name and so on as they were.
+
+**Do not tell people that a double-click installs it**. The Store version of Claude Desktop (MSIX; checked with 19.39161.4 on 2026-12-21) does not register the `.mcpb` association with Windows, so a double-click shows "Select an app".
+
+The display name of the extension (`display_name`) is also put before the tool names, with every character other than alphanumerics, `_` and `-` replaced with `_`. So it is "Lenpitsu", in letters only ("Lenpitsu (連筆)" gave `Lenpitsu_______list_documents`; "Lenpitsu" gives `Lenpitsu__list_documents`).
+
+## Clients that use the same folder
+
+Antigravity CLI (`agy`) and Gemini CLI both use `~/.gemini` (with separate settings files: `~/.gemini/config/mcp_config.json` and `~/.gemini/settings.json`). With `~/.gemini` in `installed`, someone who installed only one of them would see the other as "installed" too, so they are detected by what only each has (`agy.exe`, `~/.gemini/settings.json`).
+
+Free personal use of Gemini CLI ended on 2026-06-18, so it is deprecated and placed last in the list (the definition stays for people using it with a business contract or a paid API key). For free use, its successor Antigravity CLI is suggested.
+
 ## Embedding a new client
 
 1. Check the place and form of the settings file in the official documentation, and write the URL and the date of checking in a comment of the definition file

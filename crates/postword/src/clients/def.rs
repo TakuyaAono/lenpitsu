@@ -96,8 +96,9 @@ const EMBEDDED: &[(&str, &str)] = &[
     ("lm-studio", include_str!("../../clients/lm-studio.toml")),
     ("vscode", include_str!("../../clients/vscode.toml")),
     ("cursor", include_str!("../../clients/cursor.toml")),
-    ("gemini-cli", include_str!("../../clients/gemini-cli.toml")),
+    ("antigravity-cli", include_str!("../../clients/antigravity-cli.toml")),
     ("opencode", include_str!("../../clients/opencode.toml")),
+    ("gemini-cli", include_str!("../../clients/gemini-cli.toml")),
 ];
 
 /// Where the user places definition files.

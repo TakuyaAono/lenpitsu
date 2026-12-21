@@ -1,0 +1,19 @@
+# Antigravity CLI (Google; `agy`). Successor of Gemini CLI; also works on the free plan of a personal Google
+# account https://antigravity.google/docs/mcp , https://antigravity.google/docs/plans (checked 2026-12-22)
+# `~/.gemini` is shared with Gemini CLI, so whether it is installed is judged by agy.exe or a folder only
+# Antigravity has
+name = "Antigravity CLI"
+order = 70
+installed = ["{LOCALAPPDATA}/agy/bin/agy.exe", "~/.gemini/antigravity-cli", "~/.gemini/config"]
+
+[config]
+format = "json"
+paths = ["~/.gemini/config/mcp_config.json"]
+servers = ["mcpServers"]
+
+[config.entry]
+command = "{relay}"
+
+[note]
+ja = "Antigravity CLI（agy）を起動し直すと使えます。"
+en = "Restart Antigravity CLI (agy) to use it."

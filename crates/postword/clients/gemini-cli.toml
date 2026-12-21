@@ -1,9 +1,13 @@
-# Gemini CLI (Google)
+# Gemini CLI (Google) [Deprecated. The successor is Antigravity CLI (antigravity-cli.toml)]
 # https://github.com/google-gemini/gemini-cli/blob/main/docs/tools/mcp-server.md (checked 2026-12-21; not
-# tested on a real PC)
+# tested on a real PC) Free use with a personal Google account ended on 2026-06-18; a business contract or a
+# paid API key is needed. Kept for those users
+# https://developers.googleblog.com/an-important-update-transitioning-gemini-cli-to-antigravity-cli/
+# `~/.gemini` is also used by Antigravity CLI, so whether it is installed is judged by the settings file of
+# Gemini CLI
 name = "Gemini CLI"
-order = 70
-installed = ["~/.gemini"]
+order = 900
+installed = ["~/.gemini/settings.json"]
 
 [config]
 format = "json"
@@ -14,5 +18,5 @@ servers = ["mcpServers"]
 command = "{relay}"
 
 [note]
-ja = "Gemini CLI を起動し直すと使えます。"
-en = "Restart Gemini CLI to use it."
+ja = "Gemini CLI を起動し直すと使えます。個人の無料利用は終わっているため、企業向けの契約か有料の API キーが要ります。無料で使うなら Antigravity CLI をお使いください。"
+en = "Restart Gemini CLI to use it. Free personal use has ended, so it needs a business plan or a paid API key. For free use, try Antigravity CLI."
