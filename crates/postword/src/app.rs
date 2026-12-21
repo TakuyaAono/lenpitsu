@@ -1,15 +1,24 @@
 //! The screen of the application (ribbon, outline, text, status bar) and execution of commands.
 
+use std::path::PathBuf;
 use std::time::Instant;
 
 use egui::{Key, Modifiers, RichText, Ui};
 use pw_canvas::{Canvas, edit};
 use pw_core::command::{self, CommandId, ids};
+use pw_i18n::t;
 use pw_model::{
     Block, BlockAttrs, BlockKind, Document, Mark, MarkKind, Op, Position, Selection, Session,
     Transaction,
 };
 use pw_ui::{CmdState, Ribbon, theme};
+
+pub(crate) mod files;
+pub use files::write_atomic;
+mod recover;
+
+/// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
+const TYPING_HOLD_MS: u64 = 3000;
 
 /// State of the application.
 pub struct App {
@@ -18,10 +27,43 @@ pub struct App {
     ribbon: Ribbon,
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
-    ime_status: String,
+    ime_status: ImeStatus,
     title: String,
     show_outline: bool,
     show_proposals: bool,
+    show_ai_log: bool,
+    show_connect: bool,
+    show_language: bool,
+    /// The list of clients in "Connecting AI".
+    clients: crate::clients::Panel,
+    ai: crate::ai::Ai,
+    /// Document revision when the staleness of proposals was last checked.
+    ai_seen_rev: u64,
+    /// Where to save (None if not saved yet).
+    path: Option<PathBuf>,
+    /// Document revision when last saved or opened.
+    saved_rev: u64,
+    autosaved_rev: u64,
+    autosaved_at: f64,
+    /// Location of autosave (`%LOCALAPPDATA%\\PostWord\\autosave`; replaced in tests).
+    autosave_root: Option<PathBuf>,
+    /// The laid-out author's layout version (reused when saving if the text has not changed).
+    layout_cache: pw_export::LayoutCache,
+    /// Documents that ended without being saved last time (looked for at startup).
+    recoverable: Vec<recover::Recoverable>,
+    /// Original location of a recovered document (the initial value of the save dialog).
+    save_hint: Option<PathBuf>,
+    /// The operation to perform after asking about unsaved changes.
+    pending: Option<files::Pending>,
+    /// Closing has been confirmed.
+    close_confirmed: bool,
+    /// Rewrites the window title.
+    title_changed: bool,
+    shown_title: String,
+    ctx: Option<egui::Context>,
+    hwnd: Option<isize>,
+    /// The paragraph a person last typed in, and when (to hold back the display of proposals).
+    typed: Option<(pw_model::BlockId, u64)>,
     start: Instant,
     message: Option<(String, f64)>,
     log: Option<DebugLog>,
@@ -62,29 +104,55 @@ impl App {
         let canvas = Canvas::new(&doc);
         #[cfg(windows)]
         let (ime, ime_status) = match hwnd.map(pw_canvas::ImeBridge::new) {
-            Some(Ok(b)) => (Some(b), "日本語入力: TSF".to_string()),
-            Some(Err(e)) => (None, format!("日本語入力: TSF を使えない（{e}）")),
-            None => (None, "日本語入力: なし".to_string()),
+            Some(Ok(b)) => (Some(b), ImeStatus::Tsf),
+            Some(Err(e)) => (None, ImeStatus::TsfFailed(e.to_string())),
+            None => (None, ImeStatus::None),
         };
         #[cfg(not(windows))]
         let ime_status = {
             let _ = hwnd;
-            "日本語入力: 未対応の OS".to_string()
+            ImeStatus::Unsupported
         };
-        Self {
+        let saved_rev = doc.rev();
+        let mut app = Self {
             session: Session::new(doc),
             canvas,
             ribbon: Ribbon::new(),
             #[cfg(windows)]
             ime,
             ime_status,
-            title: "無題".into(),
+            title: t!("untitled"),
             show_outline: true,
             show_proposals: false,
+            show_ai_log: false,
+            show_connect: false,
+            show_language: false,
+            clients: crate::clients::Panel::default(),
+            ai: crate::ai::Ai::new(),
+            ai_seen_rev: 0,
+            path: None,
+            saved_rev: 0,
+            autosaved_rev: 0,
+            autosaved_at: 0.0,
+            autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
+            layout_cache: pw_export::LayoutCache::default(),
+            recoverable: Vec::new(),
+            save_hint: None,
+            pending: None,
+            close_confirmed: false,
+            title_changed: true,
+            shown_title: String::new(),
+            ctx: None,
+            hwnd,
+            typed: None,
             start: Instant::now(),
             message: None,
             log: None,
-        }
+        };
+        app.saved_rev = saved_rev;
+        app.autosaved_rev = saved_rev;
+        app.ai_seen_rev = saved_rev;
+        app
     }
 
     /// Starts the log for checking.
@@ -99,7 +167,7 @@ impl App {
             search: String::new(),
             ime_probe_in: 0,
         };
-        l.line(&self.ime_status.clone());
+        l.line(&self.ime_status.text());
         self.log = Some(l);
         Ok(())
     }
@@ -176,12 +244,124 @@ impl App {
         &self.session
     }
 
+    pub fn ribbon(&self) -> &Ribbon {
+        &self.ribbon
+    }
+
     pub fn ribbon_mut(&mut self) -> &mut Ribbon {
         &mut self.ribbon
     }
 
+    pub fn canvas(&self) -> &Canvas {
+        &self.canvas
+    }
+
     pub fn canvas_mut(&mut self) -> &mut Canvas {
         &mut self.canvas
+    }
+
+    pub fn ai(&self) -> &crate::ai::Ai {
+        &self.ai
+    }
+
+    pub fn ai_mut(&mut self) -> &mut crate::ai::Ai {
+        &mut self.ai
+    }
+
+    /// Borrows the document and the AI state together (for tests and screenshots that insert proposals
+    /// without a connection).
+    pub fn session_and_ai(&mut self) -> (&mut Session, &mut crate::ai::Ai) {
+        (&mut self.session, &mut self.ai)
+    }
+
+    /// Starts listening for connections from AI (MCP clients) on the named pipe of this user.
+    #[cfg(windows)]
+    /// Opens the Connecting AI window.
+    /// Changes the UI language (`None` follows the display language of Windows). It is kept in the settings
+    /// and takes effect from the next frame.
+    pub fn set_language(&mut self, tag: Option<String>) {
+        let settings = crate::settings::Settings { language: tag.clone() };
+        let saved = settings.save();
+        let wanted = tag.or_else(pw_i18n::system_language).unwrap_or_else(|| "en".into());
+        let now = crate::lang::set(&wanted);
+        // Match the order of the UI fonts to the language too
+        if let Some(ctx) = &self.ctx {
+            pw_ui::fonts::install_ui_font(ctx);
+        }
+        self.title_changed = true;
+        if self.path.is_none() && self.session.doc().meta.title.is_empty() {
+            self.title = t!("untitled");
+        }
+        match saved {
+            Ok(()) => self.notify(t!("language-changed", tag = now)),
+            Err(e) => self.notify(t!("language-save-failed", error = e.to_string())),
+        }
+    }
+
+    pub fn show_connect_window(&mut self) {
+        self.show_connect = true;
+    }
+
+    pub fn start_mcp(&self) {
+        self.ai.listen();
+    }
+
+    /// Handles AI proposals (calls that arrived, proposals made stale by human edits).
+    fn ai_frame(&mut self, ctx: &egui::Context) {
+        self.ai.set_context(ctx);
+        let now = self.now_ms();
+        let title = self.title.clone();
+        let busy = self.busy_block(now);
+        self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
+        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 {
+            self.show_proposals = true;
+        }
+        let rev = self.session.doc().rev();
+        if rev != self.ai_seen_rev {
+            self.ai_seen_rev = rev;
+            self.ai.refresh(self.session.doc());
+        }
+    }
+
+    /// The paragraph a person is typing in (composing, or less than 3 seconds since the last input).
+    fn busy_block(&self, now: u64) -> Option<pw_model::BlockId> {
+        if let Some(b) = &self.canvas.composition().block {
+            return Some(b.clone());
+        }
+        self.typed
+            .as_ref()
+            .filter(|(_, t)| now.saturating_sub(*t) < TYPING_HOLD_MS)
+            .map(|(b, _)| b.clone())
+    }
+
+    fn ai_action(&mut self, a: crate::ai::PanelAction) {
+        use crate::ai::PanelAction;
+        if let PanelAction::Jump(id) = &a {
+            let doc = self.session.doc();
+            if doc.block(id).is_some() {
+                self.canvas
+                    .set_selection(doc, Selection::caret(Position::new(id.clone(), 0)));
+                self.canvas.focus();
+            }
+            return;
+        }
+        let now = self.now_ms();
+        if let Err(e) = self.ai.apply(&a, &mut self.session, now) {
+            self.notify(t!("proposal-apply-failed", error = e.to_string()));
+        }
+        let doc = self.session.doc();
+        self.canvas.set_selection(doc, self.canvas.selection().clone());
+        self.ai.refresh(self.session.doc());
+    }
+
+    /// The pending change for the paragraph with the caret, or else the first pending change.
+    fn current_pending(&self) -> Option<(String, usize, pw_model::BlockId)> {
+        let list = self.ai.pending_edits();
+        let caret = &self.canvas.selection().focus.block;
+        list.iter()
+            .find(|(_, _, b)| b == caret)
+            .cloned()
+            .or_else(|| list.first().cloned())
     }
 
     fn now_ms(&self) -> u64 {
@@ -199,7 +379,12 @@ impl App {
         if let Some(ime) = &mut self.ime {
             ime.before(&mut self.canvas, &mut self.session, now);
         }
+        if self.ctx.is_none() {
+            self.ctx = Some(ui.ctx().clone());
+        }
+        self.on_close_request(ui.ctx());
         self.shortcuts(ui.ctx());
+        self.ai_frame(ui.ctx());
 
         let mut clicked: Option<CommandId> = None;
         // Compute the command states together before drawing the ribbon
@@ -209,7 +394,8 @@ impl App {
             .collect();
         let state = |c: CommandId| states.get(&c).copied().unwrap_or_default();
         // Top: title bar and ribbon
-        let status = "AI: 未接続（M2 で対応）";
+        let status = self.ai.status_text();
+        let status = status.as_str();
         let (a, b) = {
             let ribbon = &mut self.ribbon;
             let mut a = None;
@@ -225,6 +411,12 @@ impl App {
         clicked = clicked.or(a).or(b);
 
         // Bottom: status bar
+        let path_label = self
+            .path
+            .as_ref()
+            .and_then(|p| p.file_name())
+            .map(|n| n.to_string_lossy().to_string());
+        let dirty = self.is_dirty();
         let doc = self.session.doc();
         let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
         let zoom = self.canvas.zoom();
@@ -236,13 +428,13 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let small = |s: String| RichText::new(s).size(12.0).color(theme::INK_SOFT);
-                    ui.label(small(format!("{chars} 字")));
+                    ui.label(small(t!("status-chars", count = chars)));
                     ui.separator();
-                    ui.label(small(format!("{} 段落", doc.blocks().len())));
+                    ui.label(small(t!("status-paragraphs", count = doc.blocks().len())));
                     ui.separator();
-                    ui.label(small("横書き（書く画面）".into()));
+                    ui.label(small(t!("status-mode-yokogaki")));
                     ui.separator();
-                    ui.label(small(self.ime_status.clone()));
+                    ui.label(small(self.ime_status.text()));
                     if let Some(m) = msg {
                         ui.separator();
                         ui.label(RichText::new(m).size(12.0).color(theme::AI_BLUE));
@@ -250,7 +442,12 @@ impl App {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(small(format!("{:.0}%", zoom * 100.0)));
                         ui.separator();
-                        ui.label(small("保存は M2 で対応（試作版）".into()));
+                        let saved = match (&path_label, dirty) {
+                            (Some(p), false) => t!("status-saved", file = p.as_str()),
+                            (Some(p), true) => t!("status-unsaved-changes", file = p.as_str()),
+                            (None, _) => t!("status-never-saved"),
+                        };
+                        ui.label(small(saved));
                     });
                 });
             });
@@ -262,7 +459,7 @@ impl App {
                 .default_size(220.0)
                 .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("見出しの一覧").strong().size(13.0));
+                    ui.label(RichText::new(t!("outline-title")).strong().size(13.0));
                     ui.add_space(4.0);
                     let mut any = false;
                     for b in self.session.doc().blocks() {
@@ -271,7 +468,8 @@ impl App {
                             let indent = (l.saturating_sub(1)) as f32 * 12.0;
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
-                                let t = if b.is_empty() { "（空の見出し）" } else { b.text() };
+                                let empty = t!("outline-empty-heading");
+                                let t = if b.is_empty() { empty.as_str() } else { b.text() };
                                 let size = if l == 1 { 13.5 } else { 12.5 };
                                 if ui
                                     .add(egui::Button::new(RichText::new(t).size(size)).frame(false))
@@ -284,7 +482,7 @@ impl App {
                     }
                     if !any {
                         ui.label(
-                            RichText::new("見出しを付けると、ここに並びます")
+                            RichText::new(t!("outline-none"))
                                 .size(12.0)
                                 .color(theme::INK_SOFT),
                         );
@@ -298,18 +496,51 @@ impl App {
             }
         }
         if self.show_proposals {
+            let mut action = None;
             egui::Panel::right("pw-proposals")
-                .default_size(280.0)
+                .default_size(320.0)
                 .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
                 .show(ui, |ui| {
-                    ui.label(RichText::new("AI の提案").strong().size(13.0));
-                    ui.add_space(4.0);
-                    ui.label(
-                        RichText::new("AI の提案は M2（AI 連携）で表示します。")
-                            .size(12.0)
-                            .color(theme::INK_SOFT),
-                    );
+                    action = self.ai.panel(ui);
                 });
+            if let Some(a) = action {
+                self.ai_action(a);
+            }
+        }
+        if self.show_ai_log {
+            let mut open = true;
+            egui::Window::new(t!("ai-log-title"))
+                .id(egui::Id::unique("pw-ai-log"))
+                .open(&mut open)
+                .default_width(560.0)
+                .show(ui.ctx(), |ui| self.ai.log_view(ui));
+            self.show_ai_log = open;
+        }
+        if let Some(a) = self.ai.compare_window(ui.ctx()) {
+            self.ai_action(a);
+        }
+        if self.show_connect {
+            let mut open = true;
+            egui::Window::new(t!("connect-title"))
+                .id(egui::Id::unique("pw-connect"))
+                .open(&mut open)
+                .default_width(560.0)
+                .show(ui.ctx(), |ui| connect_view(ui, &mut self.ai, &mut self.clients));
+            self.show_connect = open;
+        }
+
+        if self.show_language {
+            let mut open = true;
+            let mut chosen = None;
+            egui::Window::new(t!("language-title"))
+                .id(egui::Id::unique("pw-language"))
+                .open(&mut open)
+                .default_width(380.0)
+                .show(ui.ctx(), |ui| chosen = language_view(ui));
+            self.show_language = open;
+            if let Some(c) = chosen {
+                self.set_language(c);
+            }
         }
 
         // Center: text
@@ -317,7 +548,28 @@ impl App {
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 let now = self.now_ms();
-                self.canvas.show(ui, &mut self.session, now);
+                let busy = self.busy_block(now);
+                let doc = self.session.doc();
+                let sug = self.ai.suggestions(doc, busy.as_ref());
+                if busy.is_some() {
+                    // Show the held-back proposals 3 seconds after typing stops
+                    ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                }
+                self.canvas.set_suggestions(sug);
+                let rev = self.session.doc().rev();
+                let out = self.canvas.show(ui, &mut self.session, now);
+                if self.session.doc().rev() != rev {
+                    self.typed = Some((self.canvas.selection().focus.block.clone(), now));
+                }
+                if let Some(a) = out.suggestion {
+                    use crate::ai::PanelAction;
+                    use pw_canvas::SuggestionAction;
+                    let a = match a {
+                        SuggestionAction::Accept((p, i)) => PanelAction::Accept(p, Some(i)),
+                        SuggestionAction::Reject((p, i)) => PanelAction::Reject(p, Some(i)),
+                    };
+                    self.ai_action(a);
+                }
             });
 
         if let Some(c) = clicked {
@@ -333,6 +585,16 @@ impl App {
             let ppp = ui.ctx().pixels_per_point();
             let window_focused = ui.ctx().input(|i| i.focused);
             ime.after(&self.canvas, &self.session, ppp, window_focused);
+        }
+        self.confirm_window(ui.ctx());
+        self.recover_window(ui.ctx());
+        self.autosave();
+        // Window title (prefixed with ● when there are unsaved changes)
+        let t = t!("window-title", dirty = if self.is_dirty() { "● " } else { "" }, title = self.title.as_str());
+        if self.title_changed || t != self.shown_title {
+            self.title_changed = false;
+            self.shown_title = t.clone();
+            ui.ctx().send_viewport_cmd(egui::ViewportCommand::Title(t));
         }
         self.write_log(ui.ctx());
     }
@@ -441,9 +703,38 @@ impl App {
             ids::VIEW_EDIT => on(true),
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
+            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS => on(false),
+            ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
+                enabled: self.ai.queue.pending_count() > 0,
+                checked: false,
+            },
+            ids::ACCEPT_ALL_BUT_DELETE => CmdState {
+                enabled: self.ai.pending_edits().iter().any(|(p, i, _)| {
+                    self.ai.queue.get(p).is_some_and(|p| p.edits[*i].edit.kind != pw_core::EditKind::Delete)
+                }),
+                checked: false,
+            },
+            ids::AI_READ_ONLY => on(self.ai.policy == pw_core::AiPolicy::ReadOnly),
+            ids::AI_APPROVAL => on(self.ai.policy == pw_core::AiPolicy::Approval),
+            ids::AI_AUTO => on(self.ai.policy == pw_core::AiPolicy::Auto),
+            ids::AI_LOG => on(self.show_ai_log),
+            ids::AI_REVERT => CmdState {
+                enabled: self
+                    .ai
+                    .queue
+                    .proposals()
+                    .iter()
+                    .any(|p| p.edits.iter().any(|e| e.state == pw_core::EditState::Accepted)),
+                checked: false,
+            },
+            ids::AI_CONNECT => on(self.show_connect),
+            ids::AI_PROTECT => on(doc
+                .block(&sel.focus.block)
+                .is_some_and(|b| b.attrs.protected)),
             ids::YOKOGAKI => on(true),
             ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
             ids::COMMAND_SEARCH => on(false),
+            ids::LANGUAGE => on(self.show_language),
             // Does not work yet in M1
             _ => CmdState {
                 enabled: false,
@@ -482,18 +773,22 @@ impl App {
         }
         let result = match c {
             ids::UNDO => {
-                if let Some(r) = self.session.undo()
-                    && let Some(s) = r.selection
-                {
-                    self.canvas.set_selection(self.session.doc(), s);
+                if let Some(r) = self.session.undo() {
+                    // When an acceptance or a revert is undone, update the state of the proposal too (back to
+                    // pending or accepted)
+                    self.ai.queue.undone(r.seq, self.session.doc());
+                    if let Some(s) = r.selection {
+                        self.canvas.set_selection(self.session.doc(), s);
+                    }
                 }
                 return;
             }
             ids::REDO => {
-                if let Some(r) = self.session.redo()
-                    && let Some(s) = r.selection
-                {
-                    self.canvas.set_selection(self.session.doc(), s);
+                if let Some(r) = self.session.redo() {
+                    self.ai.queue.redone(r.seq, self.session.doc());
+                    if let Some(s) = r.selection {
+                        self.canvas.set_selection(self.session.doc(), s);
+                    }
                 }
                 return;
             }
@@ -539,6 +834,73 @@ impl App {
                 self.show_proposals = !self.show_proposals;
                 return;
             }
+            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS => {
+                self.file_command(c);
+                return;
+            }
+            ids::ACCEPT | ids::REJECT => {
+                if let Some((p, i, _)) = self.current_pending() {
+                    let a = if c == ids::ACCEPT {
+                        crate::ai::PanelAction::Accept(p, Some(i))
+                    } else {
+                        crate::ai::PanelAction::Reject(p, Some(i))
+                    };
+                    self.ai_action(a);
+                }
+                return;
+            }
+            ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => {
+                let list = self.ai.pending_edits();
+                let doc = self.session.doc();
+                let caret = doc.index_of(&sel.focus.block).unwrap_or(0);
+                let mut targets: Vec<(usize, pw_model::BlockId)> = list
+                    .into_iter()
+                    .filter_map(|(_, _, b)| doc.index_of(&b).map(|i| (i, b)))
+                    .collect();
+                targets.sort_by_key(|t| t.0);
+                targets.dedup_by_key(|t| t.0);
+                let pick = if c == ids::NEXT_PROPOSAL {
+                    targets.iter().find(|t| t.0 > caret).or(targets.first())
+                } else {
+                    targets.iter().rev().find(|t| t.0 < caret).or(targets.last())
+                };
+                if let Some((_, b)) = pick.cloned() {
+                    self.ai_action(crate::ai::PanelAction::Jump(b));
+                }
+                return;
+            }
+            ids::ACCEPT_ALL_BUT_DELETE => {
+                self.ai_action(crate::ai::PanelAction::AcceptAllButDelete);
+                return;
+            }
+            ids::AI_READ_ONLY | ids::AI_APPROVAL | ids::AI_AUTO => {
+                self.ai.policy = match c {
+                    ids::AI_READ_ONLY => pw_core::AiPolicy::ReadOnly,
+                    ids::AI_APPROVAL => pw_core::AiPolicy::Approval,
+                    _ => pw_core::AiPolicy::Auto,
+                };
+                self.notify(t!("ai-permission-changed", policy = self.ai.policy.label()));
+                return;
+            }
+            ids::AI_LOG => {
+                self.show_ai_log = !self.show_ai_log;
+                return;
+            }
+            ids::LANGUAGE => {
+                self.show_language = !self.show_language;
+                return;
+            }
+            ids::AI_REVERT => {
+                self.ai_action(crate::ai::PanelAction::Revert(None));
+                return;
+            }
+            ids::AI_CONNECT => {
+                self.show_connect = !self.show_connect;
+                // Read the state of the clients again every time it opens
+                self.clients = crate::clients::Panel::default();
+                return;
+            }
+            ids::AI_PROTECT => edit::toggle_protect(&mut self.session, &sel, now),
             ids::WORD_COUNT => {
                 let doc = self.session.doc();
                 let all: usize = doc.blocks().iter().map(|b| b.len()).sum();
@@ -547,10 +909,7 @@ impl App {
                     .iter()
                     .map(|b| b.text().chars().filter(|c| !c.is_whitespace()).count())
                     .sum();
-                self.notify(format!(
-                    "字数 {all}（空白を除くと {no_space}）、段落 {}",
-                    doc.blocks().len()
-                ));
+                self.notify(t!("word-count-result", all = all, no_space = no_space, paragraphs = doc.blocks().len()));
                 return;
             }
             _ => return,
@@ -559,6 +918,174 @@ impl App {
             self.canvas.set_selection(self.session.doc(), s);
         }
     }
+}
+
+/// Contents of the display language window. When the choice changes, returns the language (`None` follows the
+/// display language of Windows).
+fn language_view(ui: &mut Ui) -> Option<Option<String>> {
+    let current = crate::settings::Settings::load().language;
+    let now = pw_i18n::language();
+    let mut out = None;
+    let system = pw_i18n::system_language();
+    let follow = t!("language-follow-system", system = system.clone().unwrap_or_else(|| "?".into()));
+    if ui.radio(current.is_none(), follow).clicked() && current.is_some() {
+        out = Some(None);
+    }
+    for l in crate::lang::languages() {
+        let mut text = t!("language-item", name = l.name.as_str(), tag = l.tag.as_str());
+        if l.from_user {
+            text.push_str(&t!("language-from-user"));
+        }
+        let selected = current.as_deref() == Some(l.tag.as_str());
+        if ui.radio(selected, text).clicked() && !selected {
+            out = Some(Some(l.tag.clone()));
+        }
+    }
+    ui.add_space(6.0);
+    ui.label(RichText::new(t!("language-now", tag = now)).size(12.0).color(theme::INK_SOFT));
+    if let Some(dir) = pw_i18n::Catalog::default_user_dir() {
+        ui.label(
+            RichText::new(t!("language-files-note", path = dir.display().to_string()))
+                .size(12.0)
+                .color(theme::INK_SOFT),
+        );
+    }
+    out
+}
+
+/// State of Japanese input (shown in the status bar. Held as a kind, not as text, so that it can be shown
+/// again after a language change).
+#[derive(Clone, Debug)]
+enum ImeStatus {
+    Tsf,
+    TsfFailed(String),
+    #[cfg_attr(not(windows), allow(dead_code))]
+    None,
+    #[cfg_attr(windows, allow(dead_code))]
+    Unsupported,
+}
+
+impl ImeStatus {
+    fn text(&self) -> String {
+        match self {
+            Self::Tsf => t!("ime-tsf"),
+            Self::TsfFailed(e) => t!("ime-tsf-failed", error = e.as_str()),
+            Self::None => t!("ime-none"),
+            Self::Unsupported => t!("ime-unsupported"),
+        }
+    }
+}
+
+/// Contents of the Connecting AI window.
+fn connect_view(ui: &mut Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel) {
+    clients.ui(ui);
+    ui.add_space(8.0);
+    egui::CollapsingHeader::new(t!("connect-manual"))
+        .id_salt("pw-connect-manual")
+        .default_open(false)
+        .show(ui, |ui| manual_connect_view(ui, ai));
+}
+
+/// Information for clients set up by hand (settings JSON, HTTP).
+fn manual_connect_view(ui: &mut Ui, ai: &mut crate::ai::Ai) {
+    use pw_mcp::ListenState;
+    match ai.listen_state() {
+        Some(ListenState::Listening(name)) => {
+            ui.label(t!("connect-listening", address = name.as_str()));
+        }
+        Some(ListenState::Failed(e)) => {
+            ui.colored_label(theme::DELETE_RED, t!("connect-listen-failed", error = e.as_str()));
+        }
+        None => {
+            ui.label(t!("connect-not-listening"));
+        }
+    }
+    ui.label(
+        RichText::new(t!("connect-pipe-note"))
+            .size(12.0)
+            .color(theme::INK_SOFT),
+    );
+    ui.add_space(6.0);
+    let relay = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.join("postword-mcp.exe")))
+        .map(|p| p.display().to_string())
+        .unwrap_or_else(|| "postword-mcp.exe".into());
+    ui.label(t!("connect-json-intro"));
+    let json = format!(
+        "{{\n  \"mcpServers\": {{\n    \"lenpitsu\": {{\n      \"command\": {}\n    }}\n  }}\n}}",
+        serde_json_string(&relay)
+    );
+    let r = ui.add(
+        egui::TextEdit::multiline(&mut json.as_str())
+            .font(egui::TextStyle::Monospace)
+            .desired_width(f32::INFINITY),
+    );
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(t!("connect-json-name")));
+    if ui.button(t!("connect-copy-json")).clicked() {
+        ui.ctx().copy_text(json.clone());
+    }
+
+    // HTTP (for clients that connect by URL. Off by default)
+    ui.add_space(10.0);
+    ui.separator();
+    let mut on = ai.http_on();
+    ui.horizontal(|ui| {
+        ui.add_enabled_ui(!on, |ui| {
+            let l = ui.label(t!("connect-port"));
+            ui.add(egui::DragValue::new(&mut ai.http_port).range(1024..=65535))
+                .labelled_by(l.id);
+        });
+        if ui.checkbox(&mut on, t!("connect-http-enable")).changed() {
+            #[cfg(windows)]
+            ai.set_http(on);
+        }
+    });
+    ui.label(
+        RichText::new(t!("connect-http-note"))
+            .size(12.0)
+            .color(theme::INK_SOFT),
+    );
+    match &ai.http_state {
+        Some(ListenState::Failed(e)) => {
+            ui.colored_label(theme::DELETE_RED, t!("connect-listen-failed", error = e.as_str()));
+        }
+        Some(ListenState::Listening(url)) => {
+            ui.label(t!("connect-listening", address = url.as_str()));
+        }
+        None => {}
+    }
+    if let Some(cfg) = ai.http_config() {
+        ui.label(t!("connect-http-intro"));
+        ui.horizontal(|ui| {
+            if ui.button(t!("connect-copy-http")).clicked() {
+                ui.ctx().copy_text(cfg);
+            }
+            #[cfg(windows)]
+            if ui
+                .button(t!("connect-regenerate-token"))
+                .on_hover_text(t!("connect-regenerate-token.tip"))
+                .clicked()
+                && let Err(e) = ai.regenerate_token()
+            {
+                ai.http_state = Some(ListenState::Failed(t!("connect-regenerate-failed", error = e.to_string())));
+            }
+        });
+    }
+}
+
+/// Makes a JSON string (escapes \ and ").
+fn serde_json_string(s: &str) -> String {
+    let mut o = String::from("\"");
+    for c in s.chars() {
+        match c {
+            '\\' => o.push_str("\\\\"),
+            '"' => o.push_str("\\\""),
+            c => o.push(c),
+        }
+    }
+    o.push('"');
+    o
 }
 
 fn egui_key(k: pw_core::Key) -> Option<Key> {

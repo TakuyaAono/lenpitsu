@@ -2,6 +2,7 @@
 
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
 use postword::App;
 use pw_model::{BlockKind, Document, MarkKind};
 
@@ -205,4 +206,107 @@ fn escape_keeps_focus_in_body() {
     assert!(h.state_mut().canvas_mut().is_focused());
     text(&mut h, "い");
     assert_eq!(plain(&h), "あい");
+}
+
+#[test]
+fn save_and_open_round_trip() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-test-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("保存の確認.epub");
+    let mut h = harness();
+    text(&mut h, "保存して開き直す");
+    key(&mut h, Key::B, Modifiers::COMMAND);
+    text(&mut h, "太字");
+    assert!(h.state().is_dirty());
+    h.state_mut().save_to(&path).unwrap();
+    h.run_steps(1);
+    assert!(!h.state().is_dirty());
+    // Switch to a new document, then open it again
+    h.state_mut().replace_document(Document::new(), None);
+    h.run_steps(1);
+    assert_eq!(plain(&h), "");
+    h.state_mut().open_path(&path);
+    h.run_steps(2);
+    assert_eq!(plain(&h), "保存して開き直す太字");
+    assert!(!h.state().is_dirty());
+    assert_eq!(h.state().path(), Some(path.as_path()));
+    let b = &h.state().session().doc().blocks()[0];
+    assert_eq!(b.marks().ranges_of(&MarkKind::Bold), vec![8..10]);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn new_document_asks_to_save_changes() {
+    let mut h = harness();
+    text(&mut h, "まだ保存していない");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(2);
+    // The confirmation window appears, and the text is still there
+    h.get_by_label("保存しない");
+    assert_eq!(plain(&h), "まだ保存していない");
+    h.get_by_label("やめる").click();
+    h.run_steps(2);
+    assert_eq!(plain(&h), "まだ保存していない");
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(2);
+    h.get_by_label("保存しない").click();
+    h.run_steps(2);
+    assert_eq!(plain(&h), "");
+    assert!(!h.state().is_dirty());
+}
+
+#[test]
+fn unsaved_document_is_recovered_after_crash() {
+    let root = std::env::temp_dir().join(format!("pw-recover-it-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    // Suppose a previous Lenpitsu (an ended process) left an autosave
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    h.state_mut().canvas_mut().focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("復元の確認".into()));
+    h.run_steps(1);
+    let file = h.state_mut().autosave_now().unwrap();
+    let dead = root.join("4000000002");
+    std::fs::create_dir_all(&dead).unwrap();
+    let moved = dead.join(file.file_name().unwrap());
+    std::fs::rename(&file, &moved).unwrap();
+    let text = h.state().session().doc().plain_text();
+    drop(h);
+
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    assert_eq!(h.state_mut().find_recoverable(), 1);
+    h.run_steps(2);
+    h.get_by_label("復元する").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().plain_text(), text);
+    assert!(h.state().is_dirty(), "保存するまでは未保存のまま");
+    assert!(!dead.exists(), "前のプロセスの置き場所は片付ける");
+    // It has moved to the folder of this process
+    let own = root.join(std::process::id().to_string());
+    assert!(std::fs::read_dir(&own).unwrap().count() >= 1);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// From a screen reader (UI Automation), the tabs, commands and command search box of the ribbon are found by
+/// name and can be pressed.
+#[test]
+fn ribbon_is_named_for_screen_readers() {
+    let mut h = harness();
+    let tab = h.get_by_label("ファイル");
+    assert_eq!(tab.accesskit_node().role(), egui::Role::Tab);
+    tab.click();
+    h.run_steps(2);
+    // The commands of the File tab are found by their display names as buttons (the description is in the
+    // tooltip)
+    let save = h.get_by_label("保存する");
+    assert_eq!(save.accesskit_node().role(), egui::Role::Button);
+    assert!(save.accesskit_node().description().is_some_and(|d| d.contains("Ctrl+S")));
+    let search = h.get_by_label("コマンドを探す");
+    assert_eq!(search.accesskit_node().role(), egui::Role::TextInput);
+    // The active tab is reported as selected
+    assert_eq!(h.get_by_label("ファイル").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    assert_eq!(h.get_by_label("ホーム").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
 }

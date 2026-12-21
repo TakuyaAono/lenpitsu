@@ -1,4 +1,4 @@
-# Renpitsu
+# Lenpitsu
 
 A desktop word processor written in Rust with a built-in MCP server, so that any LLM you subscribe to (through Claude Desktop or another MCP client) can read, write and edit your documents. Documents are saved as EPUB 3. MIT license.
 

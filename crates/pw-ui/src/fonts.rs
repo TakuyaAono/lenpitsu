@@ -1,9 +1,14 @@
-//! Loads Japanese fonts for the application frame (ribbon, panels) from the running system.
+//! Loads the fonts for the application frame (ribbon, panels) from the running system.
 //!
 //! The product bundles no fonts. The default fonts of egui are not used either
 //! (they include one under the Ubuntu Font License).
+//!
+//! The order of fonts depends on the UI language. The Japanese UI uses only Japanese fonts. The UI in other
+//! languages puts fonts for that language first and adds Japanese fonts after them (to draw 「連筆」 in the
+//! product name and kanji in documents). Japanese fonts (Yu Gothic UI and so on) draw `\` as a yen sign, so
+//! this also keeps paths in the English UI from showing "¥".
 
-/// Candidate fonts for the UI of the frame (from the first, whichever is on the running system).
+/// Candidate Japanese UI fonts (from the first, whichever is on the running system).
 pub const UI_FONT_CANDIDATES: &[&str] = &[
     "Yu Gothic UI",
     "Meiryo UI",
@@ -14,44 +19,59 @@ pub const UI_FONT_CANDIDATES: &[&str] = &[
     "MS UI Gothic",
 ];
 
-/// Finds a UI font on the running system and installs it in egui. Returns the family name of the installed
-/// font.
-pub fn install_ui_font(ctx: &egui::Context) -> Option<String> {
+/// Candidate fonts put first in a UI other than Japanese. When adding Chinese and so on, add candidates per
+/// language tag here.
+pub fn latin_candidates(lang: &str) -> &'static [&'static str] {
+    let _ = lang;
+    &["Segoe UI", "Arial", "Noto Sans"]
+}
+
+/// Whether the UI is Japanese (`ja`, `ja-JP` and so on).
+fn is_japanese(lang: &str) -> bool {
+    lang == "ja" || lang.starts_with("ja-")
+}
+
+fn load(db: &fontdb::Database, name: &str) -> Option<egui::FontData> {
+    let q = fontdb::Query {
+        families: &[fontdb::Family::Name(name)],
+        ..Default::default()
+    };
+    let id = db.query(&q)?;
+    let (src, index) = db.face_source(id)?;
+    let data = match src {
+        fontdb::Source::File(p) => std::fs::read(p).ok(),
+        fontdb::Source::Binary(b) => Some((*b).as_ref().to_vec()),
+    }?;
+    let mut fd = egui::FontData::from_owned(data);
+    fd.index = index;
+    Some(fd)
+}
+
+/// Finds UI fonts on the running system and installs them in egui (replacing those installed before). Returns
+/// the family name of the Japanese font. `lang` is the tag of the UI language.
+pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     let mut db = fontdb::Database::new();
     db.load_system_fonts();
-    for name in UI_FONT_CANDIDATES {
-        let q = fontdb::Query {
-            families: &[fontdb::Family::Name(name)],
-            ..Default::default()
-        };
-        let Some(id) = db.query(&q) else { continue };
-        let Some((src, index)) = db.face_source(id) else {
-            continue;
-        };
-        let data = match src {
-            fontdb::Source::File(p) => std::fs::read(p).ok(),
-            fontdb::Source::Binary(b) => {
-                Some((*b).as_ref().to_vec())
-            }
-        };
-        let Some(data) = data else { continue };
-        let mut fd = egui::FontData::from_owned(data);
-        fd.index = index;
-        ctx.add_font(egui::epaint::text::FontInsert::new(
-            name,
-            fd,
-            vec![
-                egui::epaint::text::InsertFontFamily {
-                    family: egui::FontFamily::Proportional,
-                    priority: egui::epaint::text::FontPriority::Highest,
-                },
-                egui::epaint::text::InsertFontFamily {
-                    family: egui::FontFamily::Monospace,
-                    priority: egui::epaint::text::FontPriority::Lowest,
-                },
-            ],
-        ));
-        return Some((*name).to_string());
+    let mut defs = egui::FontDefinitions::empty();
+    let mut order: Vec<String> = Vec::new();
+    if !is_japanese(lang)
+        && let Some((name, fd)) = latin_candidates(lang).iter().find_map(|n| load(&db, n).map(|f| (*n, f)))
+    {
+        defs.font_data.insert(name.to_string(), fd.into());
+        order.push(name.to_string());
     }
-    None
+    let ja = UI_FONT_CANDIDATES.iter().find_map(|n| load(&db, n).map(|f| (*n, f)));
+    if let Some((name, fd)) = &ja {
+        defs.font_data.insert(name.to_string(), fd.clone().into());
+        order.push(name.to_string());
+    }
+    defs.families.insert(egui::FontFamily::Proportional, order.clone());
+    defs.families.insert(egui::FontFamily::Monospace, order);
+    ctx.set_fonts(defs);
+    ja.map(|(n, _)| n.to_string())
+}
+
+/// Calls [`install_ui_font_for`] with the current UI language.
+pub fn install_ui_font(ctx: &egui::Context) -> Option<String> {
+    install_ui_font_for(ctx, &pw_i18n::language())
 }

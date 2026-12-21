@@ -16,7 +16,7 @@ pub mod text;
 
 pub use block::{Block, BlockAttrs, BlockId, BlockKind};
 pub use doc::{Applied, Document, Metadata, Mode, ModelError};
-pub use history::{COALESCE_MS, Coalesce, Restored, Session};
+pub use history::{COALESCE_MS, Coalesce, Restored, RevertError, Session};
 pub use id::IdGen;
 pub use marks::{Mark, MarkKind, MarkSet};
 pub use op::{Op, Origin, Position, Selection, Transaction};

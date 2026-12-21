@@ -20,4 +20,4 @@ let out = layout(&spec, &[Paragraph::new("あいうえお。かきく")]);
 assert_eq!(out.lines(), vec!["あいうえお。", "かきく"]); // "。" hangs outside the frame
 ```
 
-Developed as part of Renpitsu. MIT license.
+Developed as part of Lenpitsu. MIT license.

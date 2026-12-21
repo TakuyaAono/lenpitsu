@@ -74,6 +74,19 @@ impl SystemFonts {
         })
     }
 
+    /// [`Self::find`] with a given weight (400 is regular, 700 bold; the closest weight is chosen).
+    pub fn find_weight(&self, families: &[&str], weight: u16) -> Option<SystemFont> {
+        families.iter().find_map(|name| {
+            let q = fontdb::Query {
+                families: &[fontdb::Family::Name(name)],
+                weight: fontdb::Weight(weight),
+                ..Default::default()
+            };
+            let id = self.db.query(&q)?;
+            self.to_system_font(id, name)
+        })
+    }
+
     /// The default math font: tries [`MATH_FONT_CANDIDATES`] in order, and otherwise looks for a face with an
     /// OpenType MATH table.
     pub fn math_font(&self) -> Option<SystemFont> {

@@ -1,10 +1,38 @@
 [package]
 name = "pw-mcp"
 version = "0.1.0"
-description = "Renpitsu: built-in MCP server and tool definitions"
+description = "Lenpitsu: built-in MCP server and tool definitions"
 publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+pw-model.workspace = true
+pw-i18n.workspace = true
+pw-core.workspace = true
+ja-diff.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+tokio.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+regex.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+http-body-util.workspace = true
+bytes.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client"] }
+tokio.workspace = true
+serde_json.workspace = true
+pw-model.workspace = true
+pw-core.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+windows = { workspace = true }

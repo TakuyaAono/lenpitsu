@@ -5,3 +5,5 @@ Tags are `ja-diff-v<version>`.
 
 ## [Unreleased]
 
+- First implementation: `diff` (diff by grapheme cluster, grouping to roughly phrase level, detection of rewrites)
+

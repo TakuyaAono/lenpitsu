@@ -1,0 +1,558 @@
+//! Writing and reading the saved file (EPUB).
+//!
+//! By default it contains both versions: the author's layout version (`layout/package.opf`, fixed layout,
+//! first in the container) and the reflowable version (`flow/package.xml`, the manuscript). The author's
+//! layout version is laid out again only when the flow_hash of the reflowable version changed
+//! ([`LayoutCache`]). Autosave and the like write only the reflowable version ([`SaveOptions::reflow_only`]).
+//! On reading, the reflowable version is used if there is one, otherwise the first rendition. Information
+//! specific to the application (protected blocks, AI permission, layout mode) goes into
+//! `postword/manifest.json`.
+
+use std::io::Cursor;
+
+use epub_multi::{
+    Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
+    nav_xhtml, resolve_href,
+};
+use pw_model::{Document, IdGen, Mode};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::flow::{self, ReadNotes};
+
+/// Version of the file format this application writes.
+pub const FORMAT_VERSION: u32 = 1;
+const FLOW_OPF: &str = "flow/package.xml";
+const LAYOUT_OPF: &str = "layout/package.opf";
+const MANIFEST: &str = "postword/manifest.json";
+
+/// `postword/manifest.json`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppManifest {
+    pub format_version: u32,
+    pub app_version: String,
+    /// SHA-256 of the XHTML and CSS of the reflowable version, concatenated in order.
+    pub flow_hash: String,
+    /// The flow_hash when the author's layout version was made (empty if there is no such version).
+    #[serde(default)]
+    pub layout_built_from: String,
+    /// AI permission per document (`read_only`, `approval`, `auto`. Without it, the global setting applies).
+    #[serde(default)]
+    pub ai_policy: Option<String>,
+    /// Blocks the AI cannot rewrite.
+    #[serde(default)]
+    pub protected_ids: Vec<String>,
+    /// Layout mode (`yokogaki`, `genko`).
+    #[serde(default)]
+    pub mode: String,
+    /// The engine and version that laid out the author's layout version (empty if there is no such version).
+    #[serde(default)]
+    pub layout_engine: String,
+    /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
+    #[serde(default)]
+    pub layout_fonts: String,
+}
+
+/// Options for saving.
+#[derive(Clone, Debug, Default)]
+pub struct SaveOptions {
+    pub app_version: String,
+    pub ai_policy: Option<String>,
+    /// Write only the reflowable version (for autosave, or when the user chose reflowable). The default is
+    /// both versions.
+    pub reflow_only: bool,
+}
+
+/// The laid-out author's layout version (reused in the next save if the flow_hash is the same).
+#[derive(Clone, Debug, Default)]
+pub struct LayoutCache {
+    built: Option<BuiltLayout>,
+    /// Number of layouts done (for checking whether it was reused).
+    builds: usize,
+}
+
+#[derive(Clone, Debug)]
+struct BuiltLayout {
+    flow_hash: String,
+    engine: String,
+    package: Package,
+    /// `(path in the zip, contents)`. Does not include the package document (it is written with the date at
+    /// every save).
+    files: Vec<(String, Vec<u8>)>,
+    pages: usize,
+}
+
+impl LayoutCache {
+    /// Number of pages of the author's layout version laid out last.
+    pub fn pages(&self) -> Option<usize> {
+        self.built.as_ref().map(|b| b.pages)
+    }
+
+    /// Number of layouts done with this cache (a version taken over from an opened file does not count).
+    pub fn builds(&self) -> usize {
+        self.builds
+    }
+
+    /// Whether the author's layout version of the opened file was taken over.
+    pub fn is_loaded(&self) -> bool {
+        self.built.is_some() && self.builds == 0
+    }
+}
+
+/// Lays out the author's layout version.
+fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str) -> Result<BuiltLayout, String> {
+    use frame_xhtml as fx;
+    let pages = crate::layout::layout(doc)?;
+    let frame_pages = pw_page::to_frame_pages(&pages);
+    let fonts = pw_page::epub_fonts(&pages, pw_page::FontEmbedding::Reference, "../../shared/fonts/");
+    let mut pkg = Package::new(&doc.meta.identifier, title, lang, "");
+    if !doc.meta.author.is_empty() {
+        pkg.creators.push(doc.meta.author.clone());
+    }
+    pkg.add_meta("rendition:layout", "pre-paginated");
+    pkg.add_meta("rendition:spread", "none");
+    pkg.add_meta("rendition:orientation", "auto");
+    if doc.mode == Mode::Genko {
+        pkg.page_progression_direction = Some("rtl".into());
+    }
+    let mut files = Vec::new();
+    let faces: Vec<fx::FontFace> = fonts.iter().map(|f| f.face.clone()).collect();
+    files.push(("layout/css/page.css".to_string(), fx::page_css(&faces).into_bytes()));
+    pkg.add_item(Item::new("css", "css/page.css", "text/css"));
+    let opts = fx::PageOptions { title: title.into(), lang: lang.into(), css_href: "css/page.css".into() };
+    let mut toc = Vec::new();
+    for (i, page) in frame_pages.iter().enumerate() {
+        let name = format!("page-{:04}.xhtml", i + 1);
+        files.push((format!("layout/{name}"), fx::page_xhtml(page, &opts).into_bytes()));
+        let mut item = Item::new(format!("pg{:04}", i + 1), &name, "application/xhtml+xml");
+        if fx::uses_svg(page) {
+            item = item.with_properties("svg");
+        }
+        pkg.add_item(item);
+        pkg.spine.push(Itemref::new(format!("pg{:04}", i + 1)));
+        // Table of contents: the pages where level 1 headings start
+        for id in &page.src_ids {
+            if let Some(b) = doc.blocks().iter().find(|b| b.id.as_str() == id.as_str())
+                && b.attrs.kind == pw_model::BlockKind::Heading(1)
+                && !toc.iter().any(|(_, h): &(String, String)| h == &name)
+            {
+                toc.push((b.text().to_string(), name.clone()));
+            }
+        }
+    }
+    if toc.first().is_none_or(|(_, h)| h != "page-0001.xhtml") {
+        toc.insert(0, (title.to_string(), "page-0001.xhtml".to_string()));
+    }
+    files.push(("layout/nav.xhtml".to_string(), nav_xhtml(title, lang, &toc).into_bytes()));
+    pkg.add_item(Item::new("nav", "nav.xhtml", "application/xhtml+xml").with_properties("nav"));
+    Ok(BuiltLayout {
+        flow_hash: flow_hash.to_string(),
+        engine: crate::layout::engine_name(doc.mode).to_string(),
+        package: pkg,
+        files,
+        pages: frame_pages.len(),
+    })
+}
+
+/// A document that was read.
+#[derive(Debug)]
+pub struct Loaded {
+    pub doc: Document,
+    pub manifest: Option<AppManifest>,
+    pub notes: ReadNotes,
+    /// The author's layout version of the file (only if unchanged since it was made from the text; reused in
+    /// the next save if the text does not change).
+    pub layout: LayoutCache,
+}
+
+/// Takes over the author's layout version of the file, only when the text (reflowable version) is as it was
+/// when the layout was made (`layout_built_from` equals `flow_hash`).
+fn inherit_layout<R: std::io::Read + std::io::Seek>(
+    r: &mut EpubReader<R>,
+    renditions: &[(Rootfile, Package)],
+    manifest: Option<&AppManifest>,
+) -> LayoutCache {
+    let Some(m) = manifest.filter(|m| !m.layout_built_from.is_empty() && m.layout_built_from == m.flow_hash) else {
+        return LayoutCache::default();
+    };
+    let Some((root, pkg)) = renditions.iter().find(|(rf, p)| {
+        rf.full_path == LAYOUT_OPF
+            && (rf.selection.layout.as_deref() == Some("pre-paginated") || p.meta_value("rendition:layout") == Some("pre-paginated"))
+    }) else {
+        return LayoutCache::default();
+    };
+    let mut files = Vec::new();
+    for name in r.file_names() {
+        if name == root.full_path || !(name.starts_with("layout/") || name.starts_with("shared/")) {
+            continue;
+        }
+        match r.read_file(&name) {
+            Ok(data) => files.push((name, data)),
+            Err(_) => return LayoutCache::default(),
+        }
+    }
+    LayoutCache {
+        built: Some(BuiltLayout {
+            flow_hash: m.layout_built_from.clone(),
+            engine: m.layout_engine.clone(),
+            package: pkg.clone(),
+            files,
+            pages: pkg.spine.len(),
+        }),
+        builds: 0,
+    }
+}
+
+/// Turns a document into EPUB (calls [`save_with`] without reusing a laid-out author's layout version).
+pub fn save(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
+    save_with(doc, opts, &mut LayoutCache::default())
+}
+
+/// Turns a document into EPUB. If the identifier (`meta.identifier`) is empty, creates one. By default both
+/// versions are included, and the author's layout version is laid out again only when the flow_hash of
+/// `cache` differs.
+pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache) -> Result<Vec<u8>, String> {
+    if doc.meta.identifier.is_empty() {
+        doc.meta.identifier = new_uuid_urn();
+    }
+    let doc = &*doc;
+    let title = if doc.meta.title.is_empty() { "無題".to_string() } else { doc.meta.title.clone() };
+    let lang = if doc.meta.language.is_empty() { "ja".to_string() } else { doc.meta.language.clone() };
+    let modified = utc_now();
+    let rtl = doc.mode == Mode::Genko;
+
+    let chapters = flow::chapters(doc);
+    let css = theme_css(doc.mode);
+    let mut pkg = Package::new(&doc.meta.identifier, &title, &lang, &modified);
+    if !doc.meta.author.is_empty() {
+        pkg.creators.push(doc.meta.author.clone());
+    }
+    pkg.add_meta("rendition:layout", "reflowable");
+    if rtl {
+        pkg.page_progression_direction = Some("rtl".into());
+    }
+    let mut w = EpubWriter::new(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    let mut hash = Sha256::new();
+    for (i, c) in chapters.iter().enumerate() {
+        let id = format!("ch{:03}", i + 1);
+        pkg.add_item(Item::new(&id, &c.href, "application/xhtml+xml"));
+        pkg.spine.push(Itemref::new(&id));
+        w.add_file(&format!("flow/{}", c.href), c.xhtml.as_bytes()).map_err(|e| e.to_string())?;
+        hash.update(c.xhtml.as_bytes());
+    }
+    hash.update(css.as_bytes());
+    pkg.add_item(Item::new("css", "css/theme.css", "text/css"));
+    pkg.add_item(Item::new("nav", "nav.xhtml", "application/xhtml+xml").with_properties("nav"));
+    w.add_file("flow/css/theme.css", css.as_bytes()).map_err(|e| e.to_string())?;
+    let toc: Vec<(String, String)> = chapters.iter().map(|c| (c.label.clone(), c.href.clone())).collect();
+    w.add_file("flow/nav.xhtml", nav_xhtml(&title, &lang, &toc).as_bytes()).map_err(|e| e.to_string())?;
+    w.add_file(FLOW_OPF, pkg.to_xml().as_bytes()).map_err(|e| e.to_string())?;
+    // Put the mode and the title into the flow_hash too, so that a change in how it is laid out triggers a
+    // new layout
+    hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
+    let flow_hash = format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
+
+    // The author's layout version
+    let mut layout_rootfile = None;
+    if !opts.reflow_only {
+        let fresh = cache
+            .built
+            .as_ref()
+            .is_some_and(|b| b.flow_hash == flow_hash && b.package.identifier == doc.meta.identifier);
+        if !fresh {
+            cache.built = Some(build_layout(doc, &title, &lang, &flow_hash)?);
+            cache.builds += 1;
+        }
+        let built = cache.built.as_mut().expect("組んだ");
+        built.package.modified = modified.clone();
+        for (path, data) in &built.files {
+            w.add_file(path, data).map_err(|e| e.to_string())?;
+        }
+        w.add_file(LAYOUT_OPF, built.package.to_xml().as_bytes()).map_err(|e| e.to_string())?;
+        layout_rootfile = Some(Rootfile::new(LAYOUT_OPF).with_selection(Selection {
+            layout: Some("pre-paginated".into()),
+            label: Some(pw_i18n::tr("rendition-layout")),
+            ..Selection::default()
+        }));
+    }
+    let layout_engine = layout_rootfile
+        .as_ref()
+        .and(cache.built.as_ref())
+        .map(|b| b.engine.clone())
+        .unwrap_or_default();
+
+    let manifest = AppManifest {
+        format_version: FORMAT_VERSION,
+        app_version: opts.app_version.clone(),
+        layout_built_from: if layout_rootfile.is_some() { flow_hash.clone() } else { String::new() },
+        layout_fonts: if layout_rootfile.is_some() { "reference".into() } else { String::new() },
+        layout_engine,
+        flow_hash,
+        ai_policy: opts.ai_policy.clone(),
+        protected_ids: doc
+            .blocks()
+            .iter()
+            .filter(|b| b.attrs.protected)
+            .map(|b| b.id.to_string())
+            .collect(),
+        mode: match doc.mode {
+            Mode::Yokogaki => "yokogaki".into(),
+            Mode::Genko => "genko".into(),
+        },
+    };
+    let json = serde_json::to_string_pretty(&manifest).map_err(|e| e.to_string())?;
+    w.add_file(MANIFEST, json.as_bytes()).map_err(|e| e.to_string())?;
+
+    // Put the author's layout version first (so that readers without multiple-rendition support also open the
+    // author's design)
+    let mut rootfiles: Vec<Rootfile> = layout_rootfile.into_iter().collect();
+    rootfiles.push(Rootfile::new(FLOW_OPF).with_selection(Selection {
+        layout: Some("reflowable".into()),
+        label: Some(pw_i18n::tr("rendition-reflow")),
+        ..Selection::default()
+    }));
+    let container = Container { rootfiles };
+    let meta = ContainerMetadata {
+        identifier: doc.meta.identifier.clone(),
+        modified,
+        title: Some(title),
+        language: Some(lang),
+    };
+    Ok(w.finish(&container, Some(&meta)).map_err(|e| e.to_string())?.into_inner())
+}
+
+/// Reads an EPUB.
+pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
+    let mut r = EpubReader::new(Cursor::new(bytes)).map_err(|e| pw_i18n::t!("export-not-epub", error = e.to_string()))?;
+    let renditions = r.renditions().map_err(|e| pw_i18n::t!("export-package-unreadable", error = e.to_string()))?;
+    let is_flow = |p: &Package| p.meta_value("rendition:layout") != Some("pre-paginated");
+    let (root, pkg) = renditions
+        .iter()
+        .find(|(rf, p)| rf.selection.layout.as_deref() == Some("reflowable") || (rf.selection.layout.is_none() && is_flow(p)))
+        .or(renditions.first())
+        .cloned()
+        .ok_or_else(|| pw_i18n::tr("export-no-rendition"))?;
+    let manifest: Option<AppManifest> = r
+        .read_string(MANIFEST)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok());
+    let mut blocks = Vec::new();
+    let mut notes = ReadNotes::default();
+    let mut ids = IdGen::new();
+    for it in &pkg.spine {
+        let Some(item) = pkg.item(&it.idref) else { continue };
+        if !item.media_type.contains("xhtml") {
+            continue;
+        }
+        let path = resolve_href(&root.full_path, &item.href);
+        let x = r.read_string(&path).map_err(|e| pw_i18n::t!("export-file-unreadable", path = path.clone(), error = e.to_string()))?;
+        flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes).map_err(|e| format!("{path}: {e}"))?;
+    }
+    if let Some(m) = &manifest {
+        for id in &m.protected_ids {
+            if let Some(b) = blocks.iter_mut().find(|b| b.id.as_str() == id.as_str()) {
+                b.attrs.protected = true;
+            }
+        }
+    }
+    let layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
+    let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
+    doc.meta.title = pkg.title.clone();
+    doc.meta.author = pkg.creators.first().cloned().unwrap_or_default();
+    doc.meta.language = pkg.language.clone();
+    doc.meta.identifier = pkg.identifier.clone();
+    doc.mode = match manifest.as_ref().map(|m| m.mode.as_str()) {
+        Some("genko") => Mode::Genko,
+        _ => Mode::Yokogaki,
+    };
+    Ok(Loaded { doc, manifest, notes, layout })
+}
+
+fn theme_css(mode: Mode) -> String {
+    let mut s = String::from(
+        "body { font-family: \"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: 1.8; }\n\
+h1, h2, h3, h4, h5, h6 { font-family: \"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", sans-serif; }\n\
+li.pw-wrap { list-style: none; }\n",
+    );
+    if mode == Mode::Genko {
+        s.push_str("html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }\n");
+    }
+    s
+}
+
+/// A `urn:uuid:` identifier (version 4 form; the randomness comes from the hash seed of the standard library
+/// and the time).
+fn new_uuid_urn() -> String {
+    use std::hash::{BuildHasher, Hasher};
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut words = [0u64; 2];
+    for (i, w) in words.iter_mut().enumerate() {
+        let mut h = std::collections::hash_map::RandomState::new().build_hasher();
+        h.write_u128(now);
+        h.write_u32(std::process::id());
+        h.write_usize(i);
+        *w = h.finish();
+    }
+    let mut b = [0u8; 16];
+    b[..8].copy_from_slice(&words[0].to_le_bytes());
+    b[8..].copy_from_slice(&words[1].to_le_bytes());
+    b[6] = (b[6] & 0x0F) | 0x40;
+    b[8] = (b[8] & 0x3F) | 0x80;
+    let h: String = b.iter().map(|x| format!("{x:02x}")).collect();
+    format!("urn:uuid:{}-{}-{}-{}-{}", &h[..8], &h[8..12], &h[12..16], &h[16..20], &h[20..])
+}
+
+/// The current time (UTC, in the form `2026-12-20T09:15:00Z`).
+fn utc_now() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs() as i64)
+        .unwrap_or(0);
+    let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
+    // Days since 1970-01-01 to year, month and day (civil_from_days by Howard Hinnant)
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!(
+        "{y:04}-{m:02}-{d:02}T{:02}:{:02}:{:02}Z",
+        rem / 3600,
+        rem % 3600 / 60,
+        rem % 60
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_model::{BlockAttrs, BlockKind, MarkKind, Op, Transaction};
+
+    fn doc() -> Document {
+        let mut d = Document::with_id_gen(IdGen::fixed(1));
+        d.meta.title = "保存の確認".into();
+        d.meta.author = "筆者".into();
+        let first = d.blocks()[0].id.clone();
+        let mut ops = vec![d.insert_text_op(&first, 0, "第一章", &[])];
+        let a = d.blocks()[0].attrs.clone();
+        ops.push(d.set_attrs_op(&first, BlockAttrs { kind: BlockKind::Heading(1), ..a }).unwrap());
+        let mut p = BlockAttrs::new(BlockKind::Paragraph);
+        p.protected = true;
+        let b = d.new_block(p, "守られた段落");
+        ops.push(Op::InsertBlock { after: Some(first), block: b });
+        d.apply(Transaction { ops, ..Transaction::user() }).unwrap();
+        let id = d.blocks()[1].id.clone();
+        let op = d.set_mark_op(&id, 0..2, MarkKind::Bold, true).unwrap();
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        d
+    }
+
+    #[test]
+    fn save_and_load_round_trip() {
+        let mut d = doc();
+        let bytes = save(&mut d, &SaveOptions { app_version: "0.1.0".into(), ai_policy: Some("auto".into()), reflow_only: false }).unwrap();
+        assert!(d.meta.identifier.starts_with("urn:uuid:"), "{}", d.meta.identifier);
+        let l = load(&bytes).unwrap();
+        assert_eq!(l.doc.meta.title, "保存の確認");
+        assert_eq!(l.doc.meta.author, "筆者");
+        assert_eq!(l.doc.meta.identifier, d.meta.identifier);
+        assert_eq!(l.doc.plain_text(), "第一章\n守られた段落");
+        assert!(l.doc.blocks()[1].attrs.protected);
+        assert_eq!(l.doc.blocks()[1].id, d.blocks()[1].id);
+        assert_eq!(l.doc.blocks()[1].marks().ranges_of(&MarkKind::Bold), vec![0..2]);
+        let m = l.manifest.unwrap();
+        assert_eq!(m.ai_policy.as_deref(), Some("auto"));
+        assert!(m.flow_hash.starts_with("sha256:"));
+        // The identifier does not change in the 2nd save
+        let id = d.meta.identifier.clone();
+        save(&mut d, &SaveOptions::default()).unwrap();
+        assert_eq!(d.meta.identifier, id);
+    }
+
+    #[test]
+    fn zip_has_one_opf_and_mimetype_first() {
+        let mut d = doc();
+        // Both versions: the only .opf is the author's layout version (Kindle fails to convert with two .opf
+        // files)
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        let names = r.file_names();
+        assert_eq!(names[0], "mimetype");
+        let opfs: Vec<&String> = names.iter().filter(|n| n.ends_with(".opf")).collect();
+        assert_eq!(opfs, [&LAYOUT_OPF.to_string()], "{names:?}");
+        assert!(names.contains(&"flow/text/ch-001.xhtml".to_string()));
+        assert!(names.contains(&"layout/page-0001.xhtml".to_string()), "{names:?}");
+        // Reflowable version only
+        let bytes = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
+        let r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        assert!(!r.file_names().iter().any(|n| n.ends_with(".opf") || n.starts_with("layout/")));
+    }
+
+    #[test]
+    fn layout_rendition_comes_first_and_is_reused() {
+        let mut d = doc();
+        let mut cache = LayoutCache::default();
+        let bytes = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        let mut r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        let roots = &r.container().rootfiles;
+        assert_eq!(roots.len(), 2);
+        assert_eq!(roots[0].full_path, LAYOUT_OPF);
+        assert_eq!(roots[1].full_path, FLOW_OPF);
+        let page = r.read_string("layout/page-0001.xhtml").unwrap();
+        assert!(page.contains("守られた段落") || page.contains("守"), "本文が文字のまま入る");
+        let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
+        assert_eq!(m.layout_built_from, m.flow_hash);
+        assert_eq!(m.layout_engine, "yokogumi 0.1.0");
+        // Reading uses the reflowable version
+        assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
+        // The same text is not laid out again (same contents as the reused version)
+        let built = cache.built.as_ref().unwrap().files.clone();
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.built.as_ref().unwrap().files, built);
+        // It is laid out again if the text changes
+        let id = d.blocks()[1].id.clone();
+        let op = d.insert_text_op(&id, 0, "新しく", &[]);
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        let old_hash = cache.built.as_ref().unwrap().flow_hash.clone();
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_ne!(cache.built.as_ref().unwrap().flow_hash, old_hash);
+    }
+
+    #[test]
+    fn opened_layout_is_reused_until_edited() {
+        let mut d = doc();
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let mut l = load(&bytes).unwrap();
+        assert!(l.layout.is_loaded(), "ファイルの筆者レイアウト版を受け継ぐ");
+        // Saving again without a change does not lay it out again
+        let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!(l.layout.builds(), 0);
+        let mut r = EpubReader::new(Cursor::new(&again[..])).unwrap();
+        assert_eq!(r.container().rootfiles.len(), 2);
+        assert!(r.read_string("layout/page-0001.xhtml").is_ok());
+        // Changing the text lays it out again
+        let id = l.doc.blocks()[0].id.clone();
+        let op = l.doc.insert_text_op(&id, 0, "新", &[]);
+        l.doc.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!(l.layout.builds(), 1);
+        // Nothing is taken over from a file with only the reflowable version
+        let reflow = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
+        assert!(!load(&reflow).unwrap().layout.is_loaded());
+    }
+
+    #[test]
+    fn utc_format() {
+        let s = utc_now();
+        assert_eq!(s.len(), 20);
+        assert!(s.starts_with("20") && s.ends_with('Z'), "{s}");
+    }
+}

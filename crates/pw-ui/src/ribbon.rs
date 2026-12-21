@@ -12,6 +12,7 @@
 
 use egui::{Align2, Color32, FontId, Key, Rect, Sense, Stroke, StrokeKind, Ui, Vec2, pos2, vec2};
 use pw_core::command::{self, CommandId, ids};
+use pw_i18n::t;
 
 use crate::theme;
 
@@ -34,8 +35,8 @@ pub struct Item {
 /// Group of buttons.
 #[derive(Clone, Debug)]
 pub struct Group {
-    /// Name of the group (our own).
-    pub label: &'static str,
+    /// Key in the language files of the name of the group (our own).
+    pub key: &'static str,
     pub items: Vec<Item>,
 }
 
@@ -43,8 +44,8 @@ pub struct Group {
 #[derive(Clone, Debug)]
 pub struct Tab {
     pub id: &'static str,
-    /// Tab name (follows Word).
-    pub label: &'static str,
+    /// Key in the language files of the tab name (follows Word).
+    pub key: &'static str,
     pub groups: Vec<Group>,
     /// Our own tab (AI) stands out in indigo.
     pub accent: bool,
@@ -81,29 +82,43 @@ fn s(cmd: CommandId) -> Item {
     }
 }
 
-fn g(label: &'static str, items: Vec<Item>) -> Group {
-    Group { label, items }
+fn g(key: &'static str, items: Vec<Item>) -> Group {
+    Group { key, items }
+}
+
+impl Tab {
+    /// Tab name (in the current language).
+    pub fn label(&self) -> String {
+        pw_i18n::tr(self.key)
+    }
+}
+
+impl Group {
+    /// Name of the group (in the current language).
+    pub fn label(&self) -> String {
+        pw_i18n::tr(self.key)
+    }
 }
 
 /// The default tabs (the 8 tabs of the specification, in the same order as Word).
 pub fn default_tabs() -> Vec<Tab> {
-    let tab = |id, label, groups| Tab {
+    let tab = |id, key, groups| Tab {
         id,
-        label,
+        key,
         groups,
         accent: false,
     };
     vec![
         tab(
             "file",
-            "ファイル",
+            "tab-file",
             vec![
                 g(
-                    "文書",
+                    "group-file-document",
                     vec![l(ids::NEW), l(ids::OPEN), l(ids::SAVE), s(ids::SAVE_AS)],
                 ),
                 g(
-                    "書き出し",
+                    "group-file-export",
                     vec![
                         l(ids::EXPORT_PDF),
                         s(ids::EXPORT_DOCX),
@@ -111,20 +126,20 @@ pub fn default_tabs() -> Vec<Tab> {
                         s(ids::EXPORT_EPUB_FIXED),
                     ],
                 ),
-                g("印刷", vec![l(ids::PRINT)]),
+                g("group-file-print", vec![l(ids::PRINT)]),
             ],
         ),
         tab(
             "home",
-            "ホーム",
+            "tab-home",
             vec![
-                g("取り消し", vec![s(ids::UNDO), s(ids::REDO)]),
+                g("group-home-undo", vec![s(ids::UNDO), s(ids::REDO)]),
                 g(
-                    "切り貼り",
+                    "group-home-clipboard",
                     vec![l(ids::PASTE), s(ids::CUT), s(ids::COPY)],
                 ),
                 g(
-                    "文字の飾り",
+                    "group-home-font",
                     vec![
                         s(ids::BOLD),
                         s(ids::ITALIC),
@@ -135,7 +150,7 @@ pub fn default_tabs() -> Vec<Tab> {
                     ],
                 ),
                 g(
-                    "段落の形",
+                    "group-home-paragraph",
                     vec![
                         s(ids::BULLETS),
                         s(ids::NUMBERING),
@@ -144,7 +159,7 @@ pub fn default_tabs() -> Vec<Tab> {
                     ],
                 ),
                 g(
-                    "見出しと本文",
+                    "group-home-styles",
                     vec![
                         l(ids::STYLE_BODY),
                         l(ids::HEADING1),
@@ -153,59 +168,59 @@ pub fn default_tabs() -> Vec<Tab> {
                     ],
                 ),
                 g(
-                    "探す",
+                    "group-home-find",
                     vec![s(ids::FIND), s(ids::REPLACE), s(ids::SELECT_ALL)],
                 ),
             ],
         ),
         tab(
             "insert",
-            "挿入",
+            "tab-insert",
             vec![
-                g("表", vec![l(ids::INSERT_TABLE)]),
-                g("図", vec![l(ids::INSERT_IMAGE)]),
-                g("数式", vec![l(ids::INSERT_MATH)]),
+                g("group-insert-table", vec![l(ids::INSERT_TABLE)]),
+                g("group-insert-image", vec![l(ids::INSERT_IMAGE)]),
+                g("group-insert-math", vec![l(ids::INSERT_MATH)]),
                 g(
-                    "注と目次",
+                    "group-insert-notes",
                     vec![l(ids::INSERT_FOOTNOTE), l(ids::INSERT_TOC)],
                 ),
                 g(
-                    "日本語",
+                    "group-insert-japanese",
                     vec![l(ids::INSERT_RUBY), l(ids::INSERT_TCY)],
                 ),
-                g("ページ", vec![l(ids::PAGE_BREAK)]),
+                g("group-insert-page", vec![l(ids::PAGE_BREAK)]),
             ],
         ),
         tab(
             "design",
-            "デザイン",
+            "tab-design",
             vec![
-                g("テーマ", vec![l(ids::THEME)]),
-                g("見た目", vec![l(ids::COLORS), l(ids::FONTS)]),
-                g("スタイル", vec![l(ids::EDIT_STYLES)]),
+                g("group-design-theme", vec![l(ids::THEME)]),
+                g("group-design-look", vec![l(ids::COLORS), l(ids::FONTS)]),
+                g("group-design-styles", vec![l(ids::EDIT_STYLES)]),
             ],
         ),
         tab(
             "layout",
-            "レイアウト",
+            "tab-layout",
             vec![
                 g(
-                    "ページ",
+                    "group-layout-page",
                     vec![l(ids::PAPER), l(ids::MARGINS), l(ids::ORIENTATION)],
                 ),
                 g(
-                    "組み方向",
+                    "group-layout-direction",
                     vec![l(ids::YOKOGAKI), l(ids::GENKO), s(ids::GRID)],
                 ),
-                g("段", vec![l(ids::COLUMNS)]),
+                g("group-layout-columns", vec![l(ids::COLUMNS)]),
             ],
         ),
         tab(
             "review",
-            "校閲",
+            "tab-review",
             vec![
                 g(
-                    "AI の提案",
+                    "group-review-proposals",
                     vec![
                         l(ids::ACCEPT),
                         l(ids::REJECT),
@@ -214,16 +229,16 @@ pub fn default_tabs() -> Vec<Tab> {
                         s(ids::ACCEPT_ALL_BUT_DELETE),
                     ],
                 ),
-                g("文章", vec![l(ids::PROOFREAD), l(ids::WORD_COUNT)]),
+                g("group-review-writing", vec![l(ids::PROOFREAD), l(ids::WORD_COUNT)]),
             ],
         ),
         Tab {
             id: "ai",
-            label: "AI",
+            key: "tab-ai",
             groups: vec![
-                g("接続", vec![l(ids::AI_CONNECT)]),
+                g("group-ai-connect", vec![l(ids::AI_CONNECT)]),
                 g(
-                    "この文書の権限",
+                    "group-ai-permission",
                     vec![
                         l(ids::AI_READ_ONLY),
                         l(ids::AI_APPROVAL),
@@ -231,27 +246,28 @@ pub fn default_tabs() -> Vec<Tab> {
                         l(ids::AI_PROTECT),
                     ],
                 ),
-                g("記録", vec![l(ids::AI_LOG), l(ids::AI_REVERT)]),
+                g("group-ai-record", vec![l(ids::AI_LOG), l(ids::AI_REVERT)]),
             ],
             accent: true,
         },
         tab(
             "view",
-            "表示",
+            "tab-view",
             vec![
                 g(
-                    "表示のしかた",
+                    "group-view-views",
                     vec![l(ids::VIEW_EDIT), l(ids::VIEW_PAGE)],
                 ),
                 g(
-                    "出すもの",
+                    "group-view-show",
                     vec![l(ids::VIEW_OUTLINE), l(ids::VIEW_PROPOSALS)],
                 ),
                 g(
-                    "表示の大きさ",
+                    "group-view-zoom",
                     vec![s(ids::ZOOM_IN), s(ids::ZOOM_OUT), s(ids::ZOOM_100)],
                 ),
-                g("リボン", vec![l(ids::RIBBON_COMPACT)]),
+                g("group-view-ribbon", vec![l(ids::RIBBON_COMPACT)]),
+                g("group-view-language", vec![l(ids::LANGUAGE)]),
             ],
         ),
     ]
@@ -275,7 +291,7 @@ impl Default for Ribbon {
     }
 }
 
-const LARGE_H: f32 = 66.0;
+const LARGE_H: f32 = 74.0;
 const SMALL_H: f32 = 22.0;
 const GROUP_LABEL_H: f32 = 16.0;
 const SEARCH_MAX_HITS: usize = 8;
@@ -354,7 +370,7 @@ impl Ribbon {
         ui.horizontal(|ui| {
             ui.set_height(32.0);
             logo(ui);
-            ui.label(egui::RichText::new("連筆").strong().size(15.0));
+            ui.label(egui::RichText::new(t!("brand-short")).strong().size(15.0));
             ui.label(egui::RichText::new(doc_title).color(theme::INK_SOFT));
             let w = ui.available_width();
             ui.add_space(((w - 360.0) / 2.0 - 120.0).max(8.0));
@@ -380,9 +396,9 @@ impl Ribbon {
             }
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                 let (text, tip) = if self.compact {
-                    ("▼ リボンを広げる", "リボンを通常の大きさに戻します")
+                    (t!("ribbon-expand"), t!("ribbon-expand.tip"))
                 } else {
-                    ("▲ 1 行にする", "リボンを 1 行の細い帯にします")
+                    (t!("ribbon-collapse"), t!("ribbon-collapse.tip"))
                 };
                 if ui
                     .add(egui::Button::new(egui::RichText::new(text).size(12.0)).frame(false))
@@ -431,7 +447,7 @@ impl Ribbon {
                             }
                         })
                         .response
-                        .on_hover_text("ほかのコマンド");
+                        .on_hover_text(t!("ribbon-more"));
                     }
                 });
             } else {
@@ -479,9 +495,11 @@ impl Ribbon {
         let resp = ui.add(
             egui::TextEdit::singleline(&mut self.search)
                 .id(id)
-                .hint_text("コマンドを探す（Alt+Q）")
+                .hint_text(t!("command-search.hint"))
                 .desired_width(320.0),
         );
+        // Tell screen readers the name of the text box (the pale hint text does not serve as a name)
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_label(t!("command-search")));
         if self.search != before {
             self.search_sel = 0;
         }
@@ -493,7 +511,7 @@ impl Ribbon {
         let enter = resp.lost_focus() && ui.input(|i| i.key_pressed(Key::Enter));
         let escape = ui.input(|i| i.key_pressed(Key::Escape));
         if enter && n > 0 {
-            let h = hits[self.search_sel.min(n - 1)];
+            let h = &hits[self.search_sel.min(n - 1)];
             if state(h.id).enabled {
                 out = Some(h.id);
             }
@@ -518,11 +536,11 @@ impl Ribbon {
                     ui.set_width(resp.rect.width().max(320.0));
                     if hits.is_empty() {
                         ui.label(
-                            egui::RichText::new("見つかりません").color(theme::INK_SOFT),
+                            egui::RichText::new(t!("command-search.none")).color(theme::INK_SOFT),
                         );
                     }
                     for (i, h) in hits.iter().take(SEARCH_MAX_HITS).enumerate() {
-                        if let Some(c) = search_row(ui, *h, i == self.search_sel, state(h.id)) {
+                        if let Some(c) = search_row(ui, h.clone(), i == self.search_sel, state(h.id)) {
                             out = Some(c);
                             self.search.clear();
                         }
@@ -556,11 +574,14 @@ fn logo(ui: &mut Ui) {
 
 fn tab_button(ui: &mut Ui, t: &Tab, active: bool) -> egui::Response {
     let font = FontId::proportional(13.0);
+    let label = t.label();
     let galley = ui
         .painter()
-        .layout_no_wrap(t.label.to_string(), font.clone(), theme::INK);
+        .layout_no_wrap(label.clone(), font.clone(), theme::INK);
     let size = vec2(galley.size().x + 28.0, 30.0);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    // Tell screen readers (UI Automation) the name and selected state, as a tab
+    resp.widget_info(|| egui::WidgetInfo::selected(egui::Role::Tab, true, active, &label));
     let p = ui.painter();
     let color = if t.accent { theme::AI_BLUE } else { theme::INK };
     if active {
@@ -586,7 +607,7 @@ fn tab_button(ui: &mut Ui, t: &Tab, active: bool) -> egui::Response {
     } else {
         font
     };
-    p.text(rect.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, t.label, f, color);
+    p.text(rect.center() - vec2(0.0, 1.0), Align2::CENTER_CENTER, &label, f, color);
     resp
 }
 
@@ -641,7 +662,7 @@ fn group(ui: &mut Ui, grp: &Group, state: &dyn Fn(CommandId) -> CmdState) -> Opt
     ui.painter().text(
         pos2(rect.center().x, rect.top() + LARGE_H + GROUP_LABEL_H / 2.0),
         Align2::CENTER_CENTER,
-        grp.label,
+        grp.label(),
         FontId::proportional(11.0),
         theme::INK_SOFT,
     );
@@ -673,10 +694,11 @@ fn icon(p: &egui::Painter, rect: Rect, glyph: &str, st: CmdState) {
 }
 
 fn tooltip(info: &command::CommandInfo) -> String {
-    match info.shortcut {
-        Some(sc) => format!("{}（{}）\n{}", info.label, sc, info.tip),
-        None => format!("{}\n{}", info.label, info.tip),
-    }
+    let name = match info.shortcut {
+        Some(sc) => t!("command-with-shortcut", label = info.label(), shortcut = sc.to_string()),
+        None => info.label(),
+    };
+    format!("{name}\n{}", info.tip())
 }
 
 fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> {
@@ -684,9 +706,10 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let font = FontId::proportional(12.0);
     let galley = ui
         .painter()
-        .layout(info.label.to_string(), font.clone(), theme::INK, 84.0);
+        .layout(info.label(), font.clone(), theme::INK, 96.0);
     let w = (galley.size().x + 10.0).max(56.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, LARGE_H), Sense::click());
+    command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info));
     let p = ui.painter();
     if st.checked {
@@ -695,11 +718,24 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
         p.rect_filled(rect, 6.0, theme::KINARI);
     }
     let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), Vec2::splat(28.0));
-    icon(p, ir, info.icon, st);
+    icon(p, ir, &info.icon(), st);
     let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
     let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 38.0);
     p.galley(pos, galley, color);
     (resp.clicked() && st.enabled).then_some(cmd)
+}
+
+/// Tells screen readers (UI Automation) about a command as a button. The name is the display name of the
+/// command, and the description is the tooltip (shortcut and description). A command that can be on or off is
+/// reported as pressed when on.
+fn command_info(resp: &egui::Response, info: &command::CommandInfo, st: CmdState) {
+    resp.widget_info(|| {
+        if st.checked {
+            egui::WidgetInfo::selected(egui::Role::Button, st.enabled, true, info.label())
+        } else {
+            egui::WidgetInfo::labeled(egui::Role::Button, st.enabled, info.label())
+        }
+    });
 }
 
 fn small_button_width(ui: &Ui, cmd: CommandId) -> f32 {
@@ -708,7 +744,7 @@ fn small_button_width(ui: &Ui, cmd: CommandId) -> f32 {
     };
     let g = ui
         .painter()
-        .layout_no_wrap(info.label.to_string(), FontId::proportional(12.0), theme::INK);
+        .layout_no_wrap(info.label(), FontId::proportional(12.0), theme::INK);
     g.size().x + SMALL_H + 12.0 + ui.spacing().item_spacing.x
 }
 
@@ -717,9 +753,10 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let font = FontId::proportional(12.0);
     let galley = ui
         .painter()
-        .layout_no_wrap(info.label.to_string(), font, theme::INK);
+        .layout_no_wrap(info.label(), font, theme::INK);
     let w = galley.size().x + SMALL_H + 12.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, SMALL_H), Sense::click());
+    command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info));
     let p = ui.painter();
     if st.checked {
@@ -728,7 +765,7 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
         p.rect_filled(rect, 4.0, theme::KINARI);
     }
     let ir = Rect::from_min_size(rect.min + vec2(2.0, 2.0), Vec2::splat(SMALL_H - 4.0));
-    icon(p, ir, info.icon, st);
+    icon(p, ir, &info.icon(), st);
     let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
     p.galley(
         pos2(ir.right() + 5.0, rect.center().y - galley.size().y / 2.0),
@@ -746,18 +783,19 @@ fn search_row(
 ) -> Option<CommandId> {
     let info = command::info(h.id)?;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, st.enabled, info.label()));
     let p = ui.painter();
     if selected || resp.hovered() {
         p.rect_filled(rect, 4.0, theme::AI_TINT);
     }
     let ir = Rect::from_min_size(rect.min + vec2(4.0, 4.0), Vec2::splat(18.0));
-    icon(p, ir, info.icon, st);
+    icon(p, ir, &info.icon(), st);
     let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
     let x = p
         .text(
             pos2(ir.right() + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            info.label,
+            info.label(),
             FontId::proportional(13.0),
             color,
         )
@@ -766,7 +804,7 @@ fn search_row(
         p.text(
             pos2(x + 8.0, rect.center().y),
             Align2::LEFT_CENTER,
-            format!("（{a}）"),
+            t!("command-search.via-alias", alias = a),
             FontId::proportional(11.5),
             theme::INK_SOFT,
         );
@@ -800,10 +838,29 @@ mod tests {
 
     #[test]
     fn tab_names_follow_word_order() {
-        let names: Vec<_> = default_tabs().iter().map(|t| t.label).collect();
+        let cat = pw_i18n::Catalog::embedded();
+        let _ja = pw_i18n::override_for_thread(cat.localizer("ja"));
+        let names: Vec<_> = default_tabs().iter().map(|t| t.label()).collect();
         assert_eq!(
             names,
             ["ファイル", "ホーム", "挿入", "デザイン", "レイアウト", "校閲", "AI", "表示"]
         );
+        let _en = pw_i18n::override_for_thread(cat.localizer("en"));
+        let names: Vec<_> = default_tabs().iter().map(|t| t.label()).collect();
+        assert_eq!(names, ["File", "Home", "Insert", "Design", "Layout", "Review", "AI", "View"]);
+    }
+
+    #[test]
+    fn every_group_has_text_in_both_languages() {
+        let cat = pw_i18n::Catalog::embedded();
+        for tag in ["ja", "en"] {
+            let keys = cat.keys(tag);
+            for t in default_tabs() {
+                assert!(keys.contains(&t.key.to_string()), "{tag}: {}", t.key);
+                for g in &t.groups {
+                    assert!(keys.contains(&g.key.to_string()), "{tag}: {}", g.key);
+                }
+            }
+        }
     }
 }

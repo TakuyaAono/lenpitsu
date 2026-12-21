@@ -408,3 +408,50 @@ mod props {
         }
     }
 }
+
+#[test]
+fn changed_at_tracks_edits_per_block() {
+    let mut d = Document::with_id_gen(IdGen::fixed(1));
+    let a = d.blocks()[0].id.clone();
+    let b = d.new_block(BlockAttrs::new(BlockKind::Paragraph), "二");
+    let b_id = b.id.clone();
+    d.apply(Transaction {
+        ops: vec![Op::InsertBlock { after: Some(a.clone()), block: b }],
+        ..Transaction::user()
+    })
+    .unwrap();
+    assert_eq!(d.rev(), 1);
+    assert_eq!(d.changed_at(&a), 0);
+    assert_eq!(d.changed_at(&b_id), 1);
+    let op = d.insert_text_op(&a, 0, "一", &[]);
+    d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+    assert_eq!(d.changed_at(&a), 2);
+    assert_eq!(d.changed_at(&b_id), 1);
+}
+
+#[test]
+fn revert_only_ai_transactions() {
+    let mut d = Document::with_id_gen(IdGen::fixed(1));
+    let a = d.blocks()[0].id.clone();
+    let b = d.new_block(BlockAttrs::new(BlockKind::Paragraph), "二");
+    let b_id = b.id.clone();
+    d.apply(Transaction { ops: vec![Op::InsertBlock { after: Some(a.clone()), block: b }], ..Transaction::user() }).unwrap();
+    let mut s = Session::new(d);
+    let ai = Origin::Ai { client: "c".into(), request_id: "pr_1".into() };
+    // The AI writes in the 1st paragraph and a person in the 2nd
+    let op = s.doc().insert_text_op(&a, 0, "AI の文", &[]);
+    s.commit(Transaction { ops: vec![op], ..Transaction::new(ai.clone()) }, Coalesce::Never, 0).unwrap();
+    let op = s.doc().insert_text_op(&b_id, 1, "人の文", &[]);
+    s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 10).unwrap();
+    let is_pr1 = |o: &Origin| matches!(o, Origin::Ai { request_id, .. } if request_id == "pr_1");
+    s.revert_where(is_pr1, 20).unwrap();
+    assert_eq!(s.doc().plain_text(), "\n二人の文");
+    // Undoing the revert itself brings the AI text back
+    s.undo().unwrap();
+    assert_eq!(s.doc().plain_text(), "AI の文\n二人の文");
+    // If a person edited the same paragraph afterwards, do not revert
+    let op = s.doc().insert_text_op(&a, 0, "人が", &[]);
+    s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 30).unwrap();
+    assert!(matches!(s.revert_where(is_pr1, 40), Err(RevertError::Conflict(_))));
+    assert_eq!(s.doc().plain_text(), "人がAI の文\n二人の文");
+}

@@ -28,7 +28,7 @@ fn style() -> ParaStyle {
 #[test]
 fn shapes_and_justifies() {
     let Some(fonts) = font() else { return };
-    let text = "吾輩は猫である。名前はまだ無い。「この書生というのは時々我々を捕えて煮て食うという話である。」RenpitsuはRustで書かれる。";
+    let text = "吾輩は猫である。名前はまだ無い。「この書生というのは時々我々を捕えて煮て食うという話である。」LenpitsuはRustで書かれる。";
     let para = Paragraph { id: None, text: text.into(), ruby: vec![], objects: vec![], marker: None, style: style() };
     for m in 10..=25 {
         let lines = layout_paragraph(&fonts, &para, m as f32 * 10.0, &Options::default());

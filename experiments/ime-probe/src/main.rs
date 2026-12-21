@@ -29,7 +29,7 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default().with_inner_size([1100.0, 700.0]).with_title("連筆 M0 IME 検証"),
         ..Default::default()
     };
-    eframe::run_native("renpitsu-ime-probe", options, Box::new(|cc| Ok(Box::new(Probe::new(cc)))))
+    eframe::run_native("lenpitsu-ime-probe", options, Box::new(|cc| Ok(Box::new(Probe::new(cc)))))
 }
 
 fn arg_value(name: &str) -> Option<String> {

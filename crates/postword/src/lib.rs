@@ -1,6 +1,10 @@
-//! The UI of Renpitsu. The executable is `main.rs`; screenshots for checking the UI are in
+//! The UI of Lenpitsu. The executable is `main.rs`; screenshots for checking the UI are in
 //! `examples/shots.rs`.
 
+pub mod ai;
 pub mod app;
+pub mod clients;
+pub mod lang;
+pub mod settings;
 
 pub use app::{App, sample_document};

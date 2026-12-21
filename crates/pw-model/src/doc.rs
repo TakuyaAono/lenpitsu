@@ -1,6 +1,6 @@
 //! The document, and applying Ops and transactions.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fmt;
 use std::ops::Range;
 
@@ -25,6 +25,8 @@ pub enum Mode {
 pub struct Metadata {
     pub title: String,
     pub author: String,
+    /// Identifier of the document (`dc:identifier` of the EPUB, `urn:uuid:…`). Created at the first save.
+    pub identifier: String,
     /// Language (BCP 47; the default is `ja`).
     pub language: String,
 }
@@ -88,6 +90,9 @@ pub struct Document {
     blocks: Vec<Block>,
     rev: u64,
     ids: IdGen,
+    /// Per block, the revision in which its contents (characters, marks, attributes) last changed. 0 if not
+    /// listed.
+    changed: HashMap<BlockId, u64>,
 }
 
 impl Document {
@@ -108,6 +113,7 @@ impl Document {
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
             ids,
+            changed: HashMap::new(),
         }
     }
 
@@ -132,6 +138,13 @@ impl Document {
 
     pub fn rev(&self) -> u64 {
         self.rev
+    }
+
+    /// The revision in which the contents of a block (characters, marks, attributes) last changed. If
+    /// unchanged since it was created or read, the revision in which it was created (0 for those read). Used
+    /// to judge whether an AI proposal is stale (changed after the revision that was read).
+    pub fn changed_at(&self, id: &BlockId) -> u64 {
+        self.changed.get(id).copied().unwrap_or(0)
     }
 
     pub fn blocks(&self) -> &[Block] {
@@ -296,6 +309,15 @@ impl Document {
             }
         }
         inverse.reverse();
+        let touched: Vec<BlockId> = tx
+            .ops
+            .iter()
+            .filter(|op| !matches!(op, Op::MoveBlock { .. }))
+            .map(|op| op.block_id().clone())
+            .collect();
+        for id in touched {
+            self.changed.insert(id, self.rev + 1);
+        }
         // Never leave the document empty (if the last block is deleted, add an empty paragraph)
         if self.blocks.is_empty() {
             let b = self.new_block(BlockAttrs::new(BlockKind::Paragraph), "");

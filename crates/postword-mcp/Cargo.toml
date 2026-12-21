@@ -1,10 +1,23 @@
 [package]
 name = "postword-mcp"
 version = "0.1.0"
-description = "Renpitsu: stdio relay that connects MCP clients to the running app"
+description = "Lenpitsu: stdio relay that connects MCP clients to the running app"
 publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+pw-mcp.workspace = true
+rmcp.workspace = true
+tokio.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows = { workspace = true }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+rmcp = { workspace = true, features = ["client"] }
+serde_json.workspace = true
+pw-model.workspace = true
+pw-core.workspace = true

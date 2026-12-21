@@ -12,6 +12,6 @@ pub mod edit;
 #[cfg(windows)]
 mod ime;
 
-pub use canvas::{Canvas, CanvasOutput, Composition};
+pub use canvas::{Canvas, CanvasOutput, Composition, Suggestion, SuggestionAction};
 #[cfg(windows)]
 pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};

@@ -1,7 +1,8 @@
-//! Renpitsu itself. Startup and window.
+//! Lenpitsu itself. Startup and window.
 //!
-//! `--sample` opens a sample document. `--log <file>` writes a log for checking (focus, text being composed,
-//! text of the document).
+//! A file passed as an argument is opened. `--sample` opens a sample document. `--log <file>` writes a log
+//! for checking (focus, text being composed, text of the document). `--lang <language tag>` chooses the UI
+//! language (takes precedence over the settings; for checking).
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -28,20 +29,29 @@ fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
 fn main() -> eframe::Result {
     let args: Vec<String> = std::env::args().collect();
     let sample = args.iter().any(|a| a == "--sample");
+    // The file to open (when an .epub is opened from Explorer)
+    let open = args
+        .iter()
+        .skip(1)
+        .enumerate()
+        .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[*i].as_str(), "--log" | "--lang")))
+        .map(|(_, a)| std::path::PathBuf::from(a));
     let log = args
         .iter()
         .position(|a| a == "--log")
         .and_then(|i| args.get(i + 1))
         .map(std::path::PathBuf::from);
+    let lang = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
+    postword::lang::init(lang.as_deref());
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([640.0, 400.0])
-            .with_title("連筆 Renpitsu"),
+            .with_title(pw_i18n::tr("app-title")),
         ..Default::default()
     };
     eframe::run_native(
-        "renpitsu",
+        "lenpitsu",
         options,
         Box::new(move |cc| {
             let doc = if sample {
@@ -52,12 +62,19 @@ fn main() -> eframe::Result {
             let font_ok = App::setup_context(&cc.egui_ctx);
             let mut app = App::new(doc, hwnd(cc));
             if !font_ok {
-                app.notify("日本語の UI フォントが見つからない");
+                app.notify(pw_i18n::tr("ui-font-missing"));
             }
+            if let Some(p) = &open {
+                app.open_path(p);
+            }
+            // If documents ended without being saved last time, report them
+            app.find_recoverable();
+            #[cfg(windows)]
+            app.start_mcp();
             if let Some(p) = &log
                 && let Err(e) = app.set_log(p)
             {
-                app.notify(format!("記録を書けない: {e}"));
+                app.notify(pw_i18n::t!("log-write-failed", error = e.to_string()));
             }
             Ok(Box::new(Main(app)))
         }),

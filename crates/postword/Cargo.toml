@@ -1,24 +1,38 @@
 [package]
 name = "postword"
 version = "0.1.0"
-description = "Renpitsu (連筆): word processor with a built-in MCP server"
+description = "Lenpitsu (連筆): word processor with a built-in MCP server"
 publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
 [[bin]]
-name = "renpitsu"
+name = "lenpitsu"
 path = "src/main.rs"
 
 [dependencies]
 eframe.workspace = true
 egui.workspace = true
 raw-window-handle.workspace = true
+rfd.workspace = true
 pw-model.workspace = true
 pw-core.workspace = true
+pw-i18n.workspace = true
+toml.workspace = true
 pw-ui.workspace = true
 pw-canvas.workspace = true
+pw-mcp.workspace = true
+pw-export.workspace = true
+ja-diff.workspace = true
+serde_json.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
 
 [dev-dependencies]
+pw-page.workspace = true
 egui_kittest.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+tokio.workspace = true
+serde_json.workspace = true

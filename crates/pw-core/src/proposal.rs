@@ -1,0 +1,1227 @@
+//! The queue of AI proposals, and permissions.
+//!
+//! One tool call makes one proposal set, and each edit in the set is one change. States: pending (just
+//! registered) → accepted (accepted by a person) / rejected (rejected by a person) / stale (the target block
+//! changed after the proposal). Accepted changes become Ops and go into the document in one transaction
+//! (originating from the AI).
+
+use std::fmt;
+
+use pw_model::{
+    BlockAttrs, BlockId, BlockKind, Coalesce, Document, ModelError, Op, Origin, Session,
+    Transaction, text,
+};
+
+/// Result of taking a proposal.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Submitted {
+    /// Waiting for approval (approval mode).
+    Pending(String),
+    /// Put into the document at once (automatic approval).
+    Applied(String),
+    /// Automatic approval, but the deletion is large, so it waits for confirmation by a person.
+    NeedsConfirmation(String),
+}
+
+impl Submitted {
+    pub fn id(&self) -> &str {
+        match self {
+            Submitted::Pending(s) | Submitted::Applied(s) | Submitted::NeedsConfirmation(s) => s,
+        }
+    }
+}
+
+/// Permission of the AI. The default is approval mode.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
+pub enum AiPolicy {
+    /// Read only. Writing tools are refused with a reason.
+    ReadOnly,
+    /// Writes go into the proposal queue, and into the document once a person accepts them.
+    #[default]
+    Approval,
+    /// Writes go into the document at once (only large deletions ask for confirmation).
+    Auto,
+}
+
+impl AiPolicy {
+    /// Name shown on screen (in the current language).
+    pub fn label(self) -> String {
+        match self {
+            AiPolicy::ReadOnly => pw_i18n::tr("policy-read-only"),
+            AiPolicy::Approval => pw_i18n::tr("policy-approval"),
+            AiPolicy::Auto => pw_i18n::tr("policy-auto"),
+        }
+    }
+}
+
+/// Size of deletion that asks for confirmation even with automatic approval (a share of the document and a
+/// number of characters; exceeding either asks).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DeleteGuard {
+    pub ratio: f32,
+    pub chars: usize,
+}
+
+impl Default for DeleteGuard {
+    fn default() -> Self {
+        Self {
+            ratio: 0.3,
+            chars: 2000,
+        }
+    }
+}
+
+/// Kind of change.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub enum EditKind {
+    /// Replaces the text of the target block.
+    Replace,
+    /// Inserts new blocks after the target block.
+    InsertAfter,
+    /// Deletes the target block.
+    Delete,
+}
+
+/// One change requested by the AI.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Edit {
+    pub target: BlockId,
+    pub kind: EditKind,
+    /// Text for Replace and InsertAfter. Line breaks separate paragraphs. At the start of a line, `# ` to
+    /// `###### ` is a heading, `- ` a bulleted list item, and `1. ` a numbered list item (for InsertAfter,
+    /// and from the 2nd paragraph on for Replace).
+    pub text: String,
+}
+
+/// State of one change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum EditState {
+    Pending,
+    Accepted,
+    Rejected,
+    /// The target block changed or disappeared after the proposal.
+    Stale,
+    /// A person reverted it after accepting it.
+    Reverted,
+}
+
+/// One registered change.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProposedEdit {
+    pub edit: Edit,
+    /// Text of the target block at the time of the proposal (used for showing the diff and for judging
+    /// whether it is stale).
+    pub base_text: String,
+    /// Kind of the target block at the time of the proposal (used for showing whether a replacement changes
+    /// the kind).
+    pub base_kind: BlockKind,
+    pub state: EditState,
+    /// A person edited it before accepting (the text by the AI is `original_text`).
+    pub original_text: Option<String>,
+}
+
+/// A proposal set (one tool call).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Proposal {
+    pub id: String,
+    /// Name and connection number of the MCP client.
+    pub client: String,
+    pub summary: String,
+    pub reason: String,
+    /// Revision of the document when the AI read it.
+    pub base_rev: u64,
+    pub edits: Vec<ProposedEdit>,
+    /// Comment by the person when rejecting.
+    pub comment: Option<String>,
+}
+
+/// State of the whole set (returned by get_proposal_status).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProposalStatus {
+    Pending,
+    Accepted,
+    Rejected,
+    Stale,
+    /// Partly accepted and partly rejected.
+    Partial,
+    /// A person reverted all of it after accepting it.
+    Reverted,
+}
+
+impl ProposalStatus {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            ProposalStatus::Pending => "pending",
+            ProposalStatus::Accepted => "accepted",
+            ProposalStatus::Rejected => "rejected",
+            ProposalStatus::Stale => "stale",
+            ProposalStatus::Partial => "partial",
+            ProposalStatus::Reverted => "reverted",
+        }
+    }
+}
+
+impl Proposal {
+    pub fn status(&self) -> ProposalStatus {
+        let all = |s: &EditState| self.edits.iter().all(|e| &e.state == s);
+        let any = |s: &EditState| self.edits.iter().any(|e| &e.state == s);
+        if any(&EditState::Pending) {
+            ProposalStatus::Pending
+        } else if all(&EditState::Accepted) {
+            ProposalStatus::Accepted
+        } else if all(&EditState::Rejected) {
+            ProposalStatus::Rejected
+        } else if all(&EditState::Stale) {
+            ProposalStatus::Stale
+        } else if all(&EditState::Reverted) {
+            ProposalStatus::Reverted
+        } else {
+            ProposalStatus::Partial
+        }
+    }
+}
+
+/// Why a proposal cannot be taken (returned to the AI).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum ProposeError {
+    ReadOnly,
+    NoEdits,
+    NoBlock(BlockId),
+    Protected(BlockId),
+    /// The target block changed after the AI read it (please read again).
+    Changed(BlockId),
+    /// The same set tried to change the same block more than once.
+    Duplicate(BlockId),
+}
+
+impl fmt::Display for ProposeError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ProposeError::ReadOnly => write!(f, "the AI permission for this document is read only; it cannot be written"),
+            ProposeError::NoEdits => write!(f, "there are no edits"),
+            ProposeError::NoBlock(id) => write!(f, "block {id} does not exist (check the ID with get_outline)"),
+            ProposeError::Protected(id) => write!(f, "block {id} is protected; the AI cannot rewrite it"),
+            ProposeError::Changed(id) => write!(
+                f,
+                "block {id} changed after you read it; read it again with read_range and propose with the new rev"
+            ),
+            ProposeError::Duplicate(id) => write!(f, "the proposal changes block {id} more than once"),
+        }
+    }
+}
+
+impl std::error::Error for ProposeError {}
+
+/// The part of one change that undo and redo restore.
+#[derive(Clone, Debug, PartialEq, Eq)]
+struct EditSnap {
+    state: EditState,
+    text: String,
+    original_text: Option<String>,
+}
+
+/// Changes that changed together with a document transaction (serial number `seq`), before and after.
+#[derive(Clone, Debug)]
+struct Mark {
+    seq: u64,
+    /// (proposal ID, number of the change, before, after)
+    changes: Vec<(String, usize, EditSnap, EditSnap)>,
+}
+
+/// Number of transactions to remember (the same as the limit of the document history).
+const MARKS_LIMIT: usize = 1000;
+
+/// The proposal queue.
+#[derive(Clone, Debug, Default)]
+pub struct ProposalQueue {
+    items: Vec<Proposal>,
+    next: u64,
+    /// The states of changes before and after each accepting or reverting transaction, so that undo and redo
+    /// keep the states in step with the text (undoing an acceptance goes back to pending, undoing a revert
+    /// goes back to accepted).
+    marks: Vec<Mark>,
+}
+
+impl ProposalQueue {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    pub fn proposals(&self) -> &[Proposal] {
+        &self.items
+    }
+
+    pub fn get(&self, id: &str) -> Option<&Proposal> {
+        self.items.iter().find(|p| p.id == id)
+    }
+
+    /// Number of undecided proposals (with a pending change).
+    pub fn pending_count(&self) -> usize {
+        self.items
+            .iter()
+            .filter(|p| p.status() == ProposalStatus::Pending)
+            .count()
+    }
+
+    /// Checks and registers a proposal. Refuses it if the target is missing, protected, or changed after it
+    /// was read.
+    #[allow(clippy::too_many_arguments)]
+    pub fn submit(
+        &mut self,
+        doc: &Document,
+        policy: AiPolicy,
+        client: &str,
+        base_rev: u64,
+        edits: Vec<Edit>,
+        summary: &str,
+        reason: &str,
+    ) -> Result<String, ProposeError> {
+        if policy == AiPolicy::ReadOnly {
+            return Err(ProposeError::ReadOnly);
+        }
+        if edits.is_empty() {
+            return Err(ProposeError::NoEdits);
+        }
+        let mut seen = std::collections::HashSet::new();
+        let mut items = Vec::with_capacity(edits.len());
+        for e in edits {
+            let b = doc
+                .block(&e.target)
+                .ok_or_else(|| ProposeError::NoBlock(e.target.clone()))?;
+            if e.kind != EditKind::InsertAfter {
+                if b.attrs.protected {
+                    return Err(ProposeError::Protected(e.target.clone()));
+                }
+                if doc.changed_at(&e.target) > base_rev {
+                    return Err(ProposeError::Changed(e.target.clone()));
+                }
+                if !seen.insert(e.target.clone()) {
+                    return Err(ProposeError::Duplicate(e.target.clone()));
+                }
+            }
+            items.push(ProposedEdit {
+                base_text: b.text().to_string(),
+                base_kind: b.attrs.kind,
+                edit: e,
+                state: EditState::Pending,
+                original_text: None,
+            });
+        }
+        self.next += 1;
+        let id = format!("pr_{}", self.next);
+        self.items.push(Proposal {
+            id: id.clone(),
+            client: client.to_string(),
+            summary: summary.to_string(),
+            reason: reason.to_string(),
+            base_rev,
+            edits: items,
+            comment: None,
+        });
+        Ok(id)
+    }
+
+    /// Takes a proposal according to the permission. With automatic approval it goes into the document at
+    /// once (unless the deletion is large).
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose(
+        &mut self,
+        session: &mut Session,
+        policy: AiPolicy,
+        guard: DeleteGuard,
+        client: &str,
+        base_rev: u64,
+        edits: Vec<Edit>,
+        summary: &str,
+        reason: &str,
+        now_ms: u64,
+    ) -> Result<Submitted, ProposeError> {
+        let id = self.submit(session.doc(), policy, client, base_rev, edits, summary, reason)?;
+        if policy != AiPolicy::Auto {
+            return Ok(Submitted::Pending(id));
+        }
+        if self.needs_confirmation(session.doc(), &id, guard) {
+            return Ok(Submitted::NeedsConfirmation(id));
+        }
+        match self.accept(session, &id, None, now_ms) {
+            Ok(()) => Ok(Submitted::Applied(id)),
+            // If it cannot be applied, leave it pending (a person looks and decides)
+            Err(_) => Ok(Submitted::Pending(id)),
+        }
+    }
+
+    /// Accepts changes and puts them into the document (all pending ones of the set if `which` is `None`).
+    /// Undo reverts it.
+    pub fn accept(
+        &mut self,
+        session: &mut Session,
+        id: &str,
+        which: Option<usize>,
+        now_ms: u64,
+    ) -> Result<(), ModelError> {
+        let before = self.snapshot();
+        self.accept_inner(session, id, which, now_ms, before)
+    }
+
+    fn accept_inner(
+        &mut self,
+        session: &mut Session,
+        id: &str,
+        which: Option<usize>,
+        now_ms: u64,
+        before: Vec<(String, usize, EditSnap)>,
+    ) -> Result<(), ModelError> {
+        let (tx, done) = self.accept_tx(session.doc_for_ops(), id, which)?;
+        if done.is_empty() {
+            return Ok(());
+        }
+        session.break_coalescing();
+        session.commit(tx, Coalesce::Never, now_ms)?;
+        self.mark_accepted(id, &done);
+        self.record(session.last_seq(), before);
+        self.refresh(session.doc());
+        Ok(())
+    }
+
+    /// Accepts with text edited by a person. Undoing it goes back to the unedited AI text waiting for
+    /// approval.
+    pub fn accept_amended(
+        &mut self,
+        session: &mut Session,
+        id: &str,
+        which: usize,
+        text: &str,
+        now_ms: u64,
+    ) -> Result<(), ModelError> {
+        let before = self.snapshot();
+        if !self.amend(id, which, text) {
+            return Err(ModelError::Invalid("この変更はもう直せません".into()));
+        }
+        let r = self.accept_inner(session, id, Some(which), now_ms, before.clone());
+        if r.is_err() {
+            // If it could not be applied, go back to before the edit
+            self.restore(before);
+        }
+        r
+    }
+
+    /// Call after an undo of the document ([`Session::undo`]). Restores the states of the changes accepted or
+    /// reverted in that transaction to before it. True if a state changed.
+    pub fn undone(&mut self, seq: u64, doc: &Document) -> bool {
+        let Some(m) = self.marks.iter().find(|m| m.seq == seq) else { return false };
+        let back: Vec<_> = m.changes.iter().map(|(id, i, before, _)| (id.clone(), *i, before.clone())).collect();
+        self.restore(back);
+        self.refresh(doc);
+        true
+    }
+
+    /// Call after a redo of the document ([`Session::redo`]). Restores the states of the changes accepted or
+    /// reverted in that transaction to after it. True if a state changed.
+    pub fn redone(&mut self, seq: u64, doc: &Document) -> bool {
+        let Some(m) = self.marks.iter().find(|m| m.seq == seq) else { return false };
+        let fwd: Vec<_> = m.changes.iter().map(|(id, i, _, after)| (id.clone(), *i, after.clone())).collect();
+        self.restore(fwd);
+        self.refresh(doc);
+        true
+    }
+
+    fn snapshot(&self) -> Vec<(String, usize, EditSnap)> {
+        self.items
+            .iter()
+            .flat_map(|p| {
+                p.edits.iter().enumerate().map(|(i, e)| {
+                    (
+                        p.id.clone(),
+                        i,
+                        EditSnap { state: e.state.clone(), text: e.edit.text.clone(), original_text: e.original_text.clone() },
+                    )
+                })
+            })
+            .collect()
+    }
+
+    fn restore(&mut self, snaps: impl IntoIterator<Item = (String, usize, EditSnap)>) {
+        for (id, i, s) in snaps {
+            if let Some(e) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.edits.get_mut(i)) {
+                e.state = s.state;
+                e.edit.text = s.text;
+                e.original_text = s.original_text;
+            }
+        }
+    }
+
+    /// Remembers the changes that changed in transaction `seq`, before and after.
+    fn record(&mut self, seq: Option<u64>, before: Vec<(String, usize, EditSnap)>) {
+        let Some(seq) = seq else { return };
+        let after = self.snapshot();
+        let changes: Vec<_> = before
+            .into_iter()
+            .zip(after)
+            .filter(|((_, _, b), (_, _, a))| a != b)
+            .map(|((id, i, b), (_, _, a))| (id, i, b, a))
+            .collect();
+        if changes.is_empty() {
+            return;
+        }
+        self.marks.retain(|m| m.seq != seq);
+        self.marks.push(Mark { seq, changes });
+        if self.marks.len() > MARKS_LIMIT {
+            self.marks.remove(0);
+        }
+    }
+
+    /// Call after the document changed. Marks pending changes whose target changed or disappeared as stale.
+    /// True if a state changed.
+    pub fn refresh(&mut self, doc: &Document) -> bool {
+        let mut changed = false;
+        for p in &mut self.items {
+            for e in &mut p.edits {
+                if e.state != EditState::Pending {
+                    continue;
+                }
+                let gone = doc.block(&e.edit.target).is_none();
+                // If the text is the same as when proposed, it is not stale even if there were changes in
+                // between (such as one reverted by undo)
+                let moved = e.edit.kind != EditKind::InsertAfter
+                    && doc.block(&e.edit.target).is_some_and(|b| b.text() != e.base_text);
+                if gone || moved {
+                    e.state = EditState::Stale;
+                    changed = true;
+                }
+            }
+        }
+        changed
+    }
+
+    /// Accepts changes of a proposal and returns the transaction that puts them into the document (all
+    /// pending ones of the set if `which` is `None`). After applying the transaction, call
+    /// [`ProposalQueue::mark_accepted`].
+    pub fn accept_tx(
+        &self,
+        doc: &mut Document,
+        id: &str,
+        which: Option<usize>,
+    ) -> Result<(Transaction, Vec<usize>), ModelError> {
+        let p = self
+            .get(id)
+            .ok_or_else(|| ModelError::Invalid(format!("提案 {id} がない")))?;
+        let mut tx = Transaction::new(Origin::Ai {
+            client: p.client.clone(),
+            request_id: p.id.clone(),
+        });
+        let mut done = Vec::new();
+        for (i, e) in p.edits.iter().enumerate() {
+            if which.is_some_and(|w| w != i) || e.state != EditState::Pending {
+                continue;
+            }
+            ops_for_edit(doc, &e.edit, &mut tx.ops)?;
+            done.push(i);
+        }
+        Ok((tx, done))
+    }
+
+    /// Replaces the text of a pending change with what a person edited (it is accepted after this). The text
+    /// by the AI is kept.
+    pub fn amend(&mut self, id: &str, which: usize, text: &str) -> bool {
+        let Some(e) = self
+            .items
+            .iter_mut()
+            .find(|p| p.id == id)
+            .and_then(|p| p.edits.get_mut(which))
+        else {
+            return false;
+        };
+        if e.state != EditState::Pending || e.edit.kind == EditKind::Delete {
+            return false;
+        }
+        if e.original_text.is_none() {
+            e.original_text = Some(std::mem::take(&mut e.edit.text));
+        }
+        e.edit.text = text.replace("\r\n", "\n");
+        true
+    }
+
+    /// Reverts changes that were accepted into the document (every change by the AI if `id` is `None`). The
+    /// revert is one transaction too, and undo brings them back.
+    pub fn revert(
+        &mut self,
+        session: &mut Session,
+        id: Option<&str>,
+        now_ms: u64,
+    ) -> Result<(), pw_model::RevertError> {
+        let before = self.snapshot();
+        session.revert_where(
+            |o| matches!(o, Origin::Ai { request_id, .. } if id.is_none_or(|id| id == request_id)),
+            now_ms,
+        )?;
+        for p in &mut self.items {
+            if id.is_none_or(|id| id == p.id) {
+                for e in &mut p.edits {
+                    if e.state == EditState::Accepted {
+                        e.state = EditState::Reverted;
+                    }
+                }
+            }
+        }
+        self.record(session.last_seq(), before);
+        self.refresh(session.doc());
+        Ok(())
+    }
+
+    pub fn mark_accepted(&mut self, id: &str, edits: &[usize]) {
+        self.set_state(id, edits, EditState::Accepted);
+    }
+
+    /// Rejects changes (all pending ones of the set if `which` is `None`).
+    pub fn reject(&mut self, id: &str, which: Option<usize>, comment: Option<String>) {
+        if let Some(p) = self.items.iter_mut().find(|p| p.id == id) {
+            for (i, e) in p.edits.iter_mut().enumerate() {
+                if which.is_none_or(|w| w == i) && e.state == EditState::Pending {
+                    e.state = EditState::Rejected;
+                }
+            }
+            if comment.is_some() {
+                p.comment = comment;
+            }
+        }
+    }
+
+    fn set_state(&mut self, id: &str, edits: &[usize], s: EditState) {
+        if let Some(p) = self.items.iter_mut().find(|p| p.id == id) {
+            for &i in edits {
+                if let Some(e) = p.edits.get_mut(i) {
+                    e.state = s.clone();
+                }
+            }
+        }
+    }
+
+    /// Whether a person must confirm even with automatic approval (the deleted characters exceed the
+    /// thresholds for share of the document or character count).
+    pub fn needs_confirmation(&self, doc: &Document, id: &str, guard: DeleteGuard) -> bool {
+        let Some(p) = self.get(id) else { return false };
+        let total: usize = doc.blocks().iter().map(|b| b.len()).sum();
+        let deleted: usize = p
+            .edits
+            .iter()
+            .map(|e| match e.edit.kind {
+                EditKind::Delete => text::grapheme_len(&e.base_text),
+                EditKind::Replace => {
+                    let (_, first, _) = split_replace(&e.edit.text);
+                    text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
+                }
+                EditKind::InsertAfter => 0,
+            })
+            .sum();
+        deleted > guard.chars || (total > 0 && deleted as f32 / total as f32 > guard.ratio)
+    }
+}
+
+/// Splits the text of a replace into the 1st line that goes into the target block (kind and text) and the
+/// remaining lines added after it as new blocks. The kind of the 1st line is decided by its line mark, just
+/// like the rest (in line with the tool description, and with read_range returning headings with `# `).
+pub fn split_replace(text: &str) -> (BlockKind, &str, std::str::Split<'_, char>) {
+    let mut lines = text.split('\n');
+    let (kind, first) = parse_line(lines.next().unwrap_or(""));
+    (kind, first, lines)
+}
+
+/// Takes the kind of block and the text from the line mark (`# heading`, `- item`, `1. item`).
+///
+/// A `\` at the start of a line keeps the following characters from being read as a mark (for paragraphs
+/// whose text starts with the same characters as a mark; `format_line` adds it). Only when what follows `\`
+/// reads as a mark (or as the same escaping `\`) does it count as an escape; then `\` is removed and the line
+/// becomes a paragraph. Any other `\` stays as a character (so that a `\` written by an AI unaware of the
+/// escape does not lose characters).
+pub fn parse_line(line: &str) -> (BlockKind, &str) {
+    if let Some(rest) = line.strip_prefix('\\')
+        && needs_escape(rest)
+    {
+        return (BlockKind::Paragraph, rest);
+    }
+    parse_marks(line)
+}
+
+/// Whether the text of a paragraph, written as one line, would be read as something else (a heading or list
+/// item) or as an escaping `\`.
+pub fn needs_escape(text: &str) -> bool {
+    parse_marks(text).0 != BlockKind::Paragraph || text.strip_prefix('\\').is_some_and(needs_escape)
+}
+
+/// Turns a block into one line shown to the AI (line mark + text). `parse_line` gives back the same kind and
+/// text. When the text of a paragraph starts with the same characters as a mark, `\` is put in front, so that
+/// it can be told from headings and list items.
+pub fn format_line(kind: BlockKind, text: &str) -> String {
+    match kind {
+        BlockKind::Paragraph if needs_escape(text) => format!("\\{text}"),
+        BlockKind::Paragraph => text.to_string(),
+        BlockKind::Heading(l) => format!("{} {text}", "#".repeat(l as usize)),
+        BlockKind::ListItem { ordered, depth } => {
+            format!("{}{}{text}", "  ".repeat(depth as usize), if ordered { "1. " } else { "- " })
+        }
+    }
+}
+
+/// Reads only the line mark (does not look at the escaping `\`).
+fn parse_marks(line: &str) -> (BlockKind, &str) {
+    let hashes = line.chars().take_while(|&c| c == '#').count();
+    if (1..=6).contains(&hashes) && line[hashes..].starts_with(' ') {
+        return (BlockKind::Heading(hashes as u8), line[hashes + 1..].trim_start());
+    }
+    let indent = line.chars().take_while(|&c| c == ' ').count();
+    let depth = (indent / 2).min(7) as u8;
+    let rest = &line[indent..];
+    if let Some(t) = rest.strip_prefix("- ").or_else(|| rest.strip_prefix("・")) {
+        return (
+            BlockKind::ListItem {
+                ordered: false,
+                depth,
+            },
+            t,
+        );
+    }
+    let digits = rest.chars().take_while(|c| c.is_ascii_digit()).count();
+    if digits > 0 && rest[digits..].starts_with(". ") {
+        return (
+            BlockKind::ListItem {
+                ordered: true,
+                depth,
+            },
+            &rest[digits + 2..],
+        );
+    }
+    (BlockKind::Paragraph, line)
+}
+
+/// Turns one change into Ops.
+fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), ModelError> {
+    let b = doc
+        .block(&e.target)
+        .ok_or_else(|| ModelError::NoBlock(e.target.clone()))?
+        .clone();
+    match e.kind {
+        EditKind::Delete => ops.push(doc.delete_block_op(&e.target)?),
+        EditKind::Replace => {
+            let (kind, first, lines) = split_replace(&e.text);
+            if kind != b.attrs.kind {
+                ops.push(doc.set_attrs_op(&e.target, BlockAttrs { kind, ..b.attrs.clone() })?);
+            }
+            // Keep the equal parts at the start and end of the text and replace only the middle (preserves
+            // the marks of the equal parts)
+            let old: Vec<&str> = text::graphemes(b.text());
+            let new: Vec<&str> = text::graphemes(first);
+            let pre = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let max_suf = old.len().min(new.len()) - pre;
+            let suf = old
+                .iter()
+                .rev()
+                .zip(new.iter().rev())
+                .take(max_suf)
+                .take_while(|(a, b)| a == b)
+                .count();
+            if old.len() - suf > pre {
+                ops.push(doc.delete_text_op(&e.target, pre..old.len() - suf)?);
+            }
+            let ins: String = new[pre..new.len() - suf].concat();
+            if !ins.is_empty() {
+                // Inserted characters do not take over the marks of the preceding character (excluding
+                // links). Text by the AI goes in as plain characters
+                ops.push(doc.insert_text_op(&e.target, pre, &ins, &[]));
+            }
+            let mut after = e.target.clone();
+            for line in lines {
+                let (kind, t) = parse_line(line);
+                let nb = doc.new_block(BlockAttrs::new(kind), t);
+                let id = nb.id.clone();
+                ops.push(Op::InsertBlock {
+                    after: Some(after),
+                    block: nb,
+                });
+                after = id;
+            }
+        }
+        EditKind::InsertAfter => {
+            let mut after = e.target.clone();
+            for line in e.text.split('\n') {
+                let (kind, t) = parse_line(line);
+                let nb = doc.new_block(BlockAttrs::new(kind), t);
+                let id = nb.id.clone();
+                ops.push(Op::InsertBlock {
+                    after: Some(after),
+                    block: nb,
+                });
+                after = id;
+            }
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_model::{IdGen, MarkKind};
+
+    fn doc(paras: &[&str]) -> Document {
+        let mut d = Document::with_id_gen(IdGen::fixed(1));
+        let first = d.blocks()[0].id.clone();
+        let mut ops = vec![d.insert_text_op(&first, 0, paras[0], &[])];
+        let mut after = first;
+        for p in &paras[1..] {
+            let b = d.new_block(BlockAttrs::new(BlockKind::Paragraph), p);
+            let id = b.id.clone();
+            ops.push(Op::InsertBlock {
+                after: Some(after),
+                block: b,
+            });
+            after = id;
+        }
+        d.apply(Transaction {
+            ops,
+            ..Transaction::user()
+        })
+        .unwrap();
+        d
+    }
+
+    fn id(d: &Document, i: usize) -> BlockId {
+        d.blocks()[i].id.clone()
+    }
+
+    fn edit(target: BlockId, kind: EditKind, text: &str) -> Edit {
+        Edit {
+            target,
+            kind,
+            text: text.into(),
+        }
+    }
+
+    #[test]
+    fn submit_accept_replace_keeps_unchanged_marks() {
+        let mut d = doc(&["今日は晴れです。", "二段落目"]);
+        let a = id(&d, 0);
+        // Make 「今日」 bold
+        let op = d.set_mark_op(&a, 0..2, MarkKind::Bold, true).unwrap();
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        let rev = d.rev();
+        let mut q = ProposalQueue::new();
+        let pid = q
+            .submit(&d, AiPolicy::Approval, "claude#1", rev, vec![edit(a.clone(), EditKind::Replace, "今日は雨です。")], "天気", "事実に合わせる")
+            .unwrap();
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Pending);
+        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        assert!(matches!(tx.origin, Origin::Ai { .. }));
+        d.apply(tx).unwrap();
+        q.mark_accepted(&pid, &done);
+        assert_eq!(d.blocks()[0].text(), "今日は雨です。");
+        assert_eq!(d.blocks()[0].marks().ranges_of(&MarkKind::Bold), vec![0..2]);
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Accepted);
+    }
+
+    #[test]
+    fn paragraph_that_looks_like_a_mark_is_escaped_and_read_back() {
+        // A paragraph starting with the same characters as a mark can be told from a heading or list item in
+        // the form given by read_range (format_line), and parse_line restores it
+        let para = BlockKind::Paragraph;
+        let cases = [
+            "# 番号は 3 けた",
+            "###### 深い",
+            "- 引き算の印",
+            "・りんご",
+            "1. から始まる文",
+            "  - 字下げした印",
+            "\\# すでに打ち消しの形",
+            "\\\\# 二重",
+            "\\",
+            "\\ふつうの字",
+            "#ハッシュタグ",
+            "1.5 倍",
+            "普通の段落",
+            "",
+        ];
+        for t in cases {
+            let line = format_line(para, t);
+            assert_eq!(parse_line(&line), (para, t), "{t:?} → {line:?}");
+        }
+        assert_eq!(format_line(para, "# 番号"), "\\# 番号");
+        assert_eq!(format_line(para, "・りんご"), "\\・りんご");
+        // Not added to paragraphs without mark characters (the form shown to the AI does not change)
+        assert_eq!(format_line(para, "#ハッシュタグ"), "#ハッシュタグ");
+        assert_eq!(format_line(para, "\\ふつうの字"), "\\ふつうの字");
+        // Headings and list items keep their marks. Even if the text starts with mark characters, it comes
+        // back as the text of the heading
+        for kind in [
+            BlockKind::Heading(1),
+            BlockKind::Heading(3),
+            BlockKind::ListItem { ordered: false, depth: 0 },
+            BlockKind::ListItem { ordered: true, depth: 2 },
+        ] {
+            for t in ["見出し", "# 字", "- 字", "\\# 字"] {
+                let line = format_line(kind, t);
+                assert_eq!(parse_line(&line), (kind, t), "{kind:?} {t:?} → {line:?}");
+            }
+        }
+        // A "\" written by an AI unaware of the escape stays as a character
+        assert_eq!(parse_line("\\n は改行"), (para, "\\n は改行"));
+    }
+
+    #[test]
+    fn escaped_replace_keeps_the_paragraph() {
+        // When a paragraph whose text starts with "# " is edited and returned in the form given by read_range
+        // (\# …), it stays a paragraph
+        let mut d = doc(&["# 通しの確認", "本文"]);
+        let (a, b) = (id(&d, 0), id(&d, 1));
+        let mut q = ProposalQueue::new();
+        let shown = format_line(BlockKind::Paragraph, d.blocks()[0].text());
+        assert_eq!(shown, "\\# 通しの確認");
+        let edits = vec![
+            edit(a.clone(), EditKind::Replace, &format!("{shown}（再）")),
+            edit(b.clone(), EditKind::InsertAfter, "\\- 印ではない\n- 箇条"),
+        ];
+        let pid = q.submit(&d, AiPolicy::Approval, "c", d.rev(), edits, "", "").unwrap();
+        let mut sess = pw_model::Session::new(d);
+        let (tx, done) = q.accept_tx(sess.doc_for_ops(), &pid, None).unwrap();
+        sess.commit(tx, Coalesce::Never, 0).unwrap();
+        q.mark_accepted(&pid, &done);
+        d = sess.doc().clone();
+        let got: Vec<(BlockKind, String)> = d.blocks().iter().map(|b| (b.kind(), b.text().to_string())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (BlockKind::Paragraph, "# 通しの確認（再）".to_string()),
+                (BlockKind::Paragraph, "本文".to_string()),
+                (BlockKind::Paragraph, "- 印ではない".to_string()),
+                (BlockKind::ListItem { ordered: false, depth: 0 }, "箇条".to_string()),
+            ]
+        );
+    }
+
+    #[test]
+    fn replace_first_line_marks_set_the_kind() {
+        // read_range returns headings with "# ". Editing and returning them in that form does not put "# "
+        // into the text
+        let mut d = doc(&["", "古い見出し", "箇条"]);
+        let (a, b, c) = (id(&d, 0), id(&d, 1), id(&d, 2));
+        let op = d.set_attrs_op(&b, BlockAttrs::new(BlockKind::Heading(2))).unwrap();
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        let mut q = ProposalQueue::new();
+        let edits = vec![
+            edit(a.clone(), EditKind::Replace, "# 通しの確認\n本文"),
+            edit(b.clone(), EditKind::Replace, "## 新しい見出し"),
+            edit(c.clone(), EditKind::Replace, "普通の段落"),
+        ];
+        let pid = q.submit(&d, AiPolicy::Approval, "c", d.rev(), edits, "", "").unwrap();
+        assert_eq!(q.get(&pid).unwrap().edits[0].base_kind, BlockKind::Paragraph);
+        assert_eq!(q.get(&pid).unwrap().edits[1].base_kind, BlockKind::Heading(2));
+        let mut sess = pw_model::Session::new(d);
+        let (tx, done) = q.accept_tx(sess.doc_for_ops(), &pid, None).unwrap();
+        sess.commit(tx, Coalesce::Never, 0).unwrap();
+        q.mark_accepted(&pid, &done);
+        let d = sess.doc();
+        let got: Vec<(BlockKind, String)> = d.blocks().iter().map(|b| (b.kind(), b.text().to_string())).collect();
+        assert_eq!(
+            got,
+            vec![
+                (BlockKind::Heading(1), "通しの確認".to_string()),
+                (BlockKind::Paragraph, "本文".to_string()),
+                (BlockKind::Heading(2), "新しい見出し".to_string()),
+                (BlockKind::Paragraph, "普通の段落".to_string()),
+            ]
+        );
+        // The change of kind is in the same transaction and is reverted together
+        sess.undo().unwrap();
+        let d = sess.doc();
+        let kinds: Vec<BlockKind> = d.blocks().iter().map(|b| b.kind()).collect();
+        assert_eq!(kinds, vec![BlockKind::Paragraph, BlockKind::Heading(2), BlockKind::Paragraph]);
+        assert_eq!(d.plain_text(), "\n古い見出し\n箇条");
+    }
+
+    fn state(q: &ProposalQueue, id: &str, i: usize) -> EditState {
+        q.get(id).unwrap().edits[i].state.clone()
+    }
+
+    #[test]
+    fn undo_and_redo_move_proposal_states_with_the_text() {
+        // The states are restored along with the text
+        let d = doc(&["今日は晴れです。", "二"]);
+        let (a, b) = (id(&d, 0), id(&d, 1));
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let p = q
+            .propose(
+                &mut s,
+                AiPolicy::Approval,
+                DeleteGuard::default(),
+                "c",
+                rev,
+                vec![edit(a, EditKind::Replace, "今日は雨です。"), edit(b, EditKind::Replace, "弐")],
+                "",
+                "",
+                0,
+            )
+            .unwrap();
+        let pid = p.id().to_string();
+        // Accept only the 1st → undo goes back to pending → redo makes it accepted
+        q.accept(&mut s, &pid, Some(0), 10).unwrap();
+        assert_eq!(state(&q, &pid, 0), EditState::Accepted);
+        let r = s.undo().unwrap();
+        assert!(q.undone(r.seq, s.doc()));
+        assert_eq!(s.doc().plain_text(), "今日は晴れです。\n二");
+        assert_eq!(state(&q, &pid, 0), EditState::Pending);
+        assert_eq!(state(&q, &pid, 1), EditState::Pending);
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Pending);
+        let r = s.redo().unwrap();
+        assert!(q.redone(r.seq, s.doc()));
+        assert_eq!(state(&q, &pid, 0), EditState::Accepted);
+        // Revert → undo goes back to accepted → redo makes it reverted
+        q.revert(&mut s, Some(&pid), 20).unwrap();
+        assert_eq!(state(&q, &pid, 0), EditState::Reverted);
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        assert_eq!(s.doc().plain_text(), "今日は雨です。\n二");
+        assert_eq!(state(&q, &pid, 0), EditState::Accepted);
+        let r = s.redo().unwrap();
+        q.redone(r.seq, s.doc());
+        assert_eq!(state(&q, &pid, 0), EditState::Reverted);
+        // A change that went back to pending can be accepted again
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        assert_eq!(state(&q, &pid, 0), EditState::Pending);
+        q.accept(&mut s, &pid, None, 30).unwrap();
+        assert_eq!(s.doc().plain_text(), "今日は雨です。\n弐");
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Accepted);
+        // Undoing human input does not change the state of proposals
+        let second = id(s.doc(), 1);
+        let op = s.doc_for_ops().insert_text_op(&second, 1, "つ", &[]);
+        s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 40).unwrap();
+        let r = s.undo().unwrap();
+        assert!(!q.undone(r.seq, s.doc()));
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Accepted);
+    }
+
+    #[test]
+    fn undo_amended_accept_restores_the_ai_text() {
+        let d = doc(&["一"]);
+        let a = id(&d, 0);
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let pid = q
+            .propose(&mut s, AiPolicy::Approval, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, "壱")], "", "", 0)
+            .unwrap()
+            .id()
+            .to_string();
+        q.accept_amended(&mut s, &pid, 0, "いち", 10).unwrap();
+        assert_eq!(s.doc().plain_text(), "いち");
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        let e = &q.get(&pid).unwrap().edits[0];
+        assert_eq!((e.state.clone(), e.edit.text.as_str(), e.original_text.clone()), (EditState::Pending, "壱", None));
+        let r = s.redo().unwrap();
+        q.redone(r.seq, s.doc());
+        let e = &q.get(&pid).unwrap().edits[0];
+        assert_eq!((e.state.clone(), e.edit.text.as_str()), (EditState::Accepted, "いち"));
+        assert_eq!(e.original_text.as_deref(), Some("壱"));
+    }
+
+    #[test]
+    fn undo_auto_applied_proposal_makes_it_pending() {
+        let d = doc(&["一"]);
+        let a = id(&d, 0);
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let r = q
+            .propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, "壱")], "", "", 0)
+            .unwrap();
+        assert!(matches!(r, Submitted::Applied(_)));
+        let u = s.undo().unwrap();
+        q.undone(u.seq, s.doc());
+        assert_eq!(q.get(r.id()).unwrap().status(), ProposalStatus::Pending);
+        assert_eq!(q.pending_count(), 1);
+    }
+
+    #[test]
+    fn insert_after_parses_headings_and_lists() {
+        let mut d = doc(&["本文"]);
+        let a = id(&d, 0);
+        let mut q = ProposalQueue::new();
+        let pid = q
+            .submit(&d, AiPolicy::Approval, "c", d.rev(), vec![edit(a, EditKind::InsertAfter, "## 見出し\n- 項目\n1. 番号\n段落")], "", "")
+            .unwrap();
+        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        d.apply(tx).unwrap();
+        q.mark_accepted(&pid, &done);
+        let kinds: Vec<BlockKind> = d.blocks().iter().map(|b| b.kind()).collect();
+        assert_eq!(
+            kinds,
+            vec![
+                BlockKind::Paragraph,
+                BlockKind::Heading(2),
+                BlockKind::ListItem { ordered: false, depth: 0 },
+                BlockKind::ListItem { ordered: true, depth: 0 },
+                BlockKind::Paragraph
+            ]
+        );
+        assert_eq!(d.plain_text(), "本文\n見出し\n項目\n番号\n段落");
+    }
+
+    #[test]
+    fn rejects_stale_protected_and_readonly() {
+        let mut d = doc(&["一", "二"]);
+        let (a, b) = (id(&d, 0), id(&d, 1));
+        let rev = d.rev();
+        let mut q = ProposalQueue::new();
+        assert_eq!(
+            q.submit(&d, AiPolicy::ReadOnly, "c", rev, vec![edit(a.clone(), EditKind::Delete, "")], "", ""),
+            Err(ProposeError::ReadOnly)
+        );
+        // A proposal with an old rev is refused after a person edited the 1st paragraph
+        let op = d.insert_text_op(&a, 1, "つ", &[]);
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        assert_eq!(
+            q.submit(&d, AiPolicy::Approval, "c", rev, vec![edit(a.clone(), EditKind::Replace, "壱")], "", ""),
+            Err(ProposeError::Changed(a.clone()))
+        );
+        // The 2nd paragraph has not changed, so it is taken
+        assert!(q.submit(&d, AiPolicy::Approval, "c", rev, vec![edit(b.clone(), EditKind::Replace, "弐")], "", "").is_ok());
+        // A protected block
+        let mut attrs = d.block(&b).unwrap().attrs.clone();
+        attrs.protected = true;
+        let op = d.set_attrs_op(&b, attrs).unwrap();
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        assert_eq!(
+            q.submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(b.clone(), EditKind::Delete, "")], "", ""),
+            Err(ProposeError::Protected(b))
+        );
+    }
+
+    #[test]
+    fn refresh_marks_stale_after_human_edit() {
+        let mut d = doc(&["一", "二"]);
+        let a = id(&d, 0);
+        let mut q = ProposalQueue::new();
+        let pid = q
+            .submit(&d, AiPolicy::Approval, "c", d.rev(), vec![edit(a.clone(), EditKind::Replace, "壱")], "", "")
+            .unwrap();
+        assert!(!q.refresh(&d));
+        let op = d.insert_text_op(&a, 1, "つ", &[]);
+        d.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        assert!(q.refresh(&d));
+        assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Stale);
+        // Accepting a stale change does nothing
+        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        assert!(tx.ops.is_empty() && done.is_empty());
+    }
+
+    #[test]
+    fn partial_accept_and_reject() {
+        let mut d = doc(&["一", "二", "三"]);
+        let (a, b) = (id(&d, 0), id(&d, 1));
+        let mut q = ProposalQueue::new();
+        let pid = q
+            .submit(
+                &d,
+                AiPolicy::Approval,
+                "c",
+                d.rev(),
+                vec![edit(a, EditKind::Replace, "壱"), edit(b, EditKind::Delete, "")],
+                "",
+                "",
+            )
+            .unwrap();
+        let (tx, done) = q.accept_tx(&mut d, &pid, Some(0)).unwrap();
+        d.apply(tx).unwrap();
+        q.mark_accepted(&pid, &done);
+        q.reject(&pid, None, Some("消さないで".into()));
+        let p = q.get(&pid).unwrap();
+        assert_eq!(p.status(), ProposalStatus::Partial);
+        assert_eq!(p.comment.as_deref(), Some("消さないで"));
+        assert_eq!(d.plain_text(), "壱\n二\n三");
+    }
+
+    #[test]
+    fn auto_policy_applies_and_undo_restores() {
+        let d = doc(&["今日は晴れです。", "二"]);
+        let a = id(&d, 0);
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let r = q
+            .propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(a.clone(), EditKind::Replace, "今日は雨です。")], "", "", 0)
+            .unwrap();
+        assert!(matches!(r, Submitted::Applied(_)));
+        assert_eq!(s.doc().blocks()[0].text(), "今日は雨です。");
+        s.undo().unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "今日は晴れです。");
+        // Approval mode does not change the document
+        let rev = s.doc().rev();
+        let r = q
+            .propose(&mut s, AiPolicy::Approval, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, "明日")], "", "", 0)
+            .unwrap();
+        assert!(matches!(r, Submitted::Pending(_)));
+        assert_eq!(s.doc().blocks()[0].text(), "今日は晴れです。");
+        q.accept(&mut s, r.id(), None, 10).unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "明日");
+        assert_eq!(q.get(r.id()).unwrap().status(), ProposalStatus::Accepted);
+    }
+
+    #[test]
+    fn revert_accepted_proposal() {
+        let d = doc(&["一", "二"]);
+        let (a, b) = (id(&d, 0), id(&d, 1));
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let p1 = q
+            .propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, "壱")], "", "", 0)
+            .unwrap();
+        let rev = s.doc().rev();
+        let p2 = q
+            .propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(b, EditKind::Replace, "弐")], "", "", 0)
+            .unwrap();
+        assert_eq!(s.doc().plain_text(), "壱\n弐");
+        q.revert(&mut s, Some(p1.id()), 10).unwrap();
+        assert_eq!(s.doc().plain_text(), "一\n弐");
+        assert_eq!(q.get(p1.id()).unwrap().status(), ProposalStatus::Reverted);
+        assert_eq!(q.get(p2.id()).unwrap().status(), ProposalStatus::Accepted);
+        q.revert(&mut s, None, 20).unwrap();
+        assert_eq!(s.doc().plain_text(), "一\n二");
+    }
+
+    #[test]
+    fn amend_then_accept() {
+        let d = doc(&["今日は晴れです。"]);
+        let a = id(&d, 0);
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let r = q
+            .propose(&mut s, AiPolicy::Approval, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, "今日は雨です。")], "", "", 0)
+            .unwrap();
+        assert!(q.amend(r.id(), 0, "今日は小雨です。"));
+        q.accept(&mut s, r.id(), Some(0), 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "今日は小雨です。");
+        let e = &q.get(r.id()).unwrap().edits[0];
+        assert_eq!(e.original_text.as_deref(), Some("今日は雨です。"));
+        // It cannot be edited after it was accepted
+        assert!(!q.amend(r.id(), 0, "x"));
+    }
+
+    #[test]
+    fn large_delete_needs_confirmation() {
+        let d = doc(&["あいうえお", "かきくけこ", "さしすせそ"]);
+        let mut q = ProposalQueue::new();
+        let small = q
+            .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 0), EditKind::Replace, "あいうえ")], "", "")
+            .unwrap();
+        assert!(!q.needs_confirmation(&d, &small, DeleteGuard::default()));
+        let big = q
+            .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 1), EditKind::Delete, "")], "", "")
+            .unwrap();
+        assert!(q.needs_confirmation(&d, &big, DeleteGuard::default()));
+    }
+}

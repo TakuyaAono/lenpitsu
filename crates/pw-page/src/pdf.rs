@@ -183,7 +183,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     }
     pdf.pages(tree_id).kids(page_ids.iter().copied()).count(page_ids.len() as i32);
     pdf.catalog(catalog_id).pages(tree_id);
-    pdf.document_info(info_id).title(TextStr(&doc.title)).producer(TextStr("Renpitsu (pw-page)"));
+    pdf.document_info(info_id).title(TextStr(&doc.title)).producer(TextStr("Lenpitsu (pw-page)"));
     Ok(pdf.finish())
 }
 

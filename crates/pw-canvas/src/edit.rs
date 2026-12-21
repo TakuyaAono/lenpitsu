@@ -453,6 +453,30 @@ pub fn set_kind(
     commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
+/// Toggles protection from rewriting by the AI: removes it if all selected paragraphs are protected,
+/// otherwise protects them all.
+pub fn toggle_protect(
+    session: &mut Session,
+    sel: &Selection,
+    now_ms: u64,
+) -> Result<Selection, ModelError> {
+    let doc = session.doc();
+    let blocks = selected_blocks(doc, sel);
+    let all = blocks
+        .iter()
+        .all(|id| doc.block(id).is_some_and(|b| b.attrs.protected));
+    let mut ops = Vec::new();
+    for id in blocks {
+        let b = doc.block(&id).expect("選択範囲のブロック");
+        if b.attrs.protected == all {
+            let mut a = b.attrs.clone();
+            a.protected = !all;
+            ops.push(doc.set_attrs_op(&id, a)?);
+        }
+    }
+    commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
+}
+
 /// Toggles a list: back to body text if all are lists of the same kind, otherwise makes them a list.
 pub fn toggle_list(
     session: &mut Session,

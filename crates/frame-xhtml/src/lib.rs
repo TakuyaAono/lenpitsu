@@ -4,7 +4,7 @@
 //! Characters stay text instead of becoming shapes, so readers can search, select and read them aloud.
 //!
 //! Independent of the layout engine. The caller repacks its layout result into [`Page`]
-//! (Renpitsu builds it from pw-page, the common page format of its own typesetting).
+//! (Lenpitsu builds it from pw-page, the common page format of its own typesetting).
 //!
 //! ## How text is placed
 //!

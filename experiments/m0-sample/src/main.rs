@@ -294,7 +294,7 @@ fn sample_blocks(st: &Styles) -> Vec<Block> {
         para("p_01", &st.body, "　吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。しかもあとで聞くとそれは書生という人間中で一番獰悪な種族であったそうだ。「この書生というのは時々我々を捕えて煮て食うという話である。」しかしその当時は何という考もなかったから別段恐しいとも思わなかった。", None),
         para("p_02", &st.body, "　句読点が行頭に来る箇所を作るための文：あいうえおかきくけこさしすせそたちつてとなにぬねのはひふへほまみむめも、やゆよらりるれろわをん。「かぎ括弧」と（丸括弧）と『二重かぎ括弧』と【隅付き括弧】が続く――ダッシュや……三点リーダーも入れる。ちょっとしたキャッシュ、ジャッジ、ショッピングのような小書き仮名と長音を含む語。", None),
         para("h_03", &st.h2, "和欧混植", None),
-        para("p_03", &st.body, "　RenpitsuはRustで書かれ、組版は自作のyokogumi 0.1で行う。MCP（Model Context Protocol）経由でClaudeなどのLLMから文書を読み書きできる。数字は2026年12月17日、版は3.15.0、割合は30%とする。", None),
+        para("p_03", &st.body, "　LenpitsuはRustで書かれ、組版は自作のyokogumi 0.1で行う。MCP（Model Context Protocol）経由でClaudeなどのLLMから文書を読み書きできる。数字は2026年12月17日、版は3.15.0、割合は30%とする。", None),
         para("h_04", &st.h2, "ルビ", None),
         para("p_04", &st.body, "　｜連筆《れんぴつ》は、｜原稿用紙《げんこうようし》の縦書きにも対応する。｜鞦韆《ぶら》下げ、｜東叡府《とうえいふ》のように親文字より長いルビも試す。", None),
         para("h_05", &st.h2, "箇条書き", None),
@@ -731,7 +731,7 @@ fn genko(out: &Path, embedding: pw_page::FontEmbedding) {
 
 fn kinsoku_stress(out: &Path) {
     let rules = genko_grid::KinsokuRules::strong();
-    let text = "「吾輩は猫である。」名前はまだ無い。どこで生れたか、とんと見当がつかぬ。何でも（薄暗い）じめじめした所で、ニャーニャー泣いていた事だけは記憶している！　吾輩はここで始めて『人間』というものを見た？　しかもあとで聞くと、それは書生という人間中で一番獰悪な種族であったそうだ……。この書生というのは――時々我々を捕えて【煮て】食うという話である。RenpitsuはRustで書かれ、MCP（Model Context Protocol）経由で読み書きできる。";
+    let text = "「吾輩は猫である。」名前はまだ無い。どこで生れたか、とんと見当がつかぬ。何でも（薄暗い）じめじめした所で、ニャーニャー泣いていた事だけは記憶している！　吾輩はここで始めて『人間』というものを見た？　しかもあとで聞くと、それは書生という人間中で一番獰悪な種族であったそうだ……。この書生というのは――時々我々を捕えて【煮て】食うという話である。LenpitsuはRustで書かれ、MCP（Model Context Protocol）経由で読み書きできる。";
     let mut fonts = yk::FontSet::default();
     let f = fonts.add(yk::Font::new(load_font(MINCHO, 0), 0).unwrap());
     let style = yk::ParaStyle {

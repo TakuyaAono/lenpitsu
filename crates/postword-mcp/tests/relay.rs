@@ -1,0 +1,124 @@
+//! Starts the relay `postword-mcp.exe` as a child process and speaks MCP on standard input and output
+//! (connected the way Claude Desktop does). This test listens on this user's pipe in place of Lenpitsu. If
+//! Lenpitsu is running, the pipe name is taken, so the test is skipped.
+#![cfg(windows)]
+
+use std::sync::{Arc, mpsc};
+use std::time::{Duration, Instant};
+
+use pw_core::{AiPolicy, DeleteGuard, Edit, Proposal, ProposalQueue, Submitted};
+use pw_mcp::{Bridge, DocEntry, Host, ListenState};
+use pw_model::{Document, IdGen, Mode, Session, Transaction};
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+
+struct H {
+    session: Session,
+    queue: ProposalQueue,
+}
+
+impl Host for H {
+    fn documents(&self) -> Vec<DocEntry> {
+        vec![DocEntry { id: "doc-1".into(), title: "中継の確認".into(), path: None, mode: Mode::Yokogaki, policy: AiPolicy::Approval }]
+    }
+    fn document(&self, id: &str) -> Option<&Document> {
+        (id == "doc-1").then(|| self.session.doc())
+    }
+    fn propose(&mut self, _d: &str, c: &str, rev: u64, e: Vec<Edit>, s: &str, r: &str) -> Result<Submitted, String> {
+        self.queue
+            .propose(&mut self.session, AiPolicy::Approval, DeleteGuard::default(), c, rev, e, s, r, 0)
+            .map_err(|e| e.to_string())
+    }
+    fn proposal(&self, id: &str) -> Option<Proposal> {
+        self.queue.get(id).cloned()
+    }
+}
+
+#[test]
+fn relay_carries_mcp_over_stdio() {
+    let mut bridge = Bridge::new(Arc::new(|| {}));
+    let (tx, rx) = mpsc::channel();
+    pw_mcp::start_pipe_server(&bridge, move |s| {
+        let _ = tx.send(s);
+    })
+    .unwrap();
+    match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
+        ListenState::Listening(_) => {}
+        ListenState::Failed(e) => {
+            eprintln!("飛ばす: このユーザーのパイプで待ち受けられない（連筆が起動中かもしれない）: {e}");
+            return;
+        }
+    }
+    let exe = env!("CARGO_BIN_EXE_postword-mcp");
+    // Have the relay write its log to a place for tests
+    let log_dir = std::env::temp_dir().join(format!("pw-relay-log-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&log_dir);
+    let child_log_dir = log_dir.clone();
+    // Signal when the lists have been fetched (listed), check the number of connections on the Lenpitsu side
+    // (ack), then call a tool
+    let (listed_tx, listed_rx) = mpsc::channel::<()>();
+    let (ack_tx, ack_rx) = mpsc::channel::<()>();
+    let client = std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let mut child = tokio::process::Command::new(exe)
+                .env("POSTWORD_LOG_DIR", &child_log_dir)
+                .stdin(std::process::Stdio::piped())
+                .stdout(std::process::Stdio::piped())
+                .kill_on_drop(true)
+                .spawn()
+                .unwrap();
+            let out = child.stdout.take().unwrap();
+            let inp = child.stdin.take().unwrap();
+            let c = ().serve((out, inp)).await.unwrap();
+            // The relay answers the lists of tools and prompts (no connection to Lenpitsu yet)
+            let tools = c.list_all_tools().await.unwrap().len();
+            let prompts = c.list_all_prompts().await.unwrap().len();
+            listed_tx.send(()).unwrap();
+            ack_rx.recv_timeout(Duration::from_secs(10)).unwrap();
+            let r = c
+                .call_tool(CallToolRequestParams::new("list_documents".to_string()))
+                .await
+                .unwrap();
+            let text: String = r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect();
+            c.cancel().await.unwrap();
+            // When the client closes, the relay ends too
+            let st = tokio::time::timeout(Duration::from_secs(10), child.wait()).await;
+            (text, st.map(|s| s.map(|s| s.success())), tools, prompts)
+        })
+    });
+    let mut doc = Document::with_id_gen(IdGen::fixed(1));
+    doc.apply(Transaction::user()).ok();
+    let mut h = H { session: Session::new(doc), queue: ProposalQueue::new() };
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let mut before_call = None;
+    while !client.is_finished() {
+        assert!(Instant::now() < deadline, "時間切れ");
+        if listed_rx.try_recv().is_ok() {
+            before_call = Some(bridge.connections());
+            ack_tx.send(()).unwrap();
+        }
+        bridge.process(&mut h);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    let (text, exited, tools, prompts) = client.join().unwrap();
+    assert_eq!(tools, 7);
+    assert_eq!(prompts, 4);
+    assert_eq!(before_call, Some(0), "一覧を答えるだけなら連筆につながない");
+    assert_eq!(bridge.connections(), 1, "ツールを呼んだときにつなぐ");
+    assert!(text.contains("中継の確認"), "{text}");
+    assert!(matches!(exited, Ok(Ok(true))), "中継が終わらない: {exited:?}");
+
+    // The log contains only the start and the calls (tool name and success), not the text (results, which
+    // include document titles)
+    let raw = std::fs::read_to_string(log_dir.join(pw_mcp::calllog::FILE)).unwrap();
+    let lines: Vec<serde_json::Value> = raw.lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    assert_eq!(lines.len(), 2, "{raw}");
+    assert_eq!(lines[0]["event"], "start");
+    assert_eq!(lines[1]["event"], "call");
+    assert_eq!(lines[1]["tool"], "list_documents");
+    assert_eq!(lines[1]["result"], "ok");
+    assert_eq!(lines[1]["client"], "rmcp");
+    assert!(!raw.contains("中継の確認"), "結果の中身がログに入った: {raw}");
+    std::fs::remove_dir_all(&log_dir).unwrap();
+}

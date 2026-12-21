@@ -1,7 +1,7 @@
 [package]
 name = "pw-canvas"
 version = "0.1.0"
-description = "Renpitsu: custom editing surface (layout, glyph rendering, caret, IME)"
+description = "Lenpitsu: custom editing surface (layout, glyph rendering, caret, IME)"
 publish = false
 edition.workspace = true
 license.workspace = true
@@ -12,6 +12,7 @@ egui.workspace = true
 parley.workspace = true
 swash.workspace = true
 pw-model.workspace = true
+pw-i18n.workspace = true
 
 [target.'cfg(windows)'.dependencies]
 tsf-ime.workspace = true

@@ -35,6 +35,6 @@ ime.replace(ime.selection(), "字").unwrap();
 
 ## Status
 
-A minimal version for the M0 technical validation of Renpitsu (連筆). Checked with Microsoft IME.
+A minimal version for the M0 technical validation of Lenpitsu (連筆). Checked with Microsoft IME.
 
 The license is MIT. The only dependencies are `windows` and `windows-core` (MIT OR Apache-2.0).

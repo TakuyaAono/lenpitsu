@@ -31,6 +31,34 @@ struct Entry {
     coalesce: Coalesce,
     /// Time of the last grouping (milliseconds).
     at_ms: u64,
+    /// Serial number of the transaction.
+    seq: u64,
+    /// Serial numbers of the transactions this one reverted ([`Session::revert_where`]).
+    reverts: Vec<u64>,
+}
+
+/// Why [`Session::revert_where`] could not revert.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum RevertError {
+    /// There is no transaction to revert (not in the history, or already reverted).
+    Nothing,
+    /// A person or something else changed the same block afterwards.
+    Conflict(Vec<crate::BlockId>),
+    /// The inverse Ops could not be applied (the order of paragraphs had changed, for example).
+    Model(ModelError),
+}
+
+impl std::fmt::Display for RevertError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            RevertError::Nothing => write!(f, "戻せる変更がありません"),
+            RevertError::Conflict(ids) => {
+                let ids: Vec<&str> = ids.iter().map(|i| i.as_str()).collect();
+                write!(f, "後から直した段落があるので戻せません（{}）", ids.join("、"))
+            }
+            RevertError::Model(e) => write!(f, "戻せません: {e}"),
+        }
+    }
 }
 
 /// Result of an undo.
@@ -39,6 +67,8 @@ pub struct Restored {
     /// The selection to set after going back.
     pub selection: Option<Selection>,
     pub rev: u64,
+    /// Serial number of the undone (or redone) transaction ([`Session::last_seq`]).
+    pub seq: u64,
 }
 
 /// A document together with its history. All edits go through [`Session::commit`].
@@ -48,6 +78,7 @@ pub struct Session {
     undo: Vec<Entry>,
     redo: Vec<Entry>,
     limit: usize,
+    next_seq: u64,
 }
 
 impl Session {
@@ -57,6 +88,7 @@ impl Session {
             undo: Vec::new(),
             redo: Vec::new(),
             limit: 1000,
+            next_seq: 0,
         }
     }
 
@@ -68,6 +100,12 @@ impl Session {
     /// history, so always change it with `commit`.
     pub fn doc_for_ops(&mut self) -> &mut Document {
         &mut self.doc
+    }
+
+    /// Serial number of the newest transaction (the next to be undone). Used to find information tied to a
+    /// transaction (such as the acceptance of a proposal) on undo and redo ([`Restored::seq`]).
+    pub fn last_seq(&self) -> Option<u64> {
+        self.undo.last().map(|e| e.seq)
     }
 
     pub fn can_undo(&self) -> bool {
@@ -105,6 +143,7 @@ impl Session {
             last.selection_after = tx.selection_after.clone();
             last.at_ms = now_ms;
         } else {
+            self.next_seq += 1;
             self.undo.push(Entry {
                 ops: tx.ops.clone(),
                 inverse: applied.inverse.clone(),
@@ -113,6 +152,8 @@ impl Session {
                 selection_after: tx.selection_after.clone(),
                 coalesce,
                 at_ms: now_ms,
+                seq: self.next_seq,
+                reverts: Vec::new(),
             });
             if self.undo.len() > self.limit {
                 self.undo.remove(0);
@@ -133,10 +174,12 @@ impl Session {
         match self.doc.apply(tx) {
             Ok(a) => {
                 let sel = e.selection_before.clone();
+                let seq = e.seq;
                 self.redo.push(e);
                 Some(Restored {
                     selection: sel,
                     rev: a.rev,
+                    seq,
                 })
             }
             Err(_) => {
@@ -162,10 +205,12 @@ impl Session {
                 let sel = e.selection_after.clone();
                 // Input after a redo is not grouped
                 e.coalesce = Coalesce::Never;
+                let seq = e.seq;
                 self.undo.push(e);
                 Some(Restored {
                     selection: sel,
                     rev: a.rev,
+                    seq,
                 })
             }
             Err(_) => {
@@ -174,6 +219,68 @@ impl Session {
                 None
             }
         }
+    }
+
+    /// Reverts, with inverse Ops, only the transactions whose origin matches `pick` (for example, the
+    /// acceptance of a certain AI proposal). The revert itself is one transaction too (originating from a
+    /// person) and can be undone.
+    ///
+    /// If another transaction changed the same block afterwards, nothing is reverted and
+    /// [`RevertError::Conflict`] is returned.
+    pub fn revert_where(
+        &mut self,
+        pick: impl Fn(&Origin) -> bool,
+        now_ms: u64,
+    ) -> Result<Applied, RevertError> {
+        // Leave out transactions already reverted (those whose reverting transaction is still in the history)
+        let reverted: std::collections::HashSet<u64> =
+            self.undo.iter().flat_map(|e| e.reverts.iter().copied()).collect();
+        let picked: Vec<usize> = (0..self.undo.len())
+            .filter(|&i| pick(&self.undo[i].origin) && !reverted.contains(&self.undo[i].seq))
+            .collect();
+        if picked.is_empty() {
+            return Err(RevertError::Nothing);
+        }
+        let picked_seq: Vec<u64> = picked.iter().map(|&i| self.undo[i].seq).collect();
+        let mut conflicts: Vec<crate::BlockId> = Vec::new();
+        for &i in &picked {
+            let mine: std::collections::HashSet<&crate::BlockId> = self.undo[i].ops.iter().map(Op::block_id).collect();
+            for later in &self.undo[i + 1..] {
+                // Transactions being reverted do not conflict with one another, nor does a reverted
+                // transaction with the one that reverted it
+                if picked_seq.contains(&later.seq)
+                    || reverted.contains(&later.seq)
+                    || later.reverts.iter().any(|s| reverted.contains(s))
+                {
+                    continue;
+                }
+                for op in &later.ops {
+                    let b = op.block_id();
+                    if mine.contains(b) && !conflicts.contains(b) {
+                        conflicts.push(b.clone());
+                    }
+                }
+            }
+        }
+        if !conflicts.is_empty() {
+            return Err(RevertError::Conflict(conflicts));
+        }
+        let mut ops = Vec::new();
+        for &i in picked.iter().rev() {
+            ops.extend(self.undo[i].inverse.iter().cloned());
+        }
+        self.break_coalescing();
+        let tx = Transaction {
+            origin: Origin::User,
+            ops,
+            selection_before: None,
+            selection_after: None,
+        };
+        let applied = self.commit(tx, Coalesce::Never, now_ms).map_err(RevertError::Model)?;
+        if let Some(last) = self.undo.last_mut() {
+            last.reverts = picked_seq;
+        }
+        Ok(applied)
     }
 
     /// Ends the grouping (when the caret was moved and so on).

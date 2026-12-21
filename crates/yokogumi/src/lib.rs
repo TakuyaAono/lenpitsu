@@ -1087,7 +1087,7 @@ mod tests {
 
     #[test]
     fn kinsoku_and_justification() {
-        let text = "「吾輩は猫である。」名前はまだ無い。どこで生れたか、とんと見当がつかぬ。ちょっとしたキャッシュ、ジャッジ――時々……です。RenpitsuはRustで書かれ、MCP（Model Context Protocol）経由で読み書きできる。";
+        let text = "「吾輩は猫である。」名前はまだ無い。どこで生れたか、とんと見当がつかぬ。ちょっとしたキャッシュ、ジャッジ――時々……です。LenpitsuはRustで書かれ、MCP（Model Context Protocol）経由で読み書きできる。";
         for m in 6..=30 {
             let ls = lines(text, m as f32);
             let n = ls.len();

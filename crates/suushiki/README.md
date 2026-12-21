@@ -1,7 +1,7 @@
 # suushiki (数式, "math formula")
 
 A Rust crate that reads the LaTeX math notation (the commonly used part) and typesets it with a math font that has an OpenType **MATH table**.
-It uses neither TeX nor JavaScript. Made for [Renpitsu (連筆)](../../README.md) and published as an independent crate.
+It uses neither TeX nor JavaScript. Made for [Lenpitsu (連筆)](../../README.md) and published as an independent crate.
 
 The layout follows the values of [OpenType MATH](https://learn.microsoft.com/typography/opentype/spec/math) and
 the layout rules of [MathML Core](https://www.w3.org/TR/mathml-core/).

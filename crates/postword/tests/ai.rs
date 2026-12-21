@@ -1,0 +1,351 @@
+//! End-to-end test of the AI features: a real MCP client (rmcp) reads the document of the application and
+//! makes proposals, and a person accepts or rejects them in the proposal panel. An in-memory channel (duplex
+//! of tokio) stands in for the named pipe.
+
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use egui::Vec2;
+use egui_kittest::Harness;
+use egui_kittest::kittest::{NodeT, Queryable};
+use postword::{App, sample_document};
+use rmcp::ServiceExt;
+use rmcp::model::CallToolRequestParams;
+
+fn harness() -> Harness<'static, App> {
+    let mut h = Harness::builder()
+        .with_size(Vec2::new(1280.0, 800.0))
+        .with_context_setup(|ctx| {
+            App::setup_context(ctx);
+        })
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(sample_document(), None));
+    h.run_steps(2);
+    h
+}
+
+fn call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
+    CallToolRequestParams::new(name.to_string()).with_arguments(args.as_object().unwrap().clone())
+}
+
+/// Runs a client on another thread. `script` is what the client does.
+fn client<F, Fut, T>(h: &Harness<'static, App>, script: F) -> JoinHandle<T>
+where
+    F: FnOnce(rmcp::service::RunningService<rmcp::RoleClient, ()>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = T>,
+    T: Send + 'static,
+{
+    let server = h.state().ai().server();
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        rt.block_on(async move {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let _ = server.serve_io(a).await;
+            });
+            let c = ().serve(b).await.unwrap();
+            script(c).await
+        })
+    })
+}
+
+/// Advances the UI until the client finishes.
+fn pump<T>(h: &mut Harness<'static, App>, t: JoinHandle<T>) -> T {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !t.is_finished() {
+        assert!(Instant::now() < deadline, "時間切れ");
+        h.run_steps(1);
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    h.run_steps(2);
+    t.join().unwrap()
+}
+
+fn text_of(r: &rmcp::model::CallToolResult) -> String {
+    r.content.iter().filter_map(|c| c.as_text()).map(|t| t.text.clone()).collect()
+}
+
+/// The rev in the result of read_range.
+fn rev_of(read: &str) -> u64 {
+    read.split("rev ").nth(1).unwrap().split(',').next().unwrap().parse().unwrap()
+}
+
+/// Gets the ID of the block containing `needle` from the result of read_range.
+fn id_of(read: &str, needle: &str) -> String {
+    let line = read.lines().find(|l| l.contains(needle)).unwrap_or_else(|| panic!("{needle} がない: {read}"));
+    line.trim_start_matches('[').split([']', ' ']).next().unwrap().to_string()
+}
+
+#[test]
+fn proposal_is_shown_and_accepted_in_panel() {
+    let mut h = harness();
+    let before = h.state().session().doc().plain_text();
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let rev = rev_of(&read);
+        let id = id_of(&read, "連筆で書く");
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "見出しを短く", "reason": "簡潔にする",
+                    "edits": [{"target_id": id, "op": "replace", "text": "連筆で書こう"}]}),
+            ))
+            .await
+            .unwrap();
+        let out = text_of(&r);
+        c.cancel().await.unwrap();
+        out
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    // The text does not change until accepted. The proposal panel opens, and the title bar shows the number
+    // waiting
+    assert_eq!(h.state().session().doc().plain_text(), before);
+    assert!(h.state().ai().status_text().contains("承認待ち 1"));
+    h.get_by_label("見出しを短く");
+    // The rejection reason box has a name for screen readers (it was missing when checked on a real PC)
+    assert!(h.query_all_by_label("却下の理由").any(|n| n.accesskit_node().role() == egui::Role::TextInput));
+    // Both the frame in the text and the proposal panel have "Accept". Press the one in the text here (the
+    // panel is drawn first)
+    let buttons: Vec<_> = h.query_all_by_label("承認").collect();
+    assert_eq!(buttons.len(), 2);
+    buttons.last().unwrap().click();
+    h.run_steps(2);
+    let after = h.state().session().doc().plain_text();
+    assert!(after.contains("連筆で書こう"), "{after}");
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+    // Ctrl+Z reverts it. The proposal goes back to pending, and "Accept" appears again in the frame in the
+    // text and in the panel
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().plain_text(), before);
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+    assert_eq!(h.query_all_by_label("承認").count(), 2);
+    // Redo with Ctrl+Y makes it accepted again
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Y);
+    h.run_steps(2);
+    assert!(h.state().session().doc().plain_text().contains("連筆で書こう"));
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+}
+
+#[test]
+fn rejection_comment_reaches_client() {
+    let mut h = harness();
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let id = id_of(&read, "連筆で書く");
+        let rev = rev_of(&read);
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "消す",
+                    "edits": [{"target_id": id, "op": "delete"}]}),
+            ))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    let pid = out.lines().next().unwrap().trim_start_matches("proposal_id: ").to_string();
+    h.state_mut().ai_mut().comment = "見出しは残す".into();
+    // Press "Reject" in the proposal panel (the frame in the text has one too; the panel comes first)
+    h.query_all_by_label("却下").next().unwrap().click();
+    h.run_steps(2);
+    let t = client(&h, move |c| async move {
+        let r = c.call_tool(call("get_proposal_status", serde_json::json!({"proposal_id": pid}))).await.unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let st = pump(&mut h, t);
+    assert!(st.contains("status: rejected"), "{st}");
+    assert!(st.contains("human comment: 見出しは残す"), "{st}");
+}
+
+#[test]
+fn human_edit_makes_proposal_stale() {
+    let mut h = harness();
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let id = id_of(&read, "連筆で書く");
+        let rev = rev_of(&read);
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "直す",
+                    "edits": [{"target_id": id, "op": "replace", "text": "別の題"}]}),
+            ))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    // A person adds to the heading (the first block, where the caret is)
+    h.state_mut().canvas_mut().focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("！".into()));
+    h.run_steps(2);
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+    let p = &h.state().ai().queue.proposals()[0];
+    assert_eq!(p.status(), pw_core::ProposalStatus::Stale);
+}
+
+#[test]
+fn read_only_policy_refuses() {
+    let mut h = harness();
+    h.state_mut().ai_mut().policy = pw_core::AiPolicy::ReadOnly;
+    let t = client(&h, |c| async move {
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": 0, "summary": "x",
+                    "edits": [{"target_id": "p-x", "op": "delete"}]}),
+            ))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        (r.is_error, text_of(&r))
+    });
+    let (is_err, msg) = pump(&mut h, t);
+    assert_eq!(is_err, Some(true));
+    assert!(msg.contains("p-x") || msg.contains("read only"), "{msg}");
+}
+
+#[test]
+fn amend_then_accept_in_panel() {
+    let mut h = harness();
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let id = id_of(&read, "連筆で書く");
+        let rev = rev_of(&read);
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "題を変える",
+                    "edits": [{"target_id": id, "op": "replace", "text": "連筆で書こう"}]}),
+            ))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    let pid = out.lines().next().unwrap().trim_start_matches("proposal_id: ").to_string();
+    h.get_by_label("直す").click();
+    h.run_steps(2);
+    // The edit box contains the text of the AI. A person edits it and accepts
+    h.state_mut().ai_mut().editing.as_mut().unwrap().2 = "連筆で書いてみよう".into();
+    h.get_by_label("直した文で承認").click();
+    h.run_steps(2);
+    let doc = h.state().session().doc().plain_text();
+    assert!(doc.starts_with("連筆で書いてみよう\n"), "{doc}");
+    let t = client(&h, move |c| async move {
+        let r = c.call_tool(call("get_proposal_status", serde_json::json!({"proposal_id": pid}))).await.unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let st = pump(&mut h, t);
+    assert!(st.contains("a human edited it before accepting. Text that went in: 連筆で書いてみよう"), "{st}");
+}
+
+#[test]
+fn proposal_waits_while_typing_in_that_paragraph() {
+    let mut h = harness();
+    // A person adds to the heading (the caret is in the first paragraph)
+    h.state_mut().canvas_mut().focus();
+    h.run_steps(1);
+    h.event(egui::Event::Text("！".into()));
+    h.run_steps(1);
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let id = id_of(&read, "連筆で書く");
+        let rev = rev_of(&read);
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "x",
+                    "edits": [{"target_id": id, "op": "replace", "text": "別の題"}]}),
+            ))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    // Something was just typed, so it is not shown in the text yet (the panel shows it)
+    assert!(h.state().canvas().suggestions().is_empty());
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+}
+
+#[test]
+fn list_documents_shows_the_saved_path() {
+    let mut h = harness();
+    let list = |h: &mut Harness<'static, App>| {
+        let t = client(h, |c| async move {
+            let r = text_of(&c.call_tool(call("list_documents", serde_json::json!({}))).await.unwrap());
+            c.cancel().await.unwrap();
+            r
+        });
+        pump(h, t)
+    };
+    assert!(list(&mut h).contains("path: (not saved)"));
+    let dir = std::env::temp_dir().join(format!("pw-ai-path-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("保存先.epub");
+    h.state_mut().save_to(&path).unwrap();
+    h.state_mut().open_path(&path);
+    h.run_steps(2);
+    let out = list(&mut h);
+    assert!(out.contains(&format!("path: {}", path.display())), "{out}");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// When there are pending proposals, ask before letting go of the document even if the text has no unsaved
+/// changes.
+#[test]
+fn pending_proposal_is_confirmed_before_leaving_document() {
+    let mut h = harness();
+    let before = h.state().session().doc().plain_text();
+    let t = client(&h, |c| async move {
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let rev = rev_of(&read);
+        let id = id_of(&read, "連筆で書く");
+        let r = c
+            .call_tool(call(
+                "propose_edit",
+                serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "summary": "見出しを短く",
+                    "edits": [{"target_id": id, "op": "replace", "text": "連筆で書こう"}]}),
+            ))
+            .await
+            .unwrap();
+        let out = text_of(&r);
+        c.cancel().await.unwrap();
+        out
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    assert!(!h.state().is_dirty());
+    assert!(h.state().needs_confirm());
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(2);
+    // The confirmation window appears. There are no changes to save, so it shows "New" and "Cancel" instead
+    // of "Save" and "Don't save"
+    h.get_by_label("承認待ちの提案が 1 件あります。");
+    assert_eq!(h.query_all_by_label("保存しない").count(), 0);
+    h.get_by_label("やめる").click();
+    h.run_steps(2);
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+    assert_eq!(h.state().session().doc().plain_text(), before);
+    // Going on discards the proposals and gives a new document
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(2);
+    h.query_all_by_label("新しく作る").last().unwrap().click();
+    h.run_steps(2);
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+    assert_eq!(h.state().session().doc().plain_text(), "");
+    assert!(!h.state().needs_confirm());
+}

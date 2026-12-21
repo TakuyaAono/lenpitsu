@@ -9,4 +9,4 @@ Characters stay text instead of becoming shapes, so readers can search, select a
 - Rules and other shapes are collected into one SVG per page
 - Fonts can be named on the device (`local()`) without going into the EPUB, or included as files (`FontSource`)
 
-Renpitsu uses it to make the author's layout version from the results of its own typesetting (yokogumi and genko-grid). MIT license.
+Lenpitsu uses it to make the author's layout version from the results of its own typesetting (yokogumi and genko-grid). MIT license.

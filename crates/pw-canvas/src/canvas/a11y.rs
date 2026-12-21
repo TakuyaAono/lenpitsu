@@ -32,7 +32,7 @@ impl Canvas {
         let on = ctx
             .accesskit_node_builder(id, |b| {
                 b.set_role(accesskit::Role::MultilineTextInput);
-                b.set_label("本文");
+                b.set_label(pw_i18n::tr("canvas-name"));
             })
             .is_some();
         if !on || self.geom.is_empty() {

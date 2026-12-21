@@ -7,3 +7,5 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+similar.workspace = true
+unicode-segmentation.workspace = true

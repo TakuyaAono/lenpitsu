@@ -3,7 +3,7 @@
 Horizontal typesetting of Japanese (line breaking and line adjustment). It is guided by [JIS X 4051](https://www.jisc.go.jp/) and
 [Requirements for Japanese Text Layout (jlreq)](https://www.w3.org/TR/jlreq/).
 
-Made for [Renpitsu (連筆)](../../README.md) and published as an independent crate.
+Made for [Lenpitsu (連筆)](../../README.md) and published as an independent crate.
 
 ## What it can do
 

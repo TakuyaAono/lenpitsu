@@ -15,6 +15,9 @@ use pw_model::{
 };
 
 mod a11y;
+mod suggest;
+
+pub use suggest::{Suggestion, SuggestionAction};
 
 use crate::atlas::{GlyphAtlas, Synth};
 use crate::edit;
@@ -187,6 +190,10 @@ pub struct Canvas {
     pub(crate) ime_mouse: Vec<ImeMouse>,
     /// A press of the left button was passed to the IME (pass the release too).
     ime_mouse_down: bool,
+    /// AI proposals drawn over the text.
+    suggestions: Vec<Suggestion>,
+    /// Proposal frames (laid out in this frame).
+    ghosts: Vec<suggest::Ghost>,
 }
 
 /// Mouse operation on the text being composed.
@@ -206,6 +213,8 @@ pub struct CanvasOutput {
     pub changed: bool,
     /// The canvas has the focus.
     pub focused: bool,
+    /// Button pressed in a proposal frame in the text.
+    pub suggestion: Option<SuggestionAction>,
 }
 
 fn quant(f: f32) -> u32 {
@@ -236,6 +245,8 @@ impl Canvas {
             commit_requested: false,
             ime_mouse: Vec::new(),
             ime_mouse_down: false,
+            suggestions: Vec::new(),
+            ghosts: Vec::new(),
         }
     }
 
@@ -318,6 +329,7 @@ impl Canvas {
         let side = ((avail.x - column_w) / 2.0).max(0.0);
 
         // Layout (only changed blocks are laid out again)
+        self.build_ghosts(ui, text_w);
         let y = self.place(session.doc(), text_w, side, pad);
         let total_h = (y + pad).max(avail.y);
 
@@ -358,8 +370,9 @@ impl Canvas {
                     }
                 }
                 self.paint(ui, session.doc(), rect, vp, column_w, side);
+                out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
                 resp.widget_info(|| {
-                    egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, "本文")
+                    egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pw_i18n::tr("canvas-name"))
                 });
                 self.update_accesskit(ui, id, session.doc(), vp);
                 if self.scroll_to_caret {
@@ -395,6 +408,14 @@ impl Canvas {
                 height: h,
             });
             y += h + st.space_after * z;
+            // Insert the frames of proposals for this paragraph below it
+            for gh in &mut self.ghosts {
+                if self.suggestions[gh.index].block == b.id {
+                    let h = gh.height();
+                    gh.rect = Rect::from_min_size(pos2(side + pad, y), vec2(text_w, h));
+                    y += h + suggest::GAP;
+                }
+            }
         }
         y
     }
