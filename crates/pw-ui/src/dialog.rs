@@ -108,7 +108,8 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
             .show(ui, |ui| {
                 ui.set_width(width - margin.sum().x);
                 if let Some(h) = d.body {
-                    let h = h.min(screen.height() - 32.0 - 56.0 - 60.0);
+                    let footer = if d.buttons.is_empty() { 0.0 } else { 60.0 };
+                    let h = h.min(screen.height() - 32.0 - 56.0 - footer);
                     let (rect, _) = ui.allocate_exact_size(vec2(width, h), egui::Sense::hover());
                     let mut ui = ui.new_child(egui::UiBuilder::new().max_rect(rect));
                     return add(&mut ui, opened);

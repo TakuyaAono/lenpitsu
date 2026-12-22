@@ -99,6 +99,30 @@ fn caret_stays_after_text_when_focus_moves_silently() {
     assert_eq!(plain(&h), "空とはなび海");
 }
 
+/// Pressing a ribbon tab while composing commits the text, and composition can go on in the text (TSF stays
+/// with the text).
+#[test]
+fn ribbon_tab_commits_and_keeps_the_ime_on_the_body() {
+    let mut h = harness();
+    text(&mut h, "空と海");
+    h.key_press_modifiers(Modifiers::NONE, Key::ArrowLeft);
+    h.run_steps(1);
+    let _c = h.state().ime().unwrap().tsf().compose_for_test("はな").unwrap();
+    h.run_steps(2);
+    let pos = h.get_by_role_and_label(egui::accesskit::Role::Tab, "挿入").rect().center();
+    for pressed in [true, false] {
+        h.event(Event::PointerMoved(pos));
+        h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+        let t = h.state().ime().unwrap().tsf();
+        assert!(t.has_focus() && !t.is_disabled());
+    }
+    h.run_steps(2);
+    assert_eq!(plain(&h), "空とはな海");
+    text(&mut h, "び");
+    assert_eq!(plain(&h), "空とはなび海");
+}
+
 /// While a window without input boxes is open, the IME is not accepted. After closing, the text accepts it.
 #[test]
 fn ime_is_off_while_dialog_has_no_text_field() {

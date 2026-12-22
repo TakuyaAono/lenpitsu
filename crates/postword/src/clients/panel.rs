@@ -1,11 +1,11 @@
-//! The list of clients and the registration buttons (upper part of the "Connecting AI" window).
+//! The list of clients and the registration buttons ("Connecting AI" in "Settings").
 
 use std::path::PathBuf;
-use std::sync::mpsc::{Receiver, TryRecvError, channel};
+use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
-use egui::RichText;
 use pw_i18n::t;
 use pw_ui::theme;
+use pw_ui::widgets::{self, ButtonKind, Icon, NoticeKind};
 
 use super::def::{self, Definition};
 use super::{Status, register, relay_path, status, unregister};
@@ -13,8 +13,6 @@ use super::{Status, register, relay_path, status, unregister};
 /// The registration change being run (client commands take seconds, so they run on another thread).
 struct Busy {
     id: String,
-    name: String,
-    add: bool,
     done: Receiver<Result<(), String>>,
 }
 
@@ -26,12 +24,34 @@ pub struct Panel {
     /// Definition files that could not be read (file name and reason).
     errors: Vec<(String, String)>,
     busy: Option<Busy>,
-    message: Option<(String, bool)>,
+    /// Result of the last operation (ID of the app, and the reason if it failed).
+    result: Option<(String, Result<(), String>)>,
+    /// A sample list (does not read the real state again).
+    fixed: bool,
 }
 
 impl Panel {
+    /// Makes a sample list (for tests and screenshots). The `changing` app is shown as changing, and ends
+    /// when a result is sent to the returned sender.
+    pub fn sample(clients: Vec<(Definition, Status)>, changing: Option<&str>) -> (Self, Sender<Result<(), String>>) {
+        let (tx, done) = channel();
+        let busy = changing.map(|id| Busy { id: id.to_string(), done });
+        let relay = Some(PathBuf::from("postword-mcp.exe"));
+        (Self { loaded: true, fixed: true, relay, clients, busy, ..Self::default() }, tx)
+    }
+
+    /// Read the state again on the next draw (a change in progress continues).
+    pub fn reload(&mut self) {
+        self.loaded = false;
+        self.result = None;
+    }
+
     /// Reads the definition files and the registration states again.
-    pub fn refresh(&mut self) {
+    fn refresh(&mut self) {
+        self.loaded = true;
+        if self.fixed {
+            return;
+        }
         self.relay = relay_path();
         let relay = self.relay.clone().unwrap_or_default();
         let (defs, errors) = def::load(def::user_dir().as_deref());
@@ -43,19 +63,13 @@ impl Panel {
             })
             .collect();
         self.errors = errors;
-        self.loaded = true;
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
         let Some(b) = &self.busy else { return };
         match b.done.try_recv() {
             Ok(r) => {
-                let name = b.name.as_str();
-                self.message = Some(match r {
-                    Ok(()) if b.add => (t!("client-connected", client = name), false),
-                    Ok(()) => (t!("client-disconnected", client = name), false),
-                    Err(e) => (t!("client-change-failed", client = name, error = e), true),
-                });
+                self.result = Some((b.id.clone(), r));
                 self.busy = None;
                 self.refresh();
             }
@@ -66,8 +80,8 @@ impl Panel {
 
     fn start(&mut self, ctx: &egui::Context, d: Definition, add: bool, relay: PathBuf) {
         let (tx, done) = channel();
-        self.busy = Some(Busy { id: d.id.clone(), name: d.name.clone(), add, done });
-        self.message = None;
+        self.busy = Some(Busy { id: d.id.clone(), done });
+        self.result = None;
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(if add { register(&d, &relay) } else { unregister(&d, &relay) });
@@ -80,65 +94,109 @@ impl Panel {
             self.refresh();
         }
         self.poll(ui.ctx());
+        let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
         let Some(relay) = self.relay.clone() else {
-            ui.colored_label(theme::DELETE_RED, t!("client-relay-missing"));
+            widgets::notice(ui, NoticeKind::Error, &t!("client-relay-missing"));
+            ui.add_space(8.0);
             return;
         };
-        ui.label(RichText::new(t!("client-intro")).strong());
-
-        let lang = pw_i18n::language();
-        let busy = self.busy.as_ref().map(|b| b.id.clone());
+        let found: Vec<&(Definition, Status)> = self.clients.iter().filter(|(_, s)| *s != Status::NotInstalled).collect();
         let mut act: Option<(Definition, bool)> = None;
-        egui::ScrollArea::vertical().id_salt("pw-clients").max_height(320.0).show(ui, |ui| {
-            for (d, s) in self.clients.iter().filter(|(_, s)| *s != Status::NotInstalled) {
-                let changing = busy.as_deref() == Some(d.id.as_str());
-                egui::Frame::group(ui.style()).show(ui, |ui| {
-                    ui.set_width(ui.available_width());
-                    ui.horizontal_wrapped(|ui| {
-                        ui.label(RichText::new(&d.name).strong());
-                        let state = if changing { t!("client-changing") } else { s.label() };
-                        ui.label(RichText::new(state).color(theme::INK_SOFT));
-                    });
-                    ui.add_enabled_ui(busy.is_none(), |ui| {
-                        ui.horizontal(|ui| {
-                            let connect = egui::Button::new(t!("client-connect", client = d.name.as_str()));
-                            let can = !matches!(s, Status::Unreadable(_));
-                            if *s != Status::Registered && ui.add_enabled(can, connect).clicked() {
-                                act = Some((d.clone(), true));
-                            }
-                            if matches!(s, Status::Registered | Status::Elsewhere(_))
-                                && ui.button(t!("client-disconnect", client = d.name.as_str())).clicked()
-                            {
-                                act = Some((d.clone(), false));
-                            }
-                        });
-                    });
-                    if *s == Status::Registered
-                        && let Some(note) = d.note(&lang)
-                    {
-                        ui.label(RichText::new(note).size(12.0).color(theme::INK_SOFT));
+        if found.is_empty() {
+            wrap(ui, theme::body(t!("client-none")));
+        } else {
+            wrap(ui, theme::body(t!("client-intro")));
+            ui.add_space(16.0);
+            widgets::row_list(ui, |ui| {
+                for (i, (d, s)) in found.into_iter().enumerate() {
+                    if let Some(add) = self.row(ui, i == 0, d, s) {
+                        act = Some((d.clone(), add));
                     }
-                });
-            }
-        });
+                }
+            });
+        }
+        ui.add_space(16.0);
         let missing: Vec<&str> =
             self.clients.iter().filter(|(_, s)| *s == Status::NotInstalled).map(|(d, _)| d.name.as_str()).collect();
         if !missing.is_empty() {
-            let text = t!("client-others", clients = missing.join(", "));
-            ui.label(RichText::new(text).size(12.0).color(theme::INK_SOFT));
+            wrap(ui, theme::note(t!("client-others", clients = missing.join(&t!("list-separator")))));
         }
         for (file, e) in &self.errors {
+            ui.add_space(8.0);
             let text = t!("client-definition-bad", file = file.as_str(), error = e.as_str());
-            ui.label(RichText::new(text).size(12.0).color(theme::DELETE_RED));
+            widgets::notice(ui, NoticeKind::Error, &text);
         }
-
         if let Some((d, add)) = act {
             let ctx = ui.ctx().clone();
             self.start(&ctx, d, add, relay);
         }
-        if let Some((m, err)) = &self.message {
-            let c = if *err { theme::DELETE_RED } else { theme::INK };
-            ui.label(RichText::new(m).size(12.0).color(c));
-        }
+    }
+
+    /// One row per app: name and state on the left, actions on the right. `Some(true)` to connect,
+    /// `Some(false)` to remove.
+    fn row(&self, ui: &mut egui::Ui, first: bool, d: &Definition, s: &Status) -> Option<bool> {
+        let changing = self.busy.as_ref().is_some_and(|b| b.id == d.id);
+        let idle = self.busy.is_none();
+        let id = egui::Id::unique(("pw-client", d.id.as_str()));
+        let left = |ui: &mut egui::Ui| {
+            ui.label(theme::heading(&d.name));
+            let soft = |ui: &mut egui::Ui, text: String| {
+                ui.add(egui::Label::new(theme::note(text)).wrap());
+            };
+            if changing {
+                soft(ui, t!("client-changing"));
+                return;
+            }
+            let result = self.result.as_ref().filter(|(id, _)| *id == d.id).map(|(_, r)| r);
+            match s {
+                Status::NotRegistered if matches!(result, Some(Ok(()))) => {
+                    soft(ui, t!("client-disconnected", client = d.name.as_str()));
+                }
+                Status::NotInstalled | Status::NotRegistered => soft(ui, t!("client-not-registered")),
+                Status::Registered => {
+                    let note = d.note(&pw_i18n::language()).unwrap_or_default();
+                    let text = t!("client-registered", note = note);
+                    widgets::icon_text(ui, Icon::Check, theme::INSERT_GREEN, theme::note(text.trim_end()));
+                }
+                Status::Elsewhere(path) => {
+                    widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(t!("client-elsewhere")))
+                        .on_hover_text(path);
+                }
+                Status::Unreadable(e) => {
+                    let text = t!("client-unreadable", error = e.as_str());
+                    widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
+                }
+            }
+            if let Some(Err(e)) = result {
+                let text = t!("client-change-failed", error = e.as_str());
+                widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
+            }
+        };
+        widgets::row(ui, id, first, theme::PAPER, left, |ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            let mut act = None;
+            let mut button = |ui: &mut egui::Ui, on: bool, kind: ButtonKind, text: String, add: bool| {
+                let r = widgets::button_enabled(ui, on && idle, kind, &text);
+                // There are several buttons with the same name, so tell screen readers which app each belongs
+                // to
+                let name = t!("client-button-name", client = d.name.as_str(), action = text);
+                ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+                if r.clicked() {
+                    act = Some(add);
+                }
+            };
+            match s {
+                Status::Registered => {}
+                Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), true),
+                Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), true),
+                Status::NotRegistered | Status::NotInstalled => {
+                    button(ui, true, ButtonKind::Accent, t!("client-connect"), true);
+                }
+            }
+            if matches!(s, Status::Registered | Status::Elsewhere(_)) {
+                button(ui, true, ButtonKind::Normal, t!("client-disconnect"), false);
+            }
+            act
+        })
     }
 }

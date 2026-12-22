@@ -1,7 +1,8 @@
 //! Screenshots for checking windows: the list of shared widgets and the rebuilt windows (Japanese and
 //! English, at 100% and 150% scale). No window is opened.
 //!
-//! `cargo run -p postword --example dialog_shots -- <output folder>` (default `out/dialog-shots`)
+//! `cargo run -p postword --example dialog_shots -- <output folder> [settings]` (default `out/dialog-shots`;
+//! with `settings`, only the "Settings" window)
 
 use egui::{Color32, Vec2};
 use egui_kittest::Harness;
@@ -102,8 +103,8 @@ fn parts(ui: &mut egui::Ui) {
                     );
                 }
             });
-            let ok = |s| Cell::Mark(Icon::Check, theme::INSERT_GREEN, theme::INK, s);
-            let bad = |s| Cell::Mark(Icon::Error, theme::DELETE_RED, theme::DELETE_RED, s);
+            let ok = |s| Cell::Mark(Icon::Check, theme::INSERT_GREEN, theme::INK, s, None);
+            let bad = |s| Cell::Mark(Icon::Error, theme::DELETE_RED, theme::DELETE_RED, s, None);
             let line = |a, b, c: Cell<'static>, fill: Color32| (fill, vec![Cell::Soft(a), Cell::Plain("Claude Desktop"), Cell::Bold(b), c]);
             table(
                 ui,
@@ -140,6 +141,92 @@ fn app(title: &str, dirty: bool, proposals: usize) -> App {
     app
 }
 
+/// The "Settings" window. The states of the AI apps and the log are samples; the settings of this PC are
+/// neither read nor written.
+fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use postword::SettingsTab;
+    use postword::clients::{Panel, Status, def};
+    let open = |tab: SettingsTab| {
+        let mut a = app(if lang == "ja" { "原稿" } else { "Draft" }, false, 0);
+        a.set_settings_path(None);
+        a.open_settings(tab);
+        a
+    };
+    let clients = |state: &dyn Fn(&str) -> Status| {
+        def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect::<Vec<_>>()
+    };
+    let usual = |id: &str| match id {
+        "claude-desktop" => Status::Registered,
+        "claude-code" => Status::Elsewhere("D:\\old\\postword-mcp.exe".into()),
+        "lm-studio" | "vscode" | "cursor" => Status::NotRegistered,
+        _ => Status::NotInstalled,
+    };
+    let mut h = harness(open(SettingsTab::Connect), scale);
+    let (panel, _tx) = Panel::sample(clients(&usual), None);
+    h.state_mut().set_clients(panel);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-connect{suffix}.png"));
+    h.get_by_label(&pw_i18n::tr("connect-manual")).scroll_to_me();
+    h.run_steps(20);
+    h.get_by_label(&pw_i18n::tr("connect-manual")).click();
+    h.run_steps(4);
+    h.get_by_label(&pw_i18n::tr("connect-http-enable")).scroll_to_me();
+    h.run_steps(20);
+    save(&mut h, dir, &format!("{lang}-settings-manual{suffix}.png"));
+    // Changing → failed
+    let (panel, tx) = Panel::sample(clients(&usual), Some("lm-studio"));
+    let mut h = harness(open(SettingsTab::Connect), scale);
+    h.state_mut().set_clients(panel);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-changing{suffix}.png"));
+    let reason = if lang == "ja" { "アクセスが拒否されました。" } else { "Access is denied." };
+    tx.send(Err(format!("C:\\Users\\me\\.lmstudio\\mcp.json: {reason}"))).unwrap();
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-failed{suffix}.png"));
+    // After removal, unreadable settings, a long notice
+    let after = |id: &str| match id {
+        "claude-code" => Status::Unreadable("expected `,` at line 12".into()),
+        "gemini-cli" | "claude-desktop" => Status::Registered,
+        _ => Status::NotRegistered,
+    };
+    let (panel, tx) = Panel::sample(clients(&after), Some("cursor"));
+    tx.send(Ok(())).unwrap();
+    let mut h = harness(open(SettingsTab::Connect), scale);
+    h.state_mut().set_clients(panel);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-removed{suffix}.png"));
+
+    let mut h = harness(open(SettingsTab::Log), scale);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-log-empty{suffix}.png"));
+    for (tool, secs, result) in sample_log() {
+        let at = std::time::Instant::now().checked_sub(std::time::Duration::from_secs(secs)).unwrap();
+        let ok = !matches!(result, pw_mcp::LogResult::Failed { .. });
+        let entry = pw_mcp::LogEntry { client: "Claude Desktop#1".into(), tool, target: String::new(), ok, result };
+        h.state_mut().ai_mut().log.push(postword::ai::LogLine { at, entry });
+    }
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-log{suffix}.png"));
+
+    let mut h = harness(open(SettingsTab::Language), scale);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-language{suffix}.png"));
+}
+
+fn sample_log() -> Vec<(&'static str, u64, pw_mcp::LogResult)> {
+    use pw_mcp::{FailReason, LogResult, Proposed};
+    vec![
+        ("list_documents", 4000, LogResult::Documents { count: 1 }),
+        ("get_outline", 200, LogResult::Outline { blocks: 12 }),
+        ("read_range", 190, LogResult::Read { chars: 93, more: true }),
+        ("search", 150, LogResult::Search { hits: 5, capped: false }),
+        ("get_layout_info", 130, LogResult::Failed { reason: FailReason::DocumentNotOpen, message: "not open".into() }),
+        ("propose_edit", 80, LogResult::Proposed { id: "pr_1".into(), state: Proposed::Pending }),
+        ("propose_edit", 70, LogResult::Failed { reason: FailReason::Refused, message: "read only".into() }),
+        ("get_proposal_status", 20, LogResult::Status { id: "pr_1".into(), status: pw_core::ProposalStatus::Pending }),
+    ]
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -154,10 +241,15 @@ fn main() {
     h.run_steps(3);
     save(&mut h, &dir, "parts.png");
 
+    let only_settings = std::env::args().nth(2).is_some_and(|a| a == "settings");
     let root = std::env::temp_dir().join(format!("pw-dialog-shots-{}", std::process::id()));
     for (lang, title) in [("ja", "原稿"), ("en", "Draft")] {
         postword::lang::set(lang);
         for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            settings_shots(&dir, lang, scale, suffix);
+            if only_settings {
+                continue;
+            }
             for (name, dirty, proposals, command) in [
                 ("confirm-changes", true, 0, pw_core::ids::NEW),
                 ("confirm-both", true, 3, pw_core::ids::OPEN),

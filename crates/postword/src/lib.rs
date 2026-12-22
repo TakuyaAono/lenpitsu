@@ -8,4 +8,4 @@ pub mod lang;
 pub mod save_dialog;
 pub mod settings;
 
-pub use app::{App, Export, sample_document};
+pub use app::{App, Export, sample_document, SettingsTab};

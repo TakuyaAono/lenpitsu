@@ -1,0 +1,307 @@
+//! Settings window: Connecting AI, AI activity log and display language.
+//!
+//! Changes take effect at once (there is no "OK"). Settings per document are in [`super::doc_settings`].
+
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use pw_i18n::t;
+use pw_ui::dialog::{Dialog, Header, show};
+use pw_ui::theme;
+use pw_ui::widgets::{self, ButtonKind, NoticeKind};
+
+use super::App;
+use crate::settings::Settings;
+
+/// The list on the left of the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Tab {
+    Connect,
+    Log,
+    Language,
+}
+
+const TABS: [Tab; 3] = [Tab::Connect, Tab::Log, Tab::Language];
+
+/// The open window.
+pub(super) struct State {
+    tab: Tab,
+    /// "Set up another app by hand" is open.
+    manual: bool,
+    languages: Option<Languages>,
+    /// Failure in the display language section.
+    error: Option<String>,
+}
+
+/// What the display language section shows (it reads language files, so it is not built every frame).
+struct Languages {
+    read_at: Instant,
+    /// The language chosen in the settings. `None` follows Windows.
+    chosen: Option<String>,
+    /// Name of the language used when following Windows.
+    system: String,
+    items: Vec<pw_i18n::Language>,
+    problems: Vec<String>,
+}
+
+impl Languages {
+    fn read(settings: Option<&std::path::Path>) -> Self {
+        let catalog = crate::lang::catalog();
+        let items = catalog.languages();
+        let system = pw_i18n::system_language().unwrap_or_else(|| "en".into());
+        let system = catalog.localizer(&system).tag().to_string();
+        let mut problems: Vec<String> = catalog
+            .syntax_errors()
+            .into_iter()
+            .filter_map(|(_, src, count)| match src {
+                pw_i18n::Source::User(p) => {
+                    Some(t!("language-file-syntax", path = p.display().to_string(), count = count))
+                }
+                pw_i18n::Source::Embedded => None,
+            })
+            .collect();
+        problems.extend(catalog.problems.iter().map(|p| t!("language-file-unreadable", problem = p.as_str())));
+        Self {
+            read_at: Instant::now(),
+            chosen: settings.map(Settings::load_from).unwrap_or_default().language,
+            system: items.iter().find(|l| l.tag == system).map_or(system, |l| l.name.clone()),
+            items,
+            problems,
+        }
+    }
+}
+
+impl App {
+    /// Opens the settings window.
+    pub fn open_settings(&mut self, tab: Tab) {
+        // Read the state of the AI apps again every time it opens
+        self.clients.reload();
+        self.settings = Some(State { tab, manual: false, languages: None, error: None });
+    }
+
+    /// Replaces the location of the settings file (for tests).
+    pub fn set_settings_path(&mut self, path: Option<PathBuf>) {
+        self.settings_path = path;
+    }
+
+    /// Replaces the list of AI apps (for tests and screenshots; does not touch real settings). Call after
+    /// opening the window.
+    pub fn set_clients(&mut self, clients: crate::clients::Panel) {
+        self.clients = clients;
+    }
+
+    /// Changes the UI language (`None` follows the display language of Windows). It is kept in the settings
+    /// and takes effect from the next frame. If it cannot be kept in the settings, returns the reason (the
+    /// language still changes).
+    pub fn set_language(&mut self, tag: Option<String>) -> Result<(), String> {
+        let settings = Settings { language: tag.clone() };
+        let saved = match &self.settings_path {
+            Some(p) => settings.save_to(p),
+            None => Err(std::io::Error::other("APPDATA is not set")),
+        };
+        let wanted = tag.or_else(pw_i18n::system_language).unwrap_or_else(|| "en".into());
+        crate::lang::set(&wanted);
+        // Match the order of the UI fonts to the language too
+        if let Some(ctx) = &self.ctx {
+            pw_ui::fonts::install_ui_font(ctx);
+        }
+        self.title_changed = true;
+        if self.path.is_none() && self.session.doc().meta.title.is_empty() {
+            self.title = t!("untitled");
+        }
+        saved.map_err(|e| t!("language-save-failed", error = e.to_string()))
+    }
+
+    /// The settings window.
+    pub(super) fn settings_window(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(mut state) = self.settings.take() else { return };
+        let (title, close) = (t!("settings-title"), t!("dialog-close"));
+        let d = Dialog {
+            id: egui::Id::unique("pw-settings"),
+            title: &title,
+            header: Header::Closable(&close),
+            width: 860.0,
+            body: Some(543.0),
+            note: "",
+            buttons: &[],
+            focus_button: None,
+        };
+        let out = show(ctx, &d, |ui, _| {
+            let names = [t!("connect-title"), t!("ai-log-title"), t!("language-title")];
+            let names: Vec<&str> = names.iter().map(String::as_str).collect();
+            let at = TABS.iter().position(|t| *t == state.tab).unwrap_or(0);
+            let (picked, ()) = widgets::with_nav(ui, at, &names, true, |ui| match state.tab {
+                Tab::Connect => widgets::padded(ui, "pw-settings-connect", |ui| {
+                    connect_tab(ui, &mut self.ai, &mut self.clients, &mut state.manual);
+                }),
+                Tab::Log => widgets::padded(ui, "pw-settings-log", |ui| self.ai.log_view(ui)),
+                Tab::Language => widgets::padded(ui, "pw-settings-language", |ui| self.language_tab(ui, &mut state)),
+            });
+            if let Some(i) = picked {
+                state.tab = TABS[i];
+            }
+        });
+        if !out.cancelled {
+            self.settings = Some(state);
+        }
+    }
+
+    fn language_tab(&mut self, ui: &mut egui::Ui, state: &mut State) {
+        // Reload now and then, so that a file put into the language folder appears in the list on coming back
+        let old = state.languages.as_ref().is_none_or(|l| l.read_at.elapsed() > Duration::from_secs(2));
+        if old {
+            state.languages = Some(Languages::read(self.settings_path.as_deref()));
+        }
+        let Some(l) = &state.languages else { return };
+        ui.add(egui::Label::new(theme::body(t!("language-intro"))).wrap());
+        ui.add_space(8.0);
+        ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, theme::RULE));
+        let mut pick = None;
+        let now = t!("language-system-now", name = l.system.as_str());
+        if widgets::radio_row(ui, l.chosen.is_none(), &t!("language-follow-system"), &now).clicked() {
+            pick = Some(None);
+        }
+        for i in &l.items {
+            let note = if i.from_user { t!("language-from-user") } else { String::new() };
+            let on = l.chosen.as_deref() == Some(i.tag.as_str());
+            if widgets::radio_row(ui, on, &i.name, &note).clicked() {
+                pick = Some(Some(i.tag.clone()));
+            }
+        }
+        ui.add_space(20.0);
+        ui.label(theme::heading(t!("language-add")));
+        ui.add_space(8.0);
+        ui.add(egui::Label::new(theme::note(t!("language-files-note"))).wrap());
+        ui.add_space(8.0);
+        let open = widgets::button(ui, ButtonKind::Normal, &t!("language-open-folder")).clicked();
+        // Errors in language files placed by the user (the broken parts are skipped and the rest is used)
+        if !l.problems.is_empty() {
+            ui.add_space(16.0);
+            widgets::notice(ui, NoticeKind::Error, &format!("{}\n{}", t!("language-file-problems"), l.problems.join("\n")));
+        }
+        if let Some(e) = &state.error {
+            ui.add_space(16.0);
+            widgets::notice(ui, NoticeKind::Error, e);
+        }
+        if pick.as_ref().is_some_and(|p| *p != l.chosen) {
+            state.error = self.set_language(pick.flatten()).err();
+            state.languages = None;
+        } else if open {
+            state.error = open_language_folder().err().map(|e| t!("language-folder-failed", error = e.to_string()));
+        }
+    }
+}
+
+/// Creates the folder for language files if missing, and opens it in Explorer.
+fn open_language_folder() -> std::io::Result<()> {
+    let dir = pw_i18n::Catalog::default_user_dir().ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+    std::fs::create_dir_all(&dir)?;
+    let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    std::process::Command::new(windows.join("explorer.exe")).arg(&dir).spawn().map(|_| ())
+}
+
+fn connect_tab(ui: &mut egui::Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel, manual: &mut bool) {
+    // If it is not listening, no app can connect
+    if let Some(pw_mcp::ListenState::Failed(e)) = ai.listen_state() {
+        widgets::notice(ui, NoticeKind::Error, &t!("connect-listen-failed", error = e.as_str()));
+        ui.add_space(16.0);
+    }
+    clients.ui(ui);
+    ui.add_space(4.0);
+    if widgets::disclosure(ui, *manual, &t!("connect-manual")).clicked() {
+        *manual = !*manual;
+    }
+    if *manual {
+        ui.add_space(8.0);
+        manual_view(ui, ai);
+    }
+}
+
+/// Settings the user writes by hand for AI apps not in the list.
+fn manual_view(ui: &mut egui::Ui, ai: &mut crate::ai::Ai) {
+    use pw_mcp::ListenState;
+    let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
+    let relay = crate::clients::relay_path()
+        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join("postword-mcp.exe")))
+        .map_or_else(|| "postword-mcp.exe".into(), |p| p.display().to_string());
+    let json = format!(
+        "{{\n  \"mcpServers\": {{\n    \"lenpitsu\": {{\n      \"command\": {}\n    }}\n  }}\n}}",
+        json_string(&relay)
+    );
+    wrap(ui, theme::body(t!("connect-json-intro")));
+    ui.add_space(8.0);
+    let r = ui.add(
+        egui::TextEdit::multiline(&mut json.as_str())
+            .font(egui::FontId::monospace(13.0))
+            .margin(egui::Margin::symmetric(10, 8))
+            .desired_rows(1)
+            .desired_width(f32::INFINITY),
+    );
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(t!("connect-json-name")));
+    ui.add_space(8.0);
+    if widgets::button(ui, ButtonKind::Normal, &t!("connect-copy-json")).clicked() {
+        ui.ctx().copy_text(json.clone());
+    }
+    ui.add_space(8.0);
+    wrap(ui, theme::note(t!("connect-pipe-note")));
+
+    // HTTP (for apps that connect by URL. Off by default)
+    ui.add_space(20.0);
+    ui.label(theme::heading(t!("connect-http-heading")));
+    ui.add_space(4.0);
+    let mut on = ai.http_on();
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        ui.visuals_mut().widgets.inactive.bg_stroke = egui::Stroke::new(1.2, theme::DISABLED);
+        if ui.checkbox(&mut on, t!("connect-http-enable")).changed() {
+            #[cfg(windows)]
+            ai.set_http(on);
+        }
+        ui.add_space(16.0);
+        ui.add_enabled_ui(!on, |ui| {
+            let l = ui.label(theme::note(t!("connect-port")));
+            let field = egui::DragValue::new(&mut ai.http_port).range(1024..=65535);
+            ui.add_sized([72.0, theme::CONTROL_HEIGHT], field).labelled_by(l.id);
+        });
+    });
+    ui.add_space(4.0);
+    wrap(ui, theme::note(t!("connect-http-note")));
+    match &ai.http_state {
+        Some(ListenState::Failed(e)) => {
+            ui.add_space(8.0);
+            widgets::notice(ui, NoticeKind::Error, &t!("connect-listen-failed", error = e.as_str()));
+        }
+        Some(ListenState::Listening(url)) => {
+            ui.add_space(8.0);
+            widgets::notice(ui, NoticeKind::Done, &t!("connect-listening", address = url.as_str()));
+        }
+        None => {}
+    }
+    if let Some(cfg) = ai.http_config() {
+        ui.add_space(8.0);
+        wrap(ui, theme::body(t!("connect-http-intro")));
+        ui.add_space(8.0);
+        ui.horizontal(|ui| {
+            ui.spacing_mut().item_spacing.x = 8.0;
+            if widgets::button(ui, ButtonKind::Normal, &t!("connect-copy-http")).clicked() {
+                ui.ctx().copy_text(cfg);
+            }
+            #[cfg(windows)]
+            if widgets::button(ui, ButtonKind::Normal, &t!("connect-regenerate-token"))
+                .on_hover_text(t!("connect-regenerate-token.tip"))
+                .clicked()
+                && let Err(e) = ai.regenerate_token()
+            {
+                ai.http_state = Some(ListenState::Failed(t!("connect-regenerate-failed", error = e)));
+            }
+        });
+    }
+}
+
+/// Makes a JSON string (escapes \ and ").
+fn json_string(s: &str) -> String {
+    format!("\"{}\"", s.replace('\\', "\\\\").replace('"', "\\\""))
+}

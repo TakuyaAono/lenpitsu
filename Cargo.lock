@@ -3320,6 +3320,9 @@ dependencies = [
  "fontdb",
  "pw-core",
  "pw-i18n",
+ "serde",
+ "serde_json",
+ "tiny-skia",
 ]
 
 [[package]]

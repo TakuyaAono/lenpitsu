@@ -133,7 +133,7 @@ fn main() {
 
     // How to connect (the HTTP section)
     let mut app = App::new(sample_document(), None);
-    app.show_connect_window();
+    app.open_settings(postword::SettingsTab::Connect);
     let mut h = harness(app);
     h.run_steps(4);
     save(&mut h, &dir, "m2-connect.png");

@@ -5,7 +5,7 @@ The "Connect" button in "Connecting AI" reads a **definition file** per client a
 A definition file is TOML that only says what to write, where, and in which settings file. It is not code that runs.
 
 - Embedded definitions: `crates/postword/clients/*.toml`
-- Definitions added by the user: `%APPDATA%\PostWord\clients\*.toml`. With the same file name as an embedded definition, the added one takes precedence (the same idea as language files). Read when the "Connecting AI" window opens
+- Definitions added by the user: `%APPDATA%\PostWord\clients\*.toml`. With the same file name as an embedded definition, the added one takes precedence (the same idea as language files). Read when "Connecting AI" in "Settings" opens
 
 ## Format
 
@@ -52,7 +52,7 @@ To make it: `cargo run -p postword-mcp --example make_mcpb`. This also makes the
 To install it:
 
 1. Start Lenpitsu once (the extension finds Lenpitsu from the record of its location, which Lenpitsu writes at startup)
-2. If it was registered with the "Connect" button, remove that with "Disconnect"
+2. If it was registered with the "Connect" button, remove that with "Remove"
 3. Open the "Extensions" page in the settings of Claude Desktop, and drag and drop `lenpitsu.mcpb` onto the window
 
 **To reinstall**, first remove the old extension, quit Claude Desktop (from the task tray too), and then install. Installing over the old one can leave the display name and so on as they were.

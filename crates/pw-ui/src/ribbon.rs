@@ -14,7 +14,7 @@ use egui::{Align2, Color32, FontId, Key, Rect, Sense, Stroke, StrokeKind, Ui, Ve
 use pw_core::command::{self, CommandId, ids};
 use pw_i18n::t;
 
-use crate::theme;
+use crate::{icons, theme};
 
 /// Size of a button.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -671,28 +671,15 @@ fn group(ui: &mut Ui, grp: &Group, state: &dyn Fn(CommandId) -> CmdState) -> Opt
     out
 }
 
-/// Icon (our own design): 1 or 2 characters in a rounded frame. The pressed state is white on indigo.
-fn icon(p: &egui::Painter, rect: Rect, glyph: &str, st: CmdState) {
-    let (fill, stroke, text) = if !st.enabled {
-        (Color32::TRANSPARENT, theme::RULE_STRONG, theme::RULE_STRONG)
-    } else if st.checked {
-        (theme::AI_BLUE, theme::AI_BLUE, Color32::WHITE)
-    } else {
-        (Color32::TRANSPARENT, theme::ICON_RULE, theme::AI_BLUE)
-    };
-    p.rect(rect, 5.0, fill, Stroke::new(1.5, stroke), StrokeKind::Inside);
-    let size = if glyph.chars().count() > 1 {
-        rect.height() * 0.42
-    } else {
-        rect.height() * 0.5
-    };
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        glyph,
-        FontId::proportional(size),
-        text,
-    );
+/// Colors of the background and text of a button. A button that is on has a pale indigo background and a
+/// frame; for an unavailable button, both icon and name are in a single color.
+fn button_back(p: &egui::Painter, rect: Rect, radius: u8, hovered: bool, st: CmdState) -> Color32 {
+    if st.checked {
+        p.rect(rect, radius, theme::AI_TINT, Stroke::new(1.0, theme::AI_BLUE), StrokeKind::Inside);
+    } else if hovered && st.enabled {
+        p.rect_filled(rect, radius, theme::KINARI);
+    }
+    if st.enabled { theme::INK } else { theme::ICON_DISABLED }
 }
 
 fn tooltip(info: &command::CommandInfo) -> String {
@@ -708,20 +695,15 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let font = FontId::proportional(12.0);
     let galley = ui
         .painter()
-        .layout(info.label(), font.clone(), theme::INK, 96.0);
+        .layout(info.label(), font.clone(), Color32::PLACEHOLDER, 96.0);
     let w = (galley.size().x + 10.0).max(56.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, LARGE_H), Sense::click());
     command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info));
     let p = ui.painter();
-    if st.checked {
-        p.rect_filled(rect, 6.0, theme::AI_TINT);
-    } else if resp.hovered() && st.enabled {
-        p.rect_filled(rect, 6.0, theme::KINARI);
-    }
+    let color = button_back(p, rect, 6, resp.hovered(), st);
     let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), Vec2::splat(28.0));
-    icon(p, ir, &info.icon(), st);
-    let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
+    icons::paint(p, ir, cmd, st.enabled);
     let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 38.0);
     p.galley(pos, galley, color);
     (resp.clicked() && st.enabled).then_some(cmd)
@@ -755,20 +737,15 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let font = FontId::proportional(12.0);
     let galley = ui
         .painter()
-        .layout_no_wrap(info.label(), font, theme::INK);
+        .layout_no_wrap(info.label(), font, Color32::PLACEHOLDER);
     let w = galley.size().x + SMALL_H + 12.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, SMALL_H), Sense::click());
     command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info));
     let p = ui.painter();
-    if st.checked {
-        p.rect_filled(rect, 4.0, theme::AI_TINT);
-    } else if resp.hovered() && st.enabled {
-        p.rect_filled(rect, 4.0, theme::KINARI);
-    }
+    let color = button_back(p, rect, 4, resp.hovered(), st);
     let ir = Rect::from_min_size(rect.min + vec2(2.0, 2.0), Vec2::splat(SMALL_H - 4.0));
-    icon(p, ir, &info.icon(), st);
-    let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
+    icons::paint(p, ir, cmd, st.enabled);
     p.galley(
         pos2(ir.right() + 5.0, rect.center().y - galley.size().y / 2.0),
         galley,
@@ -791,8 +768,8 @@ fn search_row(
         p.rect_filled(rect, 4.0, theme::AI_TINT);
     }
     let ir = Rect::from_min_size(rect.min + vec2(4.0, 4.0), Vec2::splat(18.0));
-    icon(p, ir, &info.icon(), st);
-    let color = if st.enabled { theme::INK } else { theme::RULE_STRONG };
+    icons::paint(p, ir, h.id, st.enabled);
+    let color = if st.enabled { theme::INK } else { theme::ICON_DISABLED };
     let x = p
         .text(
             pos2(ir.right() + 8.0, rect.center().y),

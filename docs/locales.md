@@ -26,7 +26,6 @@ The text on Lenpitsu's screen comes from language files (Fluent, `.ftl`). Japane
 | --- | --- |
 | `鍵 = 文` の `文` | 訳す |
 | `.tip`（ボタンの説明）、`.aliases`（コマンド検索の別名） | 訳す。`.aliases` は `\|` で区切る。その言語の Word で使われている機能名を入れると、Word に慣れた人がコマンド検索で引ける |
-| `.icon` | アイコンの枠に描く 1〜2 字。その言語で分かりやすい字にする |
 | `{ $name }` などの変数 | **そのまま残す**（語順は変えてよい） |
 | `-brand`（製品名） | 英語の画面では「Lenpitsu (連筆)」。ほかの言語もこのままを勧める |
 | `language-name` | その言語での、その言語の名前（例: `Français`）。「画面の言語」の一覧に出る |
@@ -44,7 +43,7 @@ seconds-ago = { $count ->
 
 ### 3. 選ぶ
 
-連筆の「表示」タブ →「画面の言語」で選ぶ。窓を開くたびに言語ファイルを読み直すので、起動し直さなくてよい。いま使っている言語のファイルを書き直したときは、ほかの言語を選んでから選び直すと反映する。
+連筆の「表示」タブ →「画面の言語」で選ぶ（「言語フォルダを開く」で置き場所が開く）。言語ファイルを置いて窓に戻ると一覧に加わるので、起動し直さなくてよい。いま使っている言語のファイルを書き直したときは、ほかの言語を選んでから選び直すと反映する。
 
 - 訳していない行は英語で出る（英語にもなければ日本語）。少しずつ訳してもよい
 - 書き方の誤りがある部分は読み飛ばし、ほかの行は使う。誤りは「画面の言語」の窓に、ファイルの場所と誤りの数を赤字で出す
@@ -88,7 +87,6 @@ Copy [`crates/pw-i18n/locales/en/lenpitsu.ftl`](../crates/pw-i18n/locales/en/len
 | --- | --- |
 | The text in `key = text` | Translate it |
 | `.tip` (tooltip), `.aliases` (command search aliases) | Translate them. Separate aliases with `\|`. Adding the names Word uses in your language lets Word users find commands by those names |
-| `.icon` | 1–2 characters drawn in the icon box. Pick characters that make sense in your language |
 | Variables such as `{ $name }` | **Keep them as they are** (you may move them within the sentence) |
 | `-brand` (product name) | The English screen uses "Lenpitsu (連筆)". Keeping it for other languages is recommended |
 | `language-name` | The name of the language in that language (e.g. `Français`). Shown in the language list |

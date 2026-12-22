@@ -36,18 +36,6 @@ pub enum Status {
     Unreadable(String),
 }
 
-impl Status {
-    pub fn label(&self) -> String {
-        match self {
-            Status::NotInstalled => t!("client-not-installed"),
-            Status::NotRegistered => t!("client-not-registered"),
-            Status::Registered => t!("client-registered"),
-            Status::Elsewhere(p) => t!("client-elsewhere", path = p.as_str()),
-            Status::Unreadable(e) => t!("client-unreadable", error = e.as_str()),
-        }
-    }
-}
-
 fn file_status(path: &Path, d: &Definition, relay: &Path) -> Status {
     match edit::entry(path, &d.config) {
         Err(e) => Status::Unreadable(e),

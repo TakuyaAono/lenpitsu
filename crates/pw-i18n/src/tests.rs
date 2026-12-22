@@ -84,7 +84,7 @@ fn user_files_add_languages_and_fall_back_to_english() {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(dir.join("fr")).unwrap();
     std::fs::create_dir_all(dir.join("ja")).unwrap();
-    std::fs::write(dir.join("fr").join("lenpitsu.ftl"), "language-name = Français\nbrand-short = Lenpitsu (FR)\n").unwrap();
+    std::fs::write(dir.join("fr").join("lenpitsu.ftl"), "language-name = Français\nbrand-short = Lenpitsu (FR)\n    .icon = F\n").unwrap();
     // With the same tag as an embedded language, the text of the placed file takes precedence
     std::fs::write(dir.join("ja").join("fix.ftl"), "brand-short = れんぴつ\n").unwrap();
     // Folders that are not language tags, and syntax errors, do not stop startup
@@ -95,6 +95,7 @@ fn user_files_add_languages_and_fall_back_to_english() {
     assert_eq!(c.syntax_errors().len(), 1);
     let fr = c.localizer("fr");
     assert_eq!(fr.tag(), "fr");
+    // A leftover `.icon` in language files of earlier versions (no longer used) is ignored
     assert_eq!(fr.get("brand-short", None), "Lenpitsu (FR)");
     // Missing text is filled in from English
     assert_eq!(fr.get("app-title", None), "Lenpitsu (連筆)");

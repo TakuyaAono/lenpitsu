@@ -26,7 +26,7 @@ fn main() -> std::process::ExitCode {
             _ => Ok(()),
         };
         ok &= r.is_ok();
-        println!("{}: {r:?} → {}", d.id, clients::status(d, &relay).label());
+        println!("{}: {r:?} → {:?}", d.id, clients::status(d, &relay));
         for p in d.config_files(&def::system_env) {
             println!("    {}", p.display());
         }

@@ -358,6 +358,19 @@ impl Canvas {
                 } else if self.request_focus {
                     resp.request_focus();
                     self.request_focus = false;
+                } else if ui.memory(|m| m.focused().is_none()) {
+                    // When a ribbon tab or blank space is pressed, egui takes the focus from the text. Unless
+                    // it moved to an input box, take it back within the same frame so that typing can
+                    // continue (as in Word). Text being composed is committed here
+                    if self.focused {
+                        self.commit_requested = true;
+                        resp.request_focus();
+                    } else {
+                        // An input box was left with Enter or Esc. Take the focus in the next frame, so that
+                        // the text does not receive that key too
+                        self.request_focus = true;
+                    }
+                    ui.ctx().request_repaint();
                 }
                 self.focused = resp.has_focus();
                 if self.focused {

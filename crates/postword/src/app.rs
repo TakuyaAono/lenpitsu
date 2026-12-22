@@ -18,6 +18,8 @@ pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
 mod recover;
+mod settings_window;
+pub use settings_window::Tab as SettingsTab;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
 const TYPING_HOLD_MS: u64 = 3000;
@@ -36,11 +38,12 @@ pub struct App {
     title_from_file: bool,
     show_outline: bool,
     show_proposals: bool,
-    show_ai_log: bool,
-    show_connect: bool,
-    show_language: bool,
     /// The copy being changed in the "Document settings" window (only while open).
     doc_settings: Option<doc_settings::Draft>,
+    /// The "Settings" window (only while open).
+    settings: Option<settings_window::State>,
+    /// Location of the settings file (replaced in tests).
+    settings_path: Option<PathBuf>,
     /// The list of clients in "Connecting AI".
     clients: crate::clients::Panel,
     ai: crate::ai::Ai,
@@ -143,10 +146,9 @@ impl App {
             title_from_file: true,
             show_outline: true,
             show_proposals: false,
-            show_ai_log: false,
-            show_connect: false,
-            show_language: false,
             doc_settings: None,
+            settings: None,
+            settings_path: crate::settings::Settings::path(),
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
             ai_seen_rev: 0,
@@ -310,32 +312,6 @@ impl App {
 
     /// Starts listening for connections from AI (MCP clients) on the named pipe of this user.
     #[cfg(windows)]
-    /// Opens the Connecting AI window.
-    /// Changes the UI language (`None` follows the display language of Windows). It is kept in the settings
-    /// and takes effect from the next frame.
-    pub fn set_language(&mut self, tag: Option<String>) {
-        let settings = crate::settings::Settings { language: tag.clone() };
-        let saved = settings.save();
-        let wanted = tag.or_else(pw_i18n::system_language).unwrap_or_else(|| "en".into());
-        let now = crate::lang::set(&wanted);
-        // Match the order of the UI fonts to the language too
-        if let Some(ctx) = &self.ctx {
-            pw_ui::fonts::install_ui_font(ctx);
-        }
-        self.title_changed = true;
-        if self.path.is_none() && self.session.doc().meta.title.is_empty() {
-            self.title = t!("untitled");
-        }
-        match saved {
-            Ok(()) => self.notify(t!("language-changed", tag = now)),
-            Err(e) => self.notify(t!("language-save-failed", error = e.to_string())),
-        }
-    }
-
-    pub fn show_connect_window(&mut self) {
-        self.show_connect = true;
-    }
-
     pub fn start_mcp(&self) {
         self.ai.listen();
     }
@@ -408,7 +384,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some()
+        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some()
     }
 
     /// The screen of one frame.
@@ -546,43 +522,9 @@ impl App {
                 self.ai_action(a);
             }
         }
-        if self.show_ai_log {
-            let mut open = true;
-            egui::Window::new(t!("ai-log-title"))
-                .id(egui::Id::unique("pw-ai-log"))
-                .open(&mut open)
-                .default_width(560.0)
-                .show(ui.ctx(), |ui| self.ai.log_view(ui));
-            self.show_ai_log = open;
-        }
         if let Some(a) = self.ai.compare_window(ui.ctx()) {
             self.ai_action(a);
         }
-        if self.show_connect {
-            let mut open = true;
-            egui::Window::new(t!("connect-title"))
-                .id(egui::Id::unique("pw-connect"))
-                .open(&mut open)
-                .default_width(560.0)
-                .show(ui.ctx(), |ui| connect_view(ui, &mut self.ai, &mut self.clients));
-            self.show_connect = open;
-        }
-
-        if self.show_language {
-            let mut open = true;
-            let mut chosen = None;
-            egui::Window::new(t!("language-title"))
-                .id(egui::Id::unique("pw-language"))
-                .open(&mut open)
-                .default_width(380.0)
-                .show(ui.ctx(), |ui| chosen = language_view(ui));
-            self.show_language = open;
-            if let Some(c) = chosen {
-                self.set_language(c);
-            }
-        }
-
-
         // Center: text
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
@@ -623,6 +565,7 @@ impl App {
         }
 
         self.doc_settings_window(ui.ctx());
+        self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.recover_window(ui.ctx());
         #[cfg(windows)]
@@ -779,7 +722,6 @@ impl App {
             ids::AI_READ_ONLY => on(self.ai.policy == pw_core::AiPolicy::ReadOnly),
             ids::AI_APPROVAL => on(self.ai.policy == pw_core::AiPolicy::Approval),
             ids::AI_AUTO => on(self.ai.policy == pw_core::AiPolicy::Auto),
-            ids::AI_LOG => on(self.show_ai_log),
             ids::AI_REVERT => CmdState {
                 enabled: self
                     .ai
@@ -789,15 +731,13 @@ impl App {
                     .any(|p| p.edits.iter().any(|e| e.state == pw_core::EditState::Accepted)),
                 checked: false,
             },
-            ids::AI_CONNECT => on(self.show_connect),
             ids::AI_PROTECT => on(doc
                 .block(&sel.focus.block)
                 .is_some_and(|b| b.attrs.protected)),
             ids::YOKOGAKI => on(true),
             ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
             ids::COMMAND_SEARCH => on(false),
-            ids::LANGUAGE => on(self.show_language),
-            ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS => on(false),
+            ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS | ids::AI_CONNECT | ids::AI_LOG | ids::LANGUAGE => on(false),
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
             // Does not work yet
             _ => CmdState {
@@ -955,11 +895,11 @@ impl App {
                 return;
             }
             ids::AI_LOG => {
-                self.show_ai_log = !self.show_ai_log;
+                self.open_settings(SettingsTab::Log);
                 return;
             }
             ids::LANGUAGE => {
-                self.show_language = !self.show_language;
+                self.open_settings(SettingsTab::Language);
                 return;
             }
             ids::DOCUMENT_FORMAT => {
@@ -979,9 +919,7 @@ impl App {
                 return;
             }
             ids::AI_CONNECT => {
-                self.show_connect = !self.show_connect;
-                // Read the state of the clients again every time it opens
-                self.clients = crate::clients::Panel::default();
+                self.open_settings(SettingsTab::Connect);
                 return;
             }
             ids::AI_PROTECT => edit::toggle_protect(&mut self.session, &sel, now),
@@ -1002,58 +940,6 @@ impl App {
             self.canvas.set_selection(self.session.doc(), s);
         }
     }
-}
-
-/// Contents of the display language window. When the choice changes, returns the language (`None` follows the
-/// display language of Windows).
-fn language_view(ui: &mut Ui) -> Option<Option<String>> {
-    let current = crate::settings::Settings::load().language;
-    let now = pw_i18n::language();
-    let mut out = None;
-    let system = pw_i18n::system_language();
-    let follow = t!("language-follow-system", system = system.clone().unwrap_or_else(|| "?".into()));
-    if ui.radio(current.is_none(), follow).clicked() && current.is_some() {
-        out = Some(None);
-    }
-    let catalog = crate::lang::catalog();
-    for l in catalog.languages() {
-        let mut text = t!("language-item", name = l.name.as_str(), tag = l.tag.as_str());
-        if l.from_user {
-            text.push_str(&t!("language-from-user"));
-        }
-        let selected = current.as_deref() == Some(l.tag.as_str());
-        if ui.radio(selected, text).clicked() && !selected {
-            out = Some(Some(l.tag.clone()));
-        }
-    }
-    ui.add_space(6.0);
-    ui.label(RichText::new(t!("language-now", tag = now)).size(12.0).color(theme::INK_SOFT));
-    if let Some(dir) = pw_i18n::Catalog::default_user_dir() {
-        ui.label(
-            RichText::new(t!("language-files-note", path = dir.display().to_string()))
-                .size(12.0)
-                .color(theme::INK_SOFT),
-        );
-    }
-    // Errors in language files placed by the user (so that translators notice them. The broken parts are
-    // skipped and the rest is used)
-    let mut problems: Vec<String> = catalog
-        .syntax_errors()
-        .into_iter()
-        .filter_map(|(_, src, count)| match src {
-            pw_i18n::Source::User(p) => Some(t!("language-file-syntax", path = p.display().to_string(), count = count)),
-            pw_i18n::Source::Embedded => None,
-        })
-        .collect();
-    problems.extend(catalog.problems.iter().map(|p| t!("language-file-unreadable", problem = p.as_str())));
-    if !problems.is_empty() {
-        ui.add_space(6.0);
-        ui.label(RichText::new(t!("language-file-problems")).size(12.0).color(theme::DELETE_RED));
-        for p in problems {
-            ui.label(RichText::new(p).size(12.0).color(theme::DELETE_RED));
-        }
-    }
-    out
 }
 
 /// State of Japanese input (shown in the status bar. Held as a kind, not as text, so that it can be shown
@@ -1077,118 +963,6 @@ impl ImeStatus {
             Self::Unsupported => t!("ime-unsupported"),
         }
     }
-}
-
-/// Contents of the Connecting AI window.
-fn connect_view(ui: &mut Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel) {
-    clients.ui(ui);
-    ui.add_space(8.0);
-    egui::CollapsingHeader::new(t!("connect-manual"))
-        .id_salt("pw-connect-manual")
-        .default_open(false)
-        .show(ui, |ui| manual_connect_view(ui, ai));
-}
-
-/// Information for clients set up by hand (settings JSON, HTTP).
-fn manual_connect_view(ui: &mut Ui, ai: &mut crate::ai::Ai) {
-    use pw_mcp::ListenState;
-    match ai.listen_state() {
-        Some(ListenState::Listening(name)) => {
-            ui.label(t!("connect-listening", address = name.as_str()));
-        }
-        Some(ListenState::Failed(e)) => {
-            ui.colored_label(theme::DELETE_RED, t!("connect-listen-failed", error = e.as_str()));
-        }
-        None => {
-            ui.label(t!("connect-not-listening"));
-        }
-    }
-    ui.label(
-        RichText::new(t!("connect-pipe-note"))
-            .size(12.0)
-            .color(theme::INK_SOFT),
-    );
-    ui.add_space(6.0);
-    let relay = std::env::current_exe()
-        .ok()
-        .and_then(|p| p.parent().map(|d| d.join("postword-mcp.exe")))
-        .map(|p| p.display().to_string())
-        .unwrap_or_else(|| "postword-mcp.exe".into());
-    ui.label(t!("connect-json-intro"));
-    let json = format!(
-        "{{\n  \"mcpServers\": {{\n    \"lenpitsu\": {{\n      \"command\": {}\n    }}\n  }}\n}}",
-        serde_json_string(&relay)
-    );
-    let r = ui.add(
-        egui::TextEdit::multiline(&mut json.as_str())
-            .font(egui::TextStyle::Monospace)
-            .desired_width(f32::INFINITY),
-    );
-    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(t!("connect-json-name")));
-    if ui.button(t!("connect-copy-json")).clicked() {
-        ui.ctx().copy_text(json.clone());
-    }
-
-    // HTTP (for clients that connect by URL. Off by default)
-    ui.add_space(10.0);
-    ui.separator();
-    let mut on = ai.http_on();
-    ui.horizontal(|ui| {
-        ui.add_enabled_ui(!on, |ui| {
-            let l = ui.label(t!("connect-port"));
-            ui.add(egui::DragValue::new(&mut ai.http_port).range(1024..=65535))
-                .labelled_by(l.id);
-        });
-        if ui.checkbox(&mut on, t!("connect-http-enable")).changed() {
-            #[cfg(windows)]
-            ai.set_http(on);
-        }
-    });
-    ui.label(
-        RichText::new(t!("connect-http-note"))
-            .size(12.0)
-            .color(theme::INK_SOFT),
-    );
-    match &ai.http_state {
-        Some(ListenState::Failed(e)) => {
-            ui.colored_label(theme::DELETE_RED, t!("connect-listen-failed", error = e.as_str()));
-        }
-        Some(ListenState::Listening(url)) => {
-            ui.label(t!("connect-listening", address = url.as_str()));
-        }
-        None => {}
-    }
-    if let Some(cfg) = ai.http_config() {
-        ui.label(t!("connect-http-intro"));
-        ui.horizontal(|ui| {
-            if ui.button(t!("connect-copy-http")).clicked() {
-                ui.ctx().copy_text(cfg);
-            }
-            #[cfg(windows)]
-            if ui
-                .button(t!("connect-regenerate-token"))
-                .on_hover_text(t!("connect-regenerate-token.tip"))
-                .clicked()
-                && let Err(e) = ai.regenerate_token()
-            {
-                ai.http_state = Some(ListenState::Failed(t!("connect-regenerate-failed", error = e.to_string())));
-            }
-        });
-    }
-}
-
-/// Makes a JSON string (escapes \ and ").
-fn serde_json_string(s: &str) -> String {
-    let mut o = String::from("\"");
-    for c in s.chars() {
-        match c {
-            '\\' => o.push_str("\\\\"),
-            '"' => o.push_str("\\\""),
-            c => o.push(c),
-        }
-    }
-    o.push('"');
-    o
 }
 
 fn egui_key(k: pw_core::Key) -> Option<Key> {

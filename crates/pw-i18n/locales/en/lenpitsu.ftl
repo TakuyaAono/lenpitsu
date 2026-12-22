@@ -10,303 +10,229 @@ language-name = English
 brand-short = Lenpitsu (連筆)
 app-title = { -brand }
 
-## Commands (label; .icon: 1-2 characters drawn in the icon box; .tip: tooltip; .aliases: search aliases separated by |)
+## Commands (label; .tip: tooltip; .aliases: search aliases separated by |)
 ## Labels are Lenpitsu's own names. Word's names go only in .aliases.
 
 cmd-file-new = Start new
-    .icon = +
     .tip = Create a new document
     .aliases = New|Blank document
 cmd-file-open = Open a file
-    .icon = O
     .tip = Open an EPUB document
     .aliases = Open
 cmd-file-save = Save to file
-    .icon = S
     .tip = Save the document
     .aliases = Save
 cmd-file-save_as = Save under a new name
-    .icon = S+
     .tip = Save with a different name or place
     .aliases = Save As
 cmd-file-export_pdf = Write out PDF
-    .icon = P
     .tip = Create a PDF
     .aliases = Create PDF/XPS|Export|PDF
 cmd-file-export_docx = Write out docx
-    .icon = W
     .tip = Create a docx file
     .aliases = Export|Change File Type|docx
 cmd-file-export_md = Write out Markdown
-    .icon = M
     .tip = Create a Markdown file
     .aliases = Export|Markdown
 cmd-file-export_epub_fixed = Write out fixed EPUB
-    .icon = E
     .tip = Create an EPUB with only the author layout
     .aliases = Export|Fixed layout
 cmd-file-export_epub_reflow = Write out reflowable EPUB
-    .icon = R
     .tip = Create a separate EPUB with only the reflowable rendition (where and how this document is saved does not change)
     .aliases = Export|Reflow|Reflowable|リフロー
 cmd-file-print = Print out
-    .icon = Pr
     .tip = Print the document
     .aliases = Print
 cmd-home-undo = Take back
-    .icon = Un
     .tip = Take back the last action
     .aliases = Undo
 cmd-home-redo = Do again
-    .icon = Re
     .tip = Do again what you took back
     .aliases = Redo|Repeat
 cmd-home-paste = Put in
-    .icon = Pa
     .tip = Put in the clipboard contents
     .aliases = Paste
 cmd-home-cut = Cut out
-    .icon = Ct
     .tip = Cut out the selection
     .aliases = Cut
 cmd-home-copy = Take a copy
-    .icon = Cp
     .tip = Copy the selection to the clipboard
     .aliases = Copy
 cmd-home-bold = Make bold
-    .icon = B
     .tip = Make the text bold
     .aliases = Bold
 cmd-home-italic = Make slanted
-    .icon = I
     .tip = Make the text slanted
     .aliases = Italic
 cmd-home-underline = Line under
-    .icon = U
     .tip = Draw a line under the text
     .aliases = Underline
 cmd-home-strike = Line through
-    .icon = S
     .tip = Draw a line through the text
     .aliases = Strikethrough
 cmd-home-superscript = Raise small
-    .icon = Sp
     .tip = Make the text small and raised
     .aliases = Superscript
 cmd-home-subscript = Lower small
-    .icon = Sb
     .tip = Make the text small and lowered
     .aliases = Subscript
 cmd-home-bullets = Bullet list
-    .icon = ・
     .tip = Turn paragraphs into a bulleted list
     .aliases = Bullets
 cmd-home-numbering = Numbered list
-    .icon = 1.
     .tip = Turn paragraphs into a numbered list
     .aliases = Numbering
 cmd-home-indent_less = Less indent
-    .icon = ←
     .tip = Make the list item one level shallower
     .aliases = Decrease Indent
 cmd-home-indent_more = More indent
-    .icon = →
     .tip = Make the list item one level deeper
     .aliases = Increase Indent
 cmd-home-style_body = Body text
-    .icon = T
     .tip = Make it an ordinary paragraph
     .aliases = Normal|Normal style
 cmd-home-heading1 = Large heading
-    .icon = H1
     .tip = Make it the largest heading
     .aliases = Heading 1
 cmd-home-heading2 = Medium heading
-    .icon = H2
     .tip = Make it the second-largest heading
     .aliases = Heading 2
 cmd-home-heading3 = Small heading
-    .icon = H3
     .tip = Make it the third-largest heading
     .aliases = Heading 3
 cmd-home-find = Look for
-    .icon = F
     .tip = Look for text in the document
     .aliases = Find|Search|Navigation
 cmd-home-replace = Swap text
-    .icon = R
     .tip = Look for text and swap it
     .aliases = Replace
 cmd-home-select_all = Pick everything
-    .icon = A
     .tip = Select the whole document
     .aliases = Select All
 cmd-insert-table = Add a table
-    .icon = Tb
     .tip = Add a table
     .aliases = Table|Insert Table
 cmd-insert-image = Add an image
-    .icon = Im
     .tip = Add an image
     .aliases = Picture|Pictures|Insert Picture
 cmd-insert-math = Add math
-    .icon = Σ
     .tip = Add math written in LaTeX
     .aliases = Equation|Insert Equation
 cmd-insert-footnote = Add a footnote
-    .icon = Fn
     .tip = Add a footnote
     .aliases = Insert Footnote|Footnote
 cmd-insert-ruby = Add reading aid
-    .icon = Ru
     .tip = Add ruby (reading aid) to the text
     .aliases = Phonetic Guide|Ruby|Furigana
 cmd-insert-tcy = Sideways in vertical
-    .icon = Tc
     .tip = Set digits etc. sideways inside vertical text
     .aliases = Horizontal in Vertical|Tate-chu-yoko
 cmd-insert-page_break = New page here
-    .icon = Pb
     .tip = Start a new page here
     .aliases = Page Break|Insert Page Break
 cmd-insert-toc = Make contents
-    .icon = TC
     .tip = Make a table of contents from the headings
     .aliases = Table of Contents
 cmd-design-theme = Pick a theme
-    .icon = Th
     .tip = Pick the look of the whole document
     .aliases = Themes
 cmd-design-colors = Color sets
-    .icon = Co
     .tip = Pick colors for headings etc.
     .aliases = Colors
 cmd-design-fonts = Typeface sets
-    .icon = Ft
     .tip = Pick typefaces for headings and body
     .aliases = Fonts|Theme Fonts
 cmd-design-edit_styles = Adjust styles
-    .icon = St
     .tip = Adjust the heading and body styles
     .aliases = Modify Style|Styles
 cmd-layout-paper = Paper
-    .icon = Pa
     .tip = Pick the paper size
     .aliases = Size|Paper Size
 cmd-layout-margins = Set margins
-    .icon = Mg
     .tip = Set the page margins
     .aliases = Margins
 cmd-layout-orientation = Paper direction
-    .icon = Or
     .tip = Make the paper portrait or landscape
     .aliases = Orientation
 cmd-layout-yokogaki = Horizontal writing
-    .icon = H
     .tip = Write the document horizontally
     .aliases = Text Direction|Horizontal
 cmd-layout-genko = Vertical on manuscript grid
-    .icon = V
     .tip = Write vertically on a manuscript-paper grid
     .aliases = Text Direction|Vertical|Manuscript Setup
 cmd-layout-grid = Grid settings
-    .icon = #
     .tip = Set characters per line, lines and character size
     .aliases = Manuscript Setup|Characters and lines
 cmd-layout-columns = Split into columns
-    .icon = ||
     .tip = Split the text into several columns
     .aliases = Columns
 cmd-review-accept = Take the proposal
-    .icon = OK
     .tip = Put the AI proposal into the text
     .aliases = Accept|Accept Change
 cmd-review-reject = Turn down the proposal
-    .icon = No
     .tip = Close the AI proposal without putting it in
     .aliases = Reject|Reject Change
 cmd-review-prev = Earlier proposal
-    .icon = <
     .tip = Go to the previous proposal
     .aliases = Previous|Previous Change
 cmd-review-next = Later proposal
-    .icon = >
     .tip = Go to the next proposal
     .aliases = Next|Next Change
 cmd-review-accept_all_but_delete = Take all but deletions
-    .icon = All
     .tip = Put in all proposals except deletions
     .aliases = Accept All Changes
 cmd-review-word_count = Count characters
-    .icon = Wc
     .tip = Count the characters in the text
     .aliases = Word Count|Character count
 cmd-review-proofread = Ask AI to proofread
-    .icon = Pf
     .tip = Ask the connected AI to proofread
     .aliases = Spelling & Grammar|Editor|Proofing
 cmd-ai-connect = Connecting AI
-    .icon = AI
     .tip = Set up how the AI (MCP client) connects
     .aliases = Connection settings|MCP
 cmd-ai-read_only = AI reads only
-    .icon = R
     .tip = Let the AI only read the document
     .aliases = Read-only|Permission
 cmd-ai-approval = Check before adding
-    .icon = Ap
     .tip = Check AI changes before they go into the text
     .aliases = Approval|Permission
 cmd-ai-auto = Add automatically
-    .icon = Au
     .tip = Put AI changes into the text right away
     .aliases = Auto-approve|Permission
 cmd-ai-protect = Keep from AI
-    .icon = Lk
     .tip = Do not let the AI rewrite the selected paragraphs
     .aliases = Protected range|Restrict Editing
 cmd-ai-log = Activity record
-    .icon = Lg
     .tip = See the record of AI actions
     .aliases = Operation log
 cmd-ai-revert = Roll back AI changes
-    .icon = Rv
     .tip = Roll back all changes the AI put in
     .aliases = Revert AI changes
 cmd-view-edit = Writing view
-    .icon = Ed
     .tip = Show the text as flowing text and write
     .aliases = Edit view|Draft|Web Layout
 cmd-view-page = See as pages
-    .icon = Pg
     .tip = See the author-layout pages (no direct editing)
     .aliases = Page view|Print Layout|Read Mode
 cmd-view-outline = Heading list
-    .icon = Ol
     .tip = Show the list of headings on the left
     .aliases = Outline|Navigation Pane
 cmd-view-proposals = Proposal list
-    .icon = Pp
     .tip = Show the AI proposals on the right
     .aliases = Proposals panel|Reviewing Pane
 cmd-view-zoom_in = View larger
-    .icon = +
     .tip = Show the text larger
     .aliases = Zoom|Zoom In
 cmd-view-zoom_out = View smaller
-    .icon = -
     .tip = Show the text smaller
     .aliases = Zoom|Zoom Out
 cmd-view-zoom_100 = Actual size
-    .icon = 1
     .tip = Show the text at actual size
     .aliases = 100%
 cmd-view-ribbon_compact = One-line ribbon
-    .icon = =
     .tip = Make the ribbon a thin single line
     .aliases = Collapse the Ribbon|Ribbon Display Options|Simplified Ribbon
 cmd-view-command_search = Find a command
-    .icon = ?
     .tip = Find a command by name and run it
     .aliases = Search|Tell me|What do you want to do
 
@@ -395,21 +321,20 @@ ime-unsupported = Text input: unsupported OS
 ## Connecting AI
 
 connect-title = Connecting AI
-connect-manual = Other clients (set up by hand)
-connect-listening = Listening: { $address }
-connect-listen-failed = Cannot listen: { $error }
-connect-not-listening = Not listening
-connect-pipe-note = Connections are accepted only from this PC (a named pipe for the same user). Other PCs cannot connect.
-connect-json-intro = Add the following to the settings of a client that starts MCP servers.
-connect-json-name = Client settings (JSON)
+connect-manual = Set up another app by hand
+connect-listening = Accepting connections: { $address }
+connect-listen-failed = Cannot accept connections from AI apps: { $error }
+connect-pipe-note = Only apps on this PC can connect. Other PCs cannot.
+connect-json-intro = Add the following to the app's MCP settings.
+connect-json-name = Settings to add to the app (JSON)
 connect-copy-json = Copy settings
 connect-port = Port
-connect-http-enable = Also listen over HTTP (for clients that connect by URL)
+connect-http-enable = Also accept connections by URL (HTTP)
 connect-http-note = Listens only on 127.0.0.1 and accepts only requests that carry the token. Requests from browsers are refused. The token is kept in Windows Credential Manager.
-connect-http-intro = Add the URL and token to the client settings (do not show the token to anyone).
+connect-http-intro = Add the URL and token to the app's settings. Do not show the token to anyone.
 connect-copy-http = Copy HTTP settings
 connect-regenerate-token = Make a new token
-    .tip = Use this if you think the token has leaked. Clients using the old token cannot connect until their settings are updated
+    .tip = Use this if you think the token has leaked. Apps using the old token cannot connect until their settings are updated
 connect-regenerate-failed = Cannot make a new token: { $error }
 
 ## AI proposals
@@ -467,20 +392,20 @@ state-partial = Partly accepted
 state-reverted = Rolled back
 # Result column of the activity record (built from the kind of result, not from the text returned to the AI)
 log-documents = { $count ->
-    [one] { $count } open document
-   *[other] { $count } open documents
+    [one] { $count } document
+   *[other] { $count } documents
 }
 log-outline = { $count ->
-    [one] Outline ({ $count } block)
-   *[other] Outline ({ $count } blocks)
+    [one] { $count } block
+   *[other] { $count } blocks
 }
 log-read = { $count ->
-    [one] Read { $count } character
-   *[other] Read { $count } characters
+    [one] { $count } character
+   *[other] { $count } characters
 }
 log-read-more = { $count ->
-    [one] Read { $count } character (more follows)
-   *[other] Read { $count } characters (more follows)
+    [one] { $count } character (more follows)
+   *[other] { $count } characters (more follows)
 }
 log-search = { $count ->
     [one] { $count } match
@@ -488,14 +413,13 @@ log-search = { $count ->
 }
 log-search-capped = { $count } matches (stopped at the limit)
 log-layout = Layout information
-log-proposed-pending = Proposal { $id } (waiting for approval)
-log-proposed-applied = Proposal { $id } (applied automatically)
-log-proposed-confirm = Proposal { $id } (large deletion, waiting for confirmation)
-log-status = Proposal { $id }: { $state }
-log-failed-not-open = Failed: that document is not open
-log-failed-no-block = Failed: the target block does not exist
-log-failed-no-proposal = Failed: that proposal does not exist
-log-failed-bad-request = Failed: the request was not valid
+log-proposed-pending = 1 proposal is waiting for approval
+log-proposed-applied = 1 proposal was put into the text
+log-proposed-confirm = 1 proposal is waiting for confirmation (large deletion)
+log-failed-not-open = That document is not open
+log-failed-no-block = The target paragraph does not exist
+log-failed-no-proposal = That proposal does not exist
+log-failed-bad-request = The request was not valid
 log-failed-refused = Refused (read-only permission, a protected block, a change after reading, etc.)
 # Shown when hovering over a failed line. $text is the English text returned to the AI
 log-sent-to-ai = Returned to the AI: { $text }
@@ -589,26 +513,28 @@ log-write-failed = Cannot write the log: { $error }
 
 ## Registering with clients
 
-client-not-installed = Not found
 client-not-registered = Not connected yet
-client-registered = Connected
-client-elsewhere = Connected to Lenpitsu in another location ({ $path })
+client-registered = Connected. { $note }
+client-elsewhere = Connected to Lenpitsu in another location
 client-unreadable = Cannot read the settings ({ $error })
 client-no-command = no command
 client-config-not-object = The settings file has an unexpected shape (not a JSON object)
 client-config-bad-servers = { $key } has an unexpected shape
 client-not-found = { $client } was not found
 client-run-failed = Cannot run { $client }: { $error }
-client-connected = Connected to { $client }.
-client-disconnected = Disconnected from { $client }. Reopen { $client } to apply.
-client-change-failed = Cannot change the { $client } settings: { $error }
-client-others = Also supported (not found on this PC): { $clients }
-client-definition-bad = Cannot read the client definition file { $file }: { $error }
+client-disconnected = Disconnected. Reopen { $client } to apply
+client-change-failed = Could not change the settings: { $error }
+client-others = Not found on this PC: { $clients }
+client-definition-bad = Cannot read the AI app definition file { $file }: { $error }
 client-backup-failed = Cannot make a backup copy: { $error }
-client-relay-missing = Cannot find the relay (postword-mcp.exe)
-client-intro = Press a button and Lenpitsu adds itself to the client's settings.
-client-connect = Connect to { $client }
-client-disconnect = Disconnect from { $client }
+client-relay-missing = Cannot find postword-mcp.exe, which connects AI apps to Lenpitsu. Please reinstall Lenpitsu.
+client-intro = Choose the AI app you use, and Lenpitsu adds the settings it needs.
+client-connect = Connect
+client-reconnect = Connect here instead
+client-disconnect = Disconnect
+# Name for screen readers. $action is the text on the button
+client-button-name = { $client }: { $action }
+client-none = No AI app that works with Lenpitsu was found on this PC.
 client-changing = Changing the settings…
 
 ## Editing surface
@@ -622,18 +548,19 @@ suggest-reject-tip = Do not put this proposal in
 ## Display language
 
 cmd-view-language = Display language
-    .icon = Lg
     .tip = Choose the language of the screen (日本語, English, or a language whose file you added)
     .aliases = Language|Language preferences|Office display language
 group-view-language = Language
 language-title = Display language
-language-follow-system = Follow the Windows display language ({ $system })
-language-from-user = { " " }(added language file)
-language-now = Current language: { $tag }
-language-files-note = To add a language, put its language files (.ftl) in { $path }\<language tag>\.
-language-changed = Display language set to { $tag }
+language-follow-system = Match Windows
+language-system-now = Currently { $name }
+language-intro = Choose the language for menus and buttons. The language of your document does not change.
+language-from-user = Added language file
+language-add = Add a language
+language-files-note = Put language files (.ftl) in a folder for each language, and they are added to the list above.
+language-open-folder = Open language folder
+language-folder-failed = Cannot open the language folder: { $error }
 language-save-failed = Cannot save the settings (the language was changed): { $error }
-language-item = { $name } ({ $tag })
 language-file-problems = There are problems in the language files you added:
 # $count is the number of errors. The parts with errors are skipped; the other lines are used
 language-file-syntax = { $path }: { $count ->
@@ -661,7 +588,6 @@ connect-port-in-use = Port { $port } is used by another program
 ## Document format settings
 
 cmd-layout-document_format = Document format
-    .icon = Df
     .tip = Choose how this document is saved (both renditions, or reflowable only) and the language of the document
     .aliases = Reflow|Reflowable|Fixed layout|Save format|Document language|Set proofing language|リフロー
 doc-settings-title = Document settings
@@ -705,3 +631,23 @@ page-size = { $name } { $side }, { $width } × { $height } mm
 page-reset = Back to default
 page-now-landscape = The paper is now landscape
 page-now-portrait = The paper is now portrait
+
+## Settings window
+
+settings-title = Settings
+# Separator between names in a list
+list-separator = { ", " }
+connect-http-heading = Apps that connect by URL
+ai-log-intro = What AI apps have done in Lenpitsu, newest first.
+ai-log-capped = Showing the newest { $count }.
+log-head-time = Time
+log-head-app = AI app
+log-head-action = Action
+log-head-result = Result
+log-did-documents = Checked open documents
+log-did-outline = Looked at the outline
+log-did-read = Read the text
+log-did-search = Searched the text
+log-did-layout = Checked the page layout
+log-did-propose = Proposed a rewrite
+log-did-status = Checked a proposal

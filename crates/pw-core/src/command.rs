@@ -8,7 +8,7 @@
 //! command names are our own).
 //!
 //! Display names, icon characters, descriptions and aliases are in the language files (`pw-i18n`) as
-//! `cmd-<tab>-<name>` (for example, `home.bold` is `cmd-home-bold`, with the attributes `.icon`, `.tip` and
+//! `cmd-<tab>-<name>` (for example, `home.bold` is `cmd-home-bold`, with the attributes `.tip` and
 //! `.aliases`).
 
 use std::fmt;
@@ -93,11 +93,6 @@ impl CommandInfo {
     /// Display name (our own name).
     pub fn label(&self) -> String {
         pw_i18n::tr(&self.key())
-    }
-
-    /// Icon characters (1 or 2 characters drawn in a frame; our own design).
-    pub fn icon(&self) -> String {
-        pw_i18n::tr(&format!("{}.icon", self.key()))
     }
 
     /// Text shown when the mouse is over the button.
@@ -369,7 +364,7 @@ mod tests {
             let keys = cat.keys(tag);
             for c in COMMANDS {
                 let k = c.key();
-                for want in [k.clone(), format!("{k}.icon"), format!("{k}.tip"), format!("{k}.aliases")] {
+                for want in [k.clone(), format!("{k}.tip"), format!("{k}.aliases")] {
                     assert!(keys.contains(&want), "{tag}: {want} がない");
                 }
             }

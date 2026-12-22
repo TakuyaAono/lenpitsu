@@ -484,6 +484,7 @@ impl App {
             return;
         }
         self.doc_settings = None;
+        self.settings = None;
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
         self.commit_ime();
         if self.needs_confirm() {

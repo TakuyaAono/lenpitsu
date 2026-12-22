@@ -195,10 +195,10 @@ impl App {
             let names = [t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta")];
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let at = TABS.iter().position(|t| *t == draft.tab).unwrap_or(0);
-            let (picked, ()) = widgets::with_nav(ui, at, &names, |ui| match draft.tab {
+            let (picked, ()) = widgets::with_nav(ui, at, &names, false, |ui| match draft.tab {
                 Tab::Page => page_tab(ui, &mut draft, mode),
-                Tab::Form => padded(ui, |ui| form_tab(ui, &mut draft)),
-                Tab::Meta => padded(ui, |ui| meta_tab(ui, &mut draft, &hint)),
+                Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
+                Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
             });
             if let Some(i) = picked {
                 draft.tab = TABS[i];
@@ -216,20 +216,6 @@ impl App {
     }
 }
 
-/// Margin on the right (scrolls vertically on short screens).
-fn padded(ui: &mut egui::Ui, add: impl FnOnce(&mut egui::Ui)) {
-    let area = ui.max_rect().shrink2(vec2(24.0, 0.0));
-    let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
-    egui::ScrollArea::vertical().auto_shrink(false).show(&mut ui, |ui| {
-        ui.spacing_mut().item_spacing.y = 0.0;
-        // Keep the frame of the selected widget from being cut off at the sides
-        ui.set_clip_rect(ui.clip_rect().expand2(vec2(8.0, 0.0)));
-        ui.add_space(20.0);
-        add(ui);
-        ui.add_space(20.0);
-    });
-}
-
 fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
     let labels = [t!("page-top"), t!("page-bottom"), t!("page-left"), t!("page-right")];
     // Margins in 2 columns. Widen for languages with long labels
@@ -238,7 +224,7 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
     let inner = col * 2.0 + 24.0;
     let full = ui.max_rect();
     let (left, right) = full.split_left_right_at_x((full.left() + inner + 48.0).min(full.right()));
-    padded(&mut ui.new_child(UiBuilder::new().max_rect(left)), |ui| {
+    widgets::padded(&mut ui.new_child(UiBuilder::new().max_rect(left)), "pw-doc-page", |ui| {
         let p = &mut d.page;
         ui.label(theme::heading(t!("page-paper")));
         ui.add_space(10.0);

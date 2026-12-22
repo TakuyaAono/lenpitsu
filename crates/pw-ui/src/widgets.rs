@@ -21,6 +21,10 @@ pub enum Icon {
     Error,
     /// Close.
     Close,
+    /// Folded (pressing opens it).
+    Folded,
+    /// Open (pressing folds it).
+    Unfolded,
     Portrait,
     Landscape,
     /// Pages with a fixed layout (2 pages).
@@ -34,6 +38,7 @@ impl Icon {
         match self {
             Icon::Check | Icon::Warn | Icon::Error => vec2(14.0, 14.0),
             Icon::Close => vec2(12.0, 12.0),
+            Icon::Folded | Icon::Unfolded => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
             Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
         }
@@ -66,6 +71,12 @@ impl Icon {
             Icon::Close => {
                 line((1.0, 1.0), (11.0, 11.0), 1.5);
                 line((11.0, 1.0), (1.0, 11.0), 1.5);
+            }
+            Icon::Folded => {
+                p.line(vec![pt(3.0, 1.0), pt(7.0, 5.0), pt(3.0, 9.0)], Stroke::new(1.5, color));
+            }
+            Icon::Unfolded => {
+                p.line(vec![pt(1.0, 3.0), pt(5.0, 7.0), pt(9.0, 3.0)], Stroke::new(1.5, color));
             }
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
@@ -208,14 +219,35 @@ pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
     resp
 }
 
-/// Mark and text. The mark is aligned to the height of the 1st line.
-pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) {
+/// A heading that opens and folds what is below when pressed. The left end of the mark, not of the text, is
+/// aligned with the surroundings.
+pub fn disclosure(ui: &mut Ui, open: bool, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::AI_BLUE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+    let back = rect.expand2(vec2(8.0, 0.0));
+    if resp.hovered() {
+        ui.painter().rect_filled(back, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
+    }
+    let icon = if open { Icon::Unfolded } else { Icon::Folded };
+    icon.paint(ui.painter(), pos2(rect.left(), rect.center().y - icon.size().y / 2.0), theme::INK_SOFT);
+    ui.painter().galley(pos2(rect.left() + 18.0, rect.center().y - galley.size().y / 2.0), galley, theme::AI_BLUE);
+    if resp.has_focus() {
+        focus_ring(ui, back.shrink(2.0));
+    }
+    resp
+}
+
+/// Mark and text. The mark is aligned to the height of the 1st line. Returns the response of the text.
+pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) -> Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(vec2(icon.size().x, 18.0), Sense::hover());
         icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, color);
-        ui.add(egui::Label::new(text.color(color)).wrap());
-    });
+        ui.add(egui::Label::new(text.color(color)).wrap())
+    })
+    .inner
 }
 
 /// Kind of notice.
@@ -261,6 +293,31 @@ pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
     ui.painter().galley(pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
     if resp.has_focus() {
         focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
+    }
+    resp
+}
+
+/// A full-width row with a radio button for choosing one (note on the right, line below). Pressing anywhere
+/// in the row chooses it.
+pub fn radio_row(ui: &mut Ui, selected: bool, text: &str, note: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 44.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
+    if !note.is_empty() {
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(note));
+    }
+    let p = ui.painter();
+    let c = pos2(rect.left() + 9.0, rect.center().y);
+    let edge = if selected || resp.hovered() { theme::AI_BLUE } else { theme::DISABLED };
+    p.circle(c, 8.0, theme::PAPER, Stroke::new(if selected { 2.0 } else { 1.2 }, edge));
+    if selected {
+        p.circle_filled(c, 5.0, theme::AI_BLUE);
+    }
+    let y = rect.center().y;
+    p.text(pos2(rect.left() + 30.0, y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::INK);
+    p.text(pos2(rect.right(), y), Align2::RIGHT_CENTER, note, egui::FontId::proportional(13.0), theme::INK_SOFT);
+    p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::RULE));
+    if resp.has_focus() {
+        focus_ring(ui, rect.shrink2(vec2(-2.0, 5.0)));
     }
     resp
 }
@@ -355,11 +412,19 @@ pub fn select(ui: &mut Ui, id: &str, width: f32, shown: &str, name: &str, items:
 }
 
 /// Body of a dialog with a list on the left. Returns the number chosen in the left list, and draws the rest
-/// on the right with `add`.
-pub fn with_nav<R>(ui: &mut Ui, selected: usize, items: &[&str], add: impl FnOnce(&mut Ui) -> R) -> (Option<usize>, R) {
+/// on the right with `add`. `last` is true when there is no strip of buttons below (to fit the background of
+/// the list to the rounded corner of the dialog).
+pub fn with_nav<R>(
+    ui: &mut Ui,
+    selected: usize,
+    items: &[&str],
+    last: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> (Option<usize>, R) {
     let full = ui.max_rect();
     let (left, right) = full.split_left_right_at_x(full.left() + NAV_WIDTH);
-    ui.painter().rect_filled(left, CornerRadius::ZERO, theme::KINARI);
+    let corner = CornerRadius { sw: if last { theme::DIALOG_RADIUS - 1 } else { 0 }, ..CornerRadius::ZERO };
+    ui.painter().rect_filled(left, corner, theme::KINARI);
     ui.painter().vline(left.right(), left.y_range(), Stroke::new(1.0, theme::RULE));
     let mut picked = None;
     let mut nav = ui.new_child(UiBuilder::new().max_rect(left.shrink2(vec2(8.0, 12.0))));
@@ -373,6 +438,24 @@ pub fn with_nav<R>(ui: &mut Ui, selected: usize, items: &[&str], add: impl FnOnc
     body.set_clip_rect(right.intersect(ui.clip_rect()));
     let r = add(&mut body);
     (picked, r)
+}
+
+/// Margin of the right side of the list (scrolls vertically on a low screen or with long contents).
+pub fn padded(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    let area = ui.max_rect().shrink2(vec2(24.0, 0.0));
+    let width = area.width();
+    // Show the scroll bar in the right margin, not over the contents
+    let area = area.with_max_x(area.right() + 18.0);
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(area));
+    egui::ScrollArea::vertical().id_salt(id).auto_shrink(false).show(&mut ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        ui.set_max_width(width);
+        // Keep the frame of the selected widget from being cut off at the sides
+        ui.set_clip_rect(ui.clip_rect().expand2(vec2(8.0, 0.0)));
+        ui.add_space(20.0);
+        add(ui);
+        ui.add_space(20.0);
+    });
 }
 
 /// Width of the list on the left.
@@ -533,8 +616,8 @@ pub enum Cell<'a> {
     Soft(&'a str),
     Plain(&'a str),
     Bold(&'a str),
-    /// Mark and text (color of the mark, color of the text).
-    Mark(Icon, Color32, Color32, &'a str),
+    /// Mark and text (color of the mark, color of the text, text, text shown when the pointer is over it).
+    Mark(Icon, Color32, Color32, &'a str, Option<&'a str>),
 }
 
 /// Table. `columns` are the headings and proportions of the widths. Rows are (background color, cells).
@@ -561,12 +644,15 @@ pub fn table(ui: &mut Ui, columns: &[(&str, f32)], rows: &[(Color32, Vec<Cell<'_
                     Cell::Bold(s) => {
                         ui.add(egui::Label::new(theme::note(*s).font(theme::bold(13.0)).color(theme::INK)).wrap());
                     }
-                    Cell::Mark(icon, mark, ink, s) => {
+                    Cell::Mark(icon, mark, ink, s, tip) => {
                         ui.horizontal_top(|ui| {
                             ui.spacing_mut().item_spacing.x = 6.0;
                             let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
                             icon.paint(ui.painter(), r.center() - icon.size() / 2.0, *mark);
-                            ui.add(egui::Label::new(theme::note(*s).color(*ink)).wrap());
+                            let r = ui.add(egui::Label::new(theme::note(*s).color(*ink)).wrap());
+                            if let Some(tip) = tip {
+                                r.on_hover_text(*tip);
+                            }
                         });
                     }
                 });

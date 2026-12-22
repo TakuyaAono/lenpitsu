@@ -208,6 +208,56 @@ fn escape_keeps_focus_in_body() {
     assert_eq!(plain(&h), "あい");
 }
 
+/// Pressing a ribbon tab, blank space, a disabled button or the one-row toggle still lets typing continue in
+/// the text. After moving to the search box, input does not go into the text.
+#[test]
+fn typing_continues_after_clicking_the_ribbon() {
+    let mut h = harness();
+    text(&mut h, "あ");
+    let press = |h: &mut Harness<'static, App>, pos: egui::Pos2| {
+        for pressed in [true, false] {
+            h.event(Event::PointerMoved(pos));
+            h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+            h.run_steps(1);
+            assert!(h.state_mut().canvas_mut().is_focused(), "押した・離したフレームでも外れない {pos:?}");
+        }
+        h.run_steps(1);
+    };
+    let mut want = String::from("あ");
+    for tab in ["挿入", "表示", "ホーム"] {
+        let at = h.get_by_role_and_label(egui::accesskit::Role::Tab, tab).rect().center();
+        press(&mut h, at);
+        text(&mut h, tab);
+        want += tab;
+        assert_eq!(plain(&h), want);
+    }
+    // A disabled button ("Find", which does not work yet), the blank space below the ribbon, and the bottom
+    // bar
+    let find = h.query_all_by_role(egui::accesskit::Role::Button).find(|n| n.accesskit_node().is_disabled());
+    let mut spots = vec![egui::pos2(990.0, 690.0), egui::pos2(985.0, 130.0)];
+    spots.extend(find.map(|n| n.rect().center()));
+    for (i, at) in spots.into_iter().enumerate() {
+        press(&mut h, at);
+        text(&mut h, &i.to_string());
+        want += &i.to_string();
+        assert_eq!(plain(&h), want);
+    }
+    let fold = h.get_by_label_contains("1 行にする").rect().center();
+    press(&mut h, fold);
+    text(&mut h, "ん");
+    want += "ん";
+    assert_eq!(plain(&h), want);
+    // Pressing the search box enters it. Leaving with Esc returns to the text
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "コマンドを探す").click();
+    h.run_steps(3);
+    text(&mut h, "表");
+    assert_eq!(plain(&h), want);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    text(&mut h, "尾");
+    assert_eq!(plain(&h), want + "尾");
+}
+
 #[test]
 fn save_and_open_round_trip() {
     let dir = std::env::temp_dir().join(format!("lenpitsu-test-{}", std::process::id()));

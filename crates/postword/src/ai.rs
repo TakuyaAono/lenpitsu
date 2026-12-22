@@ -16,6 +16,7 @@ use pw_core::{
 use pw_mcp::{Bridge, DocEntry, DocServer, FailReason, Host, ListenState, LogEntry, LogResult, Proposed};
 use pw_model::{BlockId, Document, Session, text};
 use pw_ui::theme;
+use pw_ui::widgets::{Cell, Icon, table};
 
 /// ID of the open document (only one document for now).
 pub const DOC_ID: &str = "doc-1";
@@ -466,32 +467,79 @@ impl Ai {
         out
     }
 
-    /// Contents of the operation log window.
+    /// Contents of "AI activity log".
     pub fn log_view(&self, ui: &mut Ui) {
-        if self.log.is_empty() {
-            ui.label(t!("ai-log-empty"));
+        let wrap = |ui: &mut Ui, text: RichText| ui.add(egui::Label::new(text).wrap());
+        let Some(last) = self.log.last() else {
+            wrap(ui, theme::body(t!("ai-log-empty")));
             return;
+        };
+        // Keep the times moving while it stays open
+        let fresh = last.at.elapsed().as_secs() < 60;
+        ui.ctx().request_repaint_after(std::time::Duration::from_secs(if fresh { 1 } else { 20 }));
+        wrap(ui, theme::body(t!("ai-log-intro")));
+        ui.add_space(16.0);
+        let lines: Vec<_> = self
+            .log
+            .iter()
+            .rev()
+            .take(LOG_SHOWN)
+            .map(|l| {
+                let app = l.entry.client.rsplit_once('#').map_or(l.entry.client.as_str(), |(name, _)| name);
+                let tip = match &l.entry.result {
+                    LogResult::Failed { message, .. } => Some(t!("log-sent-to-ai", text = message.as_str())),
+                    _ => None,
+                };
+                (l.entry.ok, ago(l.at.elapsed().as_secs()), app, log_action_text(l.entry.tool), log_result_text(&l.entry.result), tip)
+            })
+            .collect();
+        let rows: Vec<_> = lines
+            .iter()
+            .map(|(ok, when, app, action, result, tip)| {
+                let (fill, icon, mark, ink) = if *ok {
+                    (theme::PAPER, Icon::Check, theme::INSERT_GREEN, theme::INK)
+                } else {
+                    (theme::DELETE_TINT, Icon::Error, theme::DELETE_RED, theme::DELETE_RED)
+                };
+                let result = Cell::Mark(icon, mark, ink, result, tip.as_deref());
+                (fill, vec![Cell::Soft(when), Cell::Plain(app), Cell::Bold(action), result])
+            })
+            .collect();
+        let heads = [t!("log-head-time"), t!("log-head-app"), t!("log-head-action"), t!("log-head-result")];
+        let share = [19.0, 21.5, 26.0, 33.5];
+        let columns: Vec<(&str, f32)> = heads.iter().map(String::as_str).zip(share).collect();
+        table(ui, &columns, &rows);
+        if self.log.len() > LOG_SHOWN {
+            ui.add_space(8.0);
+            wrap(ui, theme::note(t!("ai-log-capped", count = LOG_SHOWN)));
         }
-        egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-            for l in self.log.iter().rev() {
-                let ago = l.at.elapsed().as_secs();
-                let when = if ago < 60 { t!("seconds-ago", count = ago) } else { t!("minutes-ago", count = ago / 60) };
-                let mark = if l.entry.ok { "○" } else { "×" };
-                let line = ui.label(
-                    RichText::new(format!(
-                        "{when}　{mark} {}　{}　{}　{}",
-                        l.entry.client,
-                        l.entry.tool,
-                        l.entry.target,
-                        log_result_text(&l.entry.result)
-                    ))
-                    .size(12.0),
-                );
-                if let LogResult::Failed { message, .. } = &l.entry.result {
-                    line.on_hover_text(t!("log-sent-to-ai", text = message.as_str()));
-                }
-            }
-        });
+    }
+}
+
+/// Number of lines shown in the activity log (newest first).
+const LOG_SHOWN: usize = 200;
+
+/// How long ago.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..60 => t!("seconds-ago", count = secs),
+        60..3600 => t!("minutes-ago", count = secs / 60),
+        3600..86_400 => t!("hours-ago", count = secs / 3600),
+        _ => t!("days-ago", count = secs / 86_400),
+    }
+}
+
+/// The "What it did" column of the activity log. Unknown names are shown as they are.
+fn log_action_text(tool: &str) -> String {
+    match tool {
+        "list_documents" => t!("log-did-documents"),
+        "get_outline" => t!("log-did-outline"),
+        "read_range" => t!("log-did-read"),
+        "search" => t!("log-did-search"),
+        "get_layout_info" => t!("log-did-layout"),
+        "propose_edit" => t!("log-did-propose"),
+        "get_proposal_status" => t!("log-did-status"),
+        other => other.to_string(),
     }
 }
 
@@ -577,12 +625,12 @@ pub fn log_result_text(r: &LogResult) -> String {
         LogResult::Search { hits, capped: false } => t!("log-search", count = *hits),
         LogResult::Search { hits, capped: true } => t!("log-search-capped", count = *hits),
         LogResult::LayoutInfo => t!("log-layout"),
-        LogResult::Proposed { id, state: Proposed::Pending } => t!("log-proposed-pending", id = id.as_str()),
-        LogResult::Proposed { id, state: Proposed::Applied } => t!("log-proposed-applied", id = id.as_str()),
-        LogResult::Proposed { id, state: Proposed::NeedsConfirmation } => {
-            t!("log-proposed-confirm", id = id.as_str())
+        LogResult::Proposed { state: Proposed::Pending, .. } => t!("log-proposed-pending"),
+        LogResult::Proposed { state: Proposed::Applied, .. } => t!("log-proposed-applied"),
+        LogResult::Proposed { state: Proposed::NeedsConfirmation, .. } => {
+            t!("log-proposed-confirm")
         }
-        LogResult::Status { id, status } => t!("log-status", id = id.as_str(), state = status_label(*status).0),
+        LogResult::Status { status, .. } => status_label(*status).0,
         LogResult::Failed { reason, .. } => match reason {
             FailReason::DocumentNotOpen => t!("log-failed-not-open"),
             FailReason::BlockMissing => t!("log-failed-no-block"),
@@ -870,14 +918,14 @@ mod tests {
             results.iter().map(log_result_text).collect::<Vec<_>>()
         };
         let ja = text("ja");
-        assert_eq!(ja[0], "120 字を読んだ（続きあり）");
-        assert_eq!(ja[1], "提案 pr_3（承認待ち）");
-        assert_eq!(ja[2], "提案 pr_3 の状態: 承認済み");
+        assert_eq!(ja[0], "120 字（続きあり）");
+        assert_eq!(ja[1], "提案 1 件を承認待ちに入れた");
+        assert_eq!(ja[2], "承認済み");
         assert!(ja[3].starts_with("断った"), "{}", ja[3]);
         let en = text("en");
-        assert_eq!(en[0], "Read 120 characters (more follows)");
-        assert_eq!(en[1], "Proposal pr_3 (waiting for approval)");
-        assert_eq!(en[2], "Proposal pr_3: Accepted");
+        assert_eq!(en[0], "120 characters (more follows)");
+        assert_eq!(en[1], "1 proposal is waiting for approval");
+        assert_eq!(en[2], "Accepted");
         assert!(en[3].starts_with("Refused"), "{}", en[3]);
         // The English text returned to the AI never appears in the result column, in either language
         assert!(ja.iter().chain(&en).all(|s| !s.contains("read only")));
