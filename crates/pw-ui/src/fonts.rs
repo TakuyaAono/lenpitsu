@@ -31,12 +31,23 @@ fn is_japanese(lang: &str) -> bool {
     lang == "ja" || lang.starts_with("ja-")
 }
 
-fn load(db: &fontdb::Database, name: &str) -> Option<egui::FontData> {
+/// The bold family (installed by [`install_ui_font_for`]).
+pub fn bold_family() -> egui::FontFamily {
+    egui::FontFamily::Name("pw-bold".into())
+}
+
+fn load(db: &fontdb::Database, name: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
     let q = fontdb::Query {
         families: &[fontdb::Family::Name(name)],
+        weight,
         ..Default::default()
     };
     let id = db.query(&q)?;
+    // A substitute with a nearby weight may be returned. If bold was asked for and the result is not bold,
+    // treat it as missing
+    if weight >= fontdb::Weight::SEMIBOLD && db.face(id)?.weight < fontdb::Weight::SEMIBOLD {
+        return None;
+    }
     let (src, index) = db.face_source(id)?;
     let data = match src {
         fontdb::Source::File(p) => std::fs::read(p).ok(),
@@ -54,17 +65,30 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     db.load_system_fonts();
     let mut defs = egui::FontDefinitions::empty();
     let mut order: Vec<String> = Vec::new();
+    let mut bold: Vec<String> = Vec::new();
+    let normal = fontdb::Weight::NORMAL;
     if !is_japanese(lang)
-        && let Some((name, fd)) = latin_candidates(lang).iter().find_map(|n| load(&db, n).map(|f| (*n, f)))
+        && let Some((name, fd)) = latin_candidates(lang).iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f)))
     {
         defs.font_data.insert(name.to_string(), fd.into());
         order.push(name.to_string());
     }
-    let ja = UI_FONT_CANDIDATES.iter().find_map(|n| load(&db, n).map(|f| (*n, f)));
+    let ja = UI_FONT_CANDIDATES.iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f)));
     if let Some((name, fd)) = &ja {
         defs.font_data.insert(name.to_string(), fd.clone().into());
         order.push(name.to_string());
     }
+    // Bold uses the bold face of the font chosen for regular text. What is missing is filled in by the
+    // regular weight after it
+    for name in &order {
+        if let Some(fd) = load(&db, name, fontdb::Weight::SEMIBOLD) {
+            let key = format!("{name} (bold)");
+            defs.font_data.insert(key.clone(), fd.into());
+            bold.push(key);
+        }
+    }
+    bold.extend(order.iter().cloned());
+    defs.families.insert(bold_family(), bold);
     defs.families.insert(egui::FontFamily::Proportional, order.clone());
     defs.families.insert(egui::FontFamily::Monospace, order);
     ctx.set_fonts(defs);

@@ -530,34 +530,44 @@ file-exported = Written out: { $path }
 file-export-failed = Cannot write out: { $error }
 file-export-onto-self = Cannot write out over the file this document is saved in. Choose another name
 file-save-failed = Cannot save: { $error }
-confirm-before-new = Save before starting a new document?
-confirm-before-open = Save before opening another file?
-confirm-before-close = Save before closing?
-confirm-go-new = Start new
-confirm-go-open = Open
-confirm-go-close = Close
-confirm-unsaved = “{ $title }” has unsaved changes.
-confirm-pending-proposals = { $count ->
-    [one] There is { $count } proposal awaiting approval.
-   *[other] There are { $count } proposals awaiting approval.
+# Unsaved changes and pending proposals
+confirm-save-title = Save “{ $title }”?
+confirm-unsaved = You have unsaved changes.
+confirm-proposals-not-saved = { $count ->
+    [one] { $count } pending AI proposal will be lost even if you save.
+   *[other] { $count } pending AI proposals will be lost even if you save.
 }
-confirm-proposals-lost = If you choose “{ $action }”, AI proposals you have not accepted will be lost.
-    .saved = { " " }Saving does not keep the proposals.
-confirm-save = Save
-confirm-dont-save = Don’t save
+confirm-pending-proposals = { $count ->
+    [one] { $count } proposal is waiting for your approval
+   *[other] { $count } proposals are waiting for your approval
+}
+confirm-save-new = Save and start new
+confirm-save-open = Save and open
+confirm-save-close = Save and close
+confirm-dont-save-new = Start new without saving
+confirm-dont-save-open = Open without saving
+confirm-dont-save-close = Close without saving
+confirm-lose-new = Discard proposals and start new
+confirm-lose-open = Discard proposals and open
+confirm-lose-close = Discard proposals and close
+confirm-lost-new = If you start a new document, AI proposals you have not accepted will be lost.
+confirm-lost-open = If you open another file, AI proposals you have not accepted will be lost.
+confirm-lost-close = If you close, AI proposals you have not accepted will be lost.
 confirm-cancel = Cancel
 
 ## Recovering from autosave
 
-recover-title = Documents closed without saving
-recover-intro = Last time, Lenpitsu ended without saving. You can restore from the autosaved content.
+recover-title = Some documents were closed without saving
+recover-intro = You can restore them from the autosaved content.
+recover-autosaved = Autosaved { $when }
+recover-discard-warning = This cannot be undone.
+recover-keep = Keep
+recover-later = Decide later
+recover-later-note = You will be asked again the next time Lenpitsu starts
+recover-done-rest = Restored: { $title } (save to keep it). You will be asked about { $count } more the next time Lenpitsu starts
 recover-unsaved-document = A document that was never saved
-recover-autosaved = Autosaved: { $when }
-recover-original = { " " }· Original location: { $path }
 recover-restore = Restore
 recover-discard = Discard
-recover-later = Decide later
-    .tip = You will be reminded the next time Lenpitsu starts
 recover-save-first = Save the current document before restoring
 recover-missing = Not found
 recover-done = Restored: { $name } (save to keep it)
@@ -654,28 +664,34 @@ cmd-layout-document_format = Document format
     .icon = Df
     .tip = Choose how this document is saved (both renditions, or reflowable only) and the language of the document
     .aliases = Reflow|Reflowable|Fixed layout|Save format|Document language|Set proofing language|リフロー
-document-format-title = Document format
-document-format-form = Saved form
-document-format-both = Fixed (both: author layout and reflowable)
-    .note = Keeps the page design as the author intended. The reflowable rendition is included too
-document-format-reflow = Reflowable (reflowable only)
-    .note = The page design is not included. The text flows to fit the reader's screen
-document-format-language = Document language
-document-format-language-note = E-book readers use it for reading aloud, choosing glyphs and so on. It is separate from the display language.
-document-format-language-item = { $name } ({ $tag })
-document-format-other = Another language (language tag):
-document-format-use = Use this language
-document-format-bad-tag = This is not a language tag (examples: fr, pt-BR)
-document-format-saved-next = Changes go into the file the next time you save.
+doc-settings-title = Document settings
+doc-settings-page = Paper and margins
+doc-settings-form = Saved form and language
+doc-settings-meta = Title and author
+doc-settings-apply = Apply
+doc-settings-cancel = Cancel
+doc-settings-note = Goes into the file the next time you save
+doc-settings-saved-form = Saved form
+doc-settings-fixed = Fixed
+    .note = Keeps the page design. The reflowable version is included too
+doc-settings-reflow = Reflowable
+    .note = The text flows to fit the reader’s screen. The page design is not included
+doc-settings-language = Document language
+doc-settings-language-note = E-book readers use it for reading aloud and choosing glyphs. The display language does not change.
+doc-settings-other-language = Another language…
+doc-settings-language-tag = Language tag
+doc-settings-bad-tag = This is not a language tag (examples: fr, pt-BR)
+doc-settings-doc-title = Title
+    .note = If this is empty, the file name is used as the title.
+doc-settings-author = Author
+    .note = Also goes into exported EPUB, docx and PDF files. You can leave it empty.
+dialog-close = Close
 
-## Page setup
+## Paper and margins
 
-page-title = Page setup
 page-paper = Paper
 page-paper-item = { $name } ({ $width } × { $height } mm)
 page-paper-custom = Custom size
-page-width = Width
-page-height = Height
 page-portrait = Portrait
 page-landscape = Landscape
 page-margins = Margins
@@ -683,9 +699,9 @@ page-top = Top
 page-bottom = Bottom
 page-left = Left
 page-right = Right
-page-capacity = Body text: { $chars } full-width characters × { $lines } lines
-page-genko = Manuscript paper holds 400 characters, centred on the sheet
+page-capacity = { $chars } characters × { $lines } lines
+page-paper-size = Paper size
+page-size = { $name } { $side }, { $width } × { $height } mm
 page-reset = Back to default
-page-note = Used for the author layout, PDF and docx. The editing view and the reflowable version do not change.
 page-now-landscape = The paper is now landscape
 page-now-portrait = The paper is now portrait

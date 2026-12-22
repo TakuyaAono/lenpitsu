@@ -245,11 +245,14 @@ fn reflow_only_choice_is_saved_and_kept() {
     let mut h = harness();
     text(&mut h, "リフロー版だけで保存する");
     assert!(!h.state().reflow_only(), "既定は 2 版同梱");
-    // Choose in the "Document format settings" window
+    // Choose in the "Document settings" window
     let ctx = h.ctx.clone();
     h.state_mut().run(pw_core::ids::DOCUMENT_FORMAT, &ctx);
     h.run_steps(2);
-    h.get_by_label("リフロー（リフロー版だけ）").click();
+    h.get_by_label_contains("リフロー 読む画面").click();
+    h.run_steps(2);
+    assert!(!h.state().reflow_only(), "決定するまで変えない");
+    h.get_by_label("決定").click();
     h.run_steps(2);
     assert!(h.state().reflow_only());
     h.state_mut().save_to(&path).unwrap();
@@ -265,7 +268,11 @@ fn reflow_only_choice_is_saved_and_kept() {
     assert!(h.state().reflow_only());
     assert_eq!(plain(&h), "リフロー版だけで保存する");
     // Switching to fixed and saving gives both versions
-    h.get_by_label("固定（2 版同梱: 筆者レイアウトとリフロー）").click();
+    h.state_mut().run(pw_core::ids::DOCUMENT_FORMAT, &ctx);
+    h.run_steps(2);
+    h.get_by_label_contains("固定 ページの体裁").click();
+    h.run_steps(2);
+    h.get_by_label("決定").click();
     h.run_steps(2);
     assert!(!h.state().reflow_only());
     h.state_mut().save_to(&path).unwrap();
@@ -458,14 +465,14 @@ fn new_document_asks_to_save_changes() {
     h.state_mut().run(pw_core::ids::NEW, &ctx);
     h.run_steps(2);
     // The confirmation window appears, and the text is still there
-    h.get_by_label("保存しない");
+    h.get_by_label("保存せずに新しく作る");
     assert_eq!(plain(&h), "まだ保存していない");
     h.get_by_label("やめる").click();
     h.run_steps(2);
     assert_eq!(plain(&h), "まだ保存していない");
     h.state_mut().run(pw_core::ids::NEW, &ctx);
     h.run_steps(2);
-    h.get_by_label("保存しない").click();
+    h.get_by_label("保存せずに新しく作る").click();
     h.run_steps(2);
     assert_eq!(plain(&h), "");
     assert!(!h.state().is_dirty());
@@ -642,6 +649,15 @@ fn page_setup_is_kept_in_the_document() {
     h.run_steps(2);
     h.get_by_label("横長").click();
     h.run_steps(2);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    assert!(!h.state().is_dirty(), "やめれば何も変わらない");
+    h.state_mut().run(pw_core::ids::PAPER, &ctx);
+    h.run_steps(2);
+    h.get_by_label("横長").click();
+    h.run_steps(2);
+    h.get_by_label("決定").click();
+    h.run_steps(2);
     let p = h.state().session().doc().page_setup();
     assert_eq!((p.width, p.height), (2100, 1480));
     assert!(h.state().is_dirty());
@@ -680,4 +696,202 @@ fn exports_leave_the_document_alone() {
         assert_eq!(h.state().session().doc().meta.title, "", "{name}");
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// While the confirmation window is open, keys reach only the window. Esc is the same as "Cancel", and after
+/// closing typing continues in the text.
+#[test]
+fn confirm_dialog_takes_the_keyboard() {
+    let mut h = harness();
+    text(&mut h, "本文");
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(3);
+    // For screen readers it appears as a window with a title
+    h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "「無題」を保存しますか");
+    assert!(h.get_by_label("保存して新しく作る").accesskit_node().is_focused(), "初めの選択は主なボタン");
+    text(&mut h, "漏れ");
+    key(&mut h, Key::Backspace, Modifiers::NONE);
+    key(&mut h, Key::Z, Modifiers::COMMAND);
+    key(&mut h, Key::B, Modifiers::COMMAND);
+    assert_eq!(plain(&h), "本文");
+    // Tab moves only within the window
+    for name in ["保存せずに新しく作る", "やめる", "保存して新しく作る"] {
+        key(&mut h, Key::Tab, Modifiers::NONE);
+        h.run_steps(1);
+        assert!(h.get_by_label(name).accesskit_node().is_focused(), "{name}");
+    }
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("やめる").count(), 0);
+    assert_eq!(plain(&h), "本文");
+    text(&mut h, "の続き");
+    assert_eq!(plain(&h), "本文の続き");
+    // Choose "New without saving" using only the keyboard
+    h.state_mut().run(pw_core::ids::NEW, &ctx);
+    h.run_steps(3);
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    h.run_steps(1);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(plain(&h), "");
+}
+
+/// "Discard" in the recovery window asks once more on that row before deleting.
+#[test]
+fn discarding_a_recoverable_document_asks_first() {
+    let root = std::env::temp_dir().join(format!("lenpitsu-discard-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let dead = root.join("4000000005");
+    std::fs::create_dir_all(&dead).unwrap();
+    let file = dead.join("a.epub");
+    std::fs::write(&file, b"broken").unwrap();
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    let open = |h: &mut Harness<'static, App>| {
+        assert_eq!(h.state_mut().find_recoverable(), 1);
+        h.run_steps(3);
+    };
+    open(&mut h);
+    assert!(h.get_by_label("復元する").accesskit_node().is_focused());
+    h.get_by_label("捨てる").click();
+    h.run_steps(3);
+    assert!(file.exists(), "1 回押しただけでは消さない");
+    h.get_by_label("捨てると元に戻せません。");
+    assert!(h.get_by_label("残す").accesskit_node().is_focused(), "初めの選択は消さないほう");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(file.exists());
+    // If it cannot be recovered, show the reason in the window
+    h.get_by_label("復元する").click();
+    h.run_steps(3);
+    assert_eq!(h.state().recoverable().len(), 1);
+    assert!(h.query_all_by_label_contains("復元できません").count() >= 1);
+    // Esc is the same as "Decide later". The file remains and is shown again at the next startup
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("復元する").count(), 0);
+    assert!(file.exists());
+    open(&mut h);
+    h.get_by_label("捨てる").click();
+    h.run_steps(3);
+    h.get_by_label("捨てる").click();
+    h.run_steps(2);
+    assert!(!file.exists());
+    assert_eq!(h.query_all_by_label("あとで決める").count(), 0, "なくなれば窓も閉じる");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The title and author are set in "Document settings". A title that was set does not change when saving
+/// under another name, and making it empty goes back to the file name.
+#[test]
+fn title_and_author_are_set_in_the_dialog() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-meta-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (dir.join("甲.epub"), dir.join("乙.epub"), dir.join("丙.epub"));
+    let meta = |p: &std::path::Path| {
+        let bytes = std::fs::read(p).unwrap();
+        // The package documents of both versions have the same author
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(&bytes[..])).unwrap();
+        let mut packages = String::new();
+        for i in 0..z.len() {
+            let mut f = z.by_index(i).unwrap();
+            let name = f.name().unwrap().to_string();
+            if name.ends_with(".opf") || name.ends_with("package.xml") {
+                std::io::Read::read_to_string(&mut f, &mut packages).unwrap();
+            }
+        }
+        let m = pw_export::load(&bytes).unwrap().doc.meta;
+        (m.title, m.author, packages)
+    };
+    let mut h = harness();
+    text(&mut h, "本文");
+    h.state_mut().save_to(&a).unwrap();
+    h.state_mut().open_path(&a);
+    let ctx = h.ctx.clone();
+    let fill = |h: &mut Harness<'static, App>, name: &str, s: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, name).focus();
+        h.run_steps(2);
+        key(h, Key::A, Modifiers::COMMAND);
+        if s.is_empty() {
+            key(h, Key::Delete, Modifiers::NONE);
+        } else {
+            text(h, s);
+        }
+        h.run_steps(1);
+    };
+    let open = |h: &mut Harness<'static, App>| {
+        h.state_mut().run(pw_core::ids::DOCUMENT_FORMAT, &ctx);
+        h.run_steps(2);
+        h.get_by_label("題名と作者").click();
+        h.run_steps(2);
+    };
+    open(&mut h);
+    fill(&mut h, "題名", "吾輩は猫である");
+    fill(&mut h, "作者", "夏目漱石");
+    assert_eq!(h.state().session().doc().meta.title, "甲", "決定するまで変えない");
+    // Pressing "×" while something is changed neither closes the window nor loses the input
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.clear();
+    h.run_steps(1);
+    // Enter in an input box is "OK"
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("決定").count(), 0);
+    assert_eq!(plain(&h), "本文", "窓に打った字と Enter は本文に入らない");
+    assert!(h.state().is_dirty());
+    h.state_mut().save_to(&b).unwrap();
+    let (title, author, packages) = meta(&b);
+    assert_eq!((title.as_str(), author.as_str()), ("吾輩は猫である", "夏目漱石"));
+    assert_eq!(packages.matches("夏目漱石").count(), 2, "{packages}");
+    // Changing only the author goes into both versions too
+    h.state_mut().set_document_author("漱石");
+    h.state_mut().save_to(&b).unwrap();
+    assert_eq!(meta(&b).2.matches(">漱石<").count(), 2);
+    let pdf = dir.join("a.pdf");
+    h.state_mut().export(Export::Pdf, &pdf).unwrap();
+    let raw = String::from_utf8_lossy(&std::fs::read(&pdf).unwrap()).to_string();
+    assert!(raw.contains("/Author"));
+    // After reopening, it appears as a title set by the author
+    h.state_mut().open_path(&b);
+    open(&mut h);
+    fill(&mut h, "題名", "");
+    h.get_by_label("決定").click();
+    h.run_steps(2);
+    assert_eq!(h.state().session().doc().meta.title, "乙");
+    h.state_mut().save_to(&c).unwrap();
+    assert_eq!(meta(&c).0, "丙");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// "OK" is not possible with an unreadable language tag. A document in a language not in the list opens with
+/// the language tag box.
+#[test]
+fn unlisted_language_uses_the_tag_field() {
+    let mut h = harness();
+    assert!(h.state_mut().set_document_language("pt-BR"));
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::DOCUMENT_FORMAT, &ctx);
+    h.run_steps(2);
+    let field = |h: &Harness<'static, App>| {
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, "言語タグ").focus();
+    };
+    field(&h);
+    h.run_steps(2);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "日本");
+    h.run_steps(1);
+    h.get_by_label_contains("言語タグとして読めません");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.state().format().language, "pt-BR");
+    h.get_by_label("決定");
+    field(&h);
+    h.run_steps(2);
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    text(&mut h, "nl");
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(2);
+    assert_eq!(h.state().format().language, "nl");
 }

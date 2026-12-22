@@ -1,0 +1,589 @@
+//! Parts used in dialogs.
+//!
+//! New dialogs are built only from the parts here. Nothing is told by color alone: success, warnings and
+//! failures get marks.
+
+use egui::{
+    Align, Align2, Color32, CornerRadius, Id, Key, Pos2, Rect, Response, Role, Sense, Stroke, StrokeKind, Ui, UiBuilder,
+    Vec2, WidgetInfo, pos2, vec2,
+};
+
+use crate::theme;
+
+/// Marks and figures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Icon {
+    /// Success.
+    Check,
+    /// Warning.
+    Warn,
+    /// Loss, failure.
+    Error,
+    /// Close.
+    Close,
+    Portrait,
+    Landscape,
+    /// Pages with a fixed layout (2 pages).
+    FixedPages,
+    /// Text that flows to fit the screen (a narrow and a wide screen).
+    FlowingText,
+}
+
+impl Icon {
+    pub fn size(self) -> Vec2 {
+        match self {
+            Icon::Check | Icon::Warn | Icon::Error => vec2(14.0, 14.0),
+            Icon::Close => vec2(12.0, 12.0),
+            Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
+            Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
+        }
+    }
+
+    /// Draws it with `at` as the top left.
+    pub fn paint(self, p: &egui::Painter, at: Pos2, color: Color32) {
+        let pt = |x: f32, y: f32| at + vec2(x, y);
+        let line = |a: (f32, f32), b: (f32, f32), w: f32| {
+            p.line_segment([pt(a.0, a.1), pt(b.0, b.1)], Stroke::new(w, color));
+        };
+        let page = |x: f32, y: f32, w: f32, h: f32, r: u8, stroke: f32| {
+            let rect = Rect::from_min_size(pt(x, y), vec2(w, h));
+            p.rect_stroke(rect, CornerRadius::same(r), Stroke::new(stroke, color), StrokeKind::Middle);
+        };
+        match self {
+            Icon::Check => {
+                p.line(vec![pt(2.0, 7.5), pt(5.2, 10.5), pt(12.0, 3.5)], Stroke::new(1.8, color));
+            }
+            Icon::Warn => {
+                p.circle_stroke(pt(7.0, 7.0), 6.0, Stroke::new(1.4, color));
+                line((7.0, 3.5), (7.0, 7.5), 1.5);
+                line((7.0, 9.2), (7.0, 10.7), 1.5);
+            }
+            Icon::Error => {
+                p.circle_stroke(pt(7.0, 7.0), 6.0, Stroke::new(1.4, color));
+                line((4.8, 4.8), (9.2, 9.2), 1.4);
+                line((9.2, 4.8), (4.8, 9.2), 1.4);
+            }
+            Icon::Close => {
+                line((1.0, 1.0), (11.0, 11.0), 1.5);
+                line((11.0, 1.0), (1.0, 11.0), 1.5);
+            }
+            Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
+            Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
+            Icon::FixedPages => {
+                page(2.0, 2.0, 42.0, 58.0, 1, 1.4);
+                page(54.0, 2.0, 42.0, 58.0, 1, 1.4);
+                for i in 0..5 {
+                    let y = 12.0 + 9.0 * i as f32;
+                    line((9.0, y), (37.0, y), 1.4);
+                }
+                for i in 0..2 {
+                    let y = 12.0 + 9.0 * i as f32;
+                    line((61.0, y), (89.0, y), 1.4);
+                }
+            }
+            Icon::FlowingText => {
+                page(2.0, 2.0, 27.0, 58.0, 4, 1.4);
+                page(40.0, 10.0, 56.0, 42.0, 4, 1.4);
+                for i in 0..6 {
+                    let y = 11.0 + 8.0 * i as f32;
+                    line((8.0, y), (23.0, y), 1.4);
+                }
+                for i in 0..4 {
+                    let y = 18.0 + 8.0 * i as f32;
+                    line((47.0, y), (89.0, y), 1.4);
+                }
+            }
+        }
+    }
+}
+
+/// Kind of button.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ButtonKind {
+    /// Main. At most one per dialog.
+    Primary,
+    Normal,
+    /// The main operation in a row ("Connect" and so on). Quieter than the main button.
+    Accent,
+    /// An operation that cannot be undone.
+    Danger,
+    /// Quiet (no frame).
+    Quiet,
+}
+
+fn button_font(kind: ButtonKind) -> egui::FontId {
+    match kind {
+        ButtonKind::Primary | ButtonKind::Accent | ButtonKind::Danger => theme::bold(14.0),
+        ButtonKind::Normal | ButtonKind::Quiet => egui::FontId::proportional(14.0),
+    }
+}
+
+/// Width of a button (width of the text + 16 on each side, at least 88; quiet buttons have 8 on each side and
+/// no minimum).
+pub fn button_width(ui: &Ui, kind: ButtonKind, text: &str) -> f32 {
+    let w = ui.painter().layout_no_wrap(text.to_string(), button_font(kind), theme::INK).size().x.ceil();
+    if kind == ButtonKind::Quiet { w + 16.0 } else { (w + 32.0).max(88.0) }
+}
+
+/// Button.
+pub fn button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
+    button_enabled(ui, true, kind, text)
+}
+
+pub fn button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) -> Response {
+    let size = vec2(button_width(ui, kind, text), theme::CONTROL_HEIGHT);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    paint_button(ui, rect, &resp, enabled, kind, text);
+    resp
+}
+
+/// Draws a button. Also used for drawing the samples (list of parts) in a given state.
+fn paint_button(ui: &Ui, rect: Rect, resp: &Response, enabled: bool, kind: ButtonKind, text: &str) {
+    if !ui.is_rect_visible(rect) {
+        return;
+    }
+    let hot = enabled && resp.hovered();
+    let down = enabled && resp.is_pointer_button_down_on();
+    let (mut fill, mut stroke, mut ink) = match kind {
+        ButtonKind::Primary => {
+            (if hot || down { theme::AI_DEEP } else { theme::AI_BLUE }, theme::AI_BLUE, Color32::WHITE)
+        }
+        ButtonKind::Normal => (theme::PAPER, theme::RULE_STRONG, theme::INK),
+        ButtonKind::Accent => (theme::PAPER, theme::RULE_STRONG, theme::AI_BLUE),
+        ButtonKind::Danger => (theme::PAPER, theme::DELETE_RED, theme::DELETE_RED),
+        ButtonKind::Quiet => (Color32::TRANSPARENT, Color32::TRANSPARENT, theme::AI_BLUE),
+    };
+    if hot && kind != ButtonKind::Primary {
+        fill = if kind == ButtonKind::Danger { theme::DELETE_TINT } else { theme::AI_TINT };
+    }
+    if !enabled {
+        (fill, stroke, ink) = (theme::KINARI, theme::RULE, theme::DISABLED);
+    }
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);
+    p.text(rect.center(), Align2::CENTER_CENTER, text, button_font(kind), ink);
+    if resp.has_focus() && (kind != ButtonKind::Primary || keyboard_used(ui.ctx())) {
+        focus_ring(ui, rect);
+    }
+}
+
+/// Frame of the part that has keyboard focus.
+pub fn focus_ring(ui: &Ui, rect: Rect) {
+    let r = CornerRadius::same(theme::RADIUS + 2);
+    ui.painter().rect_stroke(rect.expand(2.0), r, Stroke::new(2.0, theme::AI_BLUE), StrokeKind::Outside);
+}
+
+fn keyboard_id() -> Id {
+    Id::unique("pw-keyboard-used")
+}
+
+/// Whether Tab or the arrow keys were used to choose a part since the dialog opened. No frame on the main
+/// button right after opening (its color shows it).
+fn keyboard_used(ctx: &egui::Context) -> bool {
+    ctx.data(|d| d.get_temp(keyboard_id()).unwrap_or(false))
+}
+
+/// Called when the dialog opened (`opened`) and every frame, to remember whether the keyboard was used.
+pub(crate) fn track_keyboard(ctx: &egui::Context, opened: bool) {
+    const KEYS: [Key; 5] = [Key::Tab, Key::ArrowUp, Key::ArrowDown, Key::ArrowLeft, Key::ArrowRight];
+    let moved = ctx.input(|i| KEYS.iter().any(|k| i.key_pressed(*k)));
+    if opened || moved {
+        ctx.data_mut(|d| d.insert_temp(keyboard_id(), moved && !opened));
+    }
+}
+
+/// A button with only a mark ("Close" of a dialog). `name` is the name for screen readers.
+pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    if resp.hovered() {
+        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
+    }
+    icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, theme::INK_SOFT);
+    if resp.has_focus() {
+        focus_ring(ui, rect.shrink(2.0));
+    }
+    resp
+}
+
+/// Mark and text. The mark is aligned to the height of the 1st line.
+pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(vec2(icon.size().x, 18.0), Sense::hover());
+        icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, color);
+        ui.add(egui::Label::new(text.color(color)).wrap());
+    });
+}
+
+/// Kind of notice.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NoticeKind {
+    Done,
+    Warn,
+    Error,
+}
+
+/// Notice (full width).
+pub fn notice(ui: &mut Ui, kind: NoticeKind, text: &str) {
+    let (fill, icon, mark, ink) = match kind {
+        NoticeKind::Done => (theme::INSERT_TINT, Icon::Check, theme::INSERT_GREEN, theme::INSERT_GREEN),
+        NoticeKind::Warn => (theme::WARN_TINT, Icon::Warn, theme::WARN, theme::WARN_INK),
+        NoticeKind::Error => (theme::DELETE_TINT, Icon::Error, theme::DELETE_RED, theme::DELETE_RED),
+    };
+    egui::Frame::new()
+        .fill(fill)
+        .corner_radius(CornerRadius::same(theme::RADIUS))
+        .inner_margin(egui::Margin::symmetric(12, 10))
+        .show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.horizontal_top(|ui| {
+                let (rect, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, mark);
+                ui.add(egui::Label::new(theme::note(text).color(ink)).wrap());
+            });
+        });
+}
+
+/// Radio button for choosing one. True if chosen.
+pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::INK);
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
+    let c = pos2(rect.left() + 9.0, rect.center().y);
+    let edge = if selected || resp.hovered() { theme::AI_BLUE } else { theme::DISABLED };
+    ui.painter().circle(c, 8.0, theme::PAPER, Stroke::new(if selected { 2.0 } else { 1.2 }, edge));
+    if selected {
+        ui.painter().circle_filled(c, 5.0, theme::AI_BLUE);
+    }
+    ui.painter().galley(pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    if resp.has_focus() {
+        focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
+    }
+    resp
+}
+
+/// Number box (item name before it, unit after it). `width` is the whole width; the item name is at the left
+/// end, the box and unit at the right end. True if changed.
+pub fn number(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    unit: &str,
+) -> bool {
+    let unit_w = text_width(ui, unit, 13.0);
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::hover());
+    let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(Align::Center)));
+    ui.spacing_mut().item_spacing.x = 6.0;
+    let l = ui.label(theme::note(label));
+    ui.add_space((rect.right() - unit_w - 6.0 - NUMBER_WIDTH - ui.cursor().left()).max(0.0));
+    let field = egui::DragValue::new(value)
+        .range(range)
+        .speed(0.5)
+        .max_decimals(1)
+        // 18, not 18.0
+        .custom_formatter(|v, _| format!("{}", (v * 10.0).round() / 10.0));
+    let r = ui.add_sized([NUMBER_WIDTH, theme::CONTROL_HEIGHT], field).labelled_by(l.id);
+    if r.has_focus() {
+        focus_ring(&ui, r.rect.shrink(2.0));
+    }
+    ui.label(theme::note(unit));
+    r.changed()
+}
+
+const NUMBER_WIDTH: f32 = 60.0;
+
+/// Width needed for [`number`].
+pub fn number_width(ui: &Ui, label: &str, unit: &str) -> f32 {
+    text_width(ui, label, 13.0) + NUMBER_WIDTH + text_width(ui, unit, 13.0) + 14.0
+}
+
+fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
+    ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), theme::INK).size().x.ceil()
+}
+
+/// One-line text box. `hint` is the text shown pale when empty, `name` the name for screen readers, and `bad`
+/// gives a frame in the error color.
+pub fn text_field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: &str, bad: bool) -> Response {
+    ui.scope(|ui| {
+        if bad {
+            let v = &mut ui.visuals_mut().widgets;
+            for w in [&mut v.inactive, &mut v.hovered, &mut v.active] {
+                w.bg_stroke = Stroke::new(1.0, theme::DELETE_RED);
+            }
+        }
+        // Do not double the frame while the box has focus
+        ui.visuals_mut().selection.stroke = Stroke::new(2.0, if bad { theme::DELETE_RED } else { theme::AI_BLUE });
+        let r = ui.add(
+            egui::TextEdit::singleline(text)
+                .desired_width(width)
+                .min_size(vec2(width, theme::CONTROL_HEIGHT))
+                .margin(egui::Margin::symmetric(10, 4))
+                .align(egui::Align2::LEFT_CENTER)
+                .background_color(theme::PAPER)
+                .hint_text(egui::RichText::new(hint).color(theme::DISABLED)),
+        );
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        r
+    })
+    .inner
+}
+
+/// Combo box (pressing it opens a list). Returns the chosen number.
+pub fn select(ui: &mut Ui, id: &str, width: f32, shown: &str, name: &str, items: &[(bool, String)]) -> Option<usize> {
+    let mut picked = None;
+    let r = egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+        for (i, (on, text)) in items.iter().enumerate() {
+            if ui.selectable_label(*on, text).clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    r.response.widget_info(|| {
+        let mut w = WidgetInfo::labeled(Role::ComboBox, true, name);
+        w.current_text_value = Some(shown.to_string());
+        w
+    });
+    if r.response.has_focus() {
+        focus_ring(ui, r.response.rect);
+    }
+    picked
+}
+
+/// Body of a dialog with a list on the left. Returns the number chosen in the left list, and draws the rest
+/// on the right with `add`.
+pub fn with_nav<R>(ui: &mut Ui, selected: usize, items: &[&str], add: impl FnOnce(&mut Ui) -> R) -> (Option<usize>, R) {
+    let full = ui.max_rect();
+    let (left, right) = full.split_left_right_at_x(full.left() + NAV_WIDTH);
+    ui.painter().rect_filled(left, CornerRadius::ZERO, theme::KINARI);
+    ui.painter().vline(left.right(), left.y_range(), Stroke::new(1.0, theme::RULE));
+    let mut picked = None;
+    let mut nav = ui.new_child(UiBuilder::new().max_rect(left.shrink2(vec2(8.0, 12.0))));
+    nav.spacing_mut().item_spacing.y = 2.0;
+    for (i, text) in items.iter().enumerate() {
+        if nav_item(&mut nav, i == selected, text).clicked() {
+            picked = Some(i);
+        }
+    }
+    let mut body = ui.new_child(UiBuilder::new().max_rect(right));
+    body.set_clip_rect(right.intersect(ui.clip_rect()));
+    let r = add(&mut body);
+    (picked, r)
+}
+
+/// Width of the list on the left.
+pub const NAV_WIDTH: f32 = 196.0;
+
+/// A switch for choosing one of several side by side (portrait/landscape and so on). Returns the number
+/// pressed.
+pub fn segmented(ui: &mut Ui, width: f32, selected: usize, items: &[(Option<Icon>, &str)]) -> Option<usize> {
+    let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::hover());
+    let w = width / items.len() as f32;
+    let mut picked = None;
+    let base = ui.next_auto_id();
+    for (i, (icon, text)) in items.iter().enumerate() {
+        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, rect.height()));
+        let resp = ui.interact(r, base.with(("segment", i)), Sense::click());
+        let on = i == selected;
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+        let last = i + 1 == items.len();
+        let radius = CornerRadius {
+            nw: if i == 0 { theme::RADIUS } else { 0 },
+            sw: if i == 0 { theme::RADIUS } else { 0 },
+            ne: if last { theme::RADIUS } else { 0 },
+            se: if last { theme::RADIUS } else { 0 },
+        };
+        let fill = if on || resp.hovered() { theme::AI_TINT } else { theme::PAPER };
+        ui.painter().rect_filled(r, radius, fill);
+        let (font, ink) = if on {
+            (theme::bold(14.0), theme::AI_DEEP)
+        } else {
+            (egui::FontId::proportional(14.0), theme::INK)
+        };
+        let galley = ui.painter().layout_no_wrap(text.to_string(), font, ink);
+        let icon_w = icon.map_or(0.0, |i| i.size().x + 8.0);
+        let mut at = r.center() - vec2(icon_w + galley.size().x, 0.0) / 2.0;
+        if let Some(i) = icon {
+            i.paint(ui.painter(), at - vec2(0.0, i.size().y / 2.0), ink);
+            at.x += icon_w;
+        }
+        ui.painter().galley(at - vec2(0.0, galley.size().y / 2.0), galley, ink);
+        if resp.clicked() {
+            picked = Some(i);
+        }
+        if resp.has_focus() {
+            focus_ring(ui, r.shrink(2.0));
+        }
+    }
+    let edge = Stroke::new(1.0, theme::RULE_STRONG);
+    ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), edge, StrokeKind::Inside);
+    for i in 1..items.len() {
+        ui.painter().vline(rect.left() + w * i as f32, rect.y_range(), edge);
+    }
+    picked
+}
+
+/// A choice with a picture (one card).
+pub fn choice_card(ui: &mut Ui, size: Vec2, selected: bool, icon: Icon, name: &str, text: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, format!("{name} {text}")));
+    let (fill, stroke) = if selected {
+        (theme::AI_TINT.gamma_multiply(0.45), Stroke::new(2.0, theme::AI_BLUE))
+    } else if resp.hovered() {
+        (theme::AI_TINT.gamma_multiply(0.45), Stroke::new(1.0, theme::RULE_STRONG))
+    } else {
+        (theme::PAPER, Stroke::new(1.0, theme::RULE_STRONG))
+    };
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
+    let at = rect.min + vec2(16.0, 16.0);
+    icon.paint(p, at, theme::INK_SOFT);
+    let y = at.y + icon.size().y + 12.0;
+    let g = p.layout_no_wrap(name.to_string(), theme::bold(14.0), theme::INK);
+    let y2 = y + g.size().y + 2.0;
+    p.galley(pos2(at.x, y), g, theme::INK);
+    let g = p.layout(text.to_string(), egui::FontId::proportional(13.0), theme::INK_SOFT, size.x - 32.0);
+    p.galley(pos2(at.x, y2), g, theme::INK_SOFT);
+    if resp.has_focus() {
+        focus_ring(ui, rect);
+    }
+    resp
+}
+
+/// One item of the list on the left of a dialog.
+pub fn nav_item(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, text));
+    if selected || resp.hovered() {
+        let fill = if selected { theme::AI_TINT } else { theme::RULE.gamma_multiply(0.5) };
+        ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
+    }
+    let (font, ink) = if selected {
+        (theme::bold(14.0), theme::AI_DEEP)
+    } else {
+        (egui::FontId::proportional(14.0), theme::INK)
+    };
+    ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, font, ink);
+    if resp.has_focus() {
+        focus_ring(ui, rect.shrink(2.0));
+    }
+    resp
+}
+
+/// A framed sequence of rows. Call [`row`] repeatedly inside.
+pub fn row_list<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let r = egui::Frame::new().corner_radius(CornerRadius::same(8)).show(ui, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui)
+    });
+    let edge = Stroke::new(1.0, theme::RULE);
+    ui.painter().rect_stroke(r.response.rect, CornerRadius::same(8), edge, StrokeKind::Inside);
+    r.inner
+}
+
+/// Row. The contents go on the left and the operations on the right, centered vertically. Unless it is
+/// `first`, a line is drawn above it.
+pub fn row<R>(
+    ui: &mut Ui,
+    id: Id,
+    first: bool,
+    fill: Color32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui) -> R,
+) -> R {
+    // The width of the operations on the right is the value from the last drawing (the first time, measure it
+    // and draw this frame again)
+    let known: Option<f32> = ui.data(|d| d.get_temp(id));
+    let right_w = known.unwrap_or(0.0);
+    let shape = ui.painter().add(egui::Shape::Noop);
+    let full = ui.available_rect_before_wrap();
+    let inner = Rect::from_min_max(full.min + vec2(16.0, 12.0), pos2(full.right() - 16.0, full.bottom()));
+    let left_rect = Rect::from_min_max(inner.min, pos2((inner.right() - right_w - 16.0).max(inner.left()), inner.bottom()));
+    let l = ui.scope_builder(UiBuilder::new().max_rect(left_rect), |ui| {
+        ui.spacing_mut().item_spacing.y = 2.0;
+        left(ui);
+    });
+    let h = l.response.rect.height().max(theme::CONTROL_HEIGHT);
+    let right_rect = Rect::from_min_size(
+        pos2(inner.right() - right_w, inner.top() + (h - theme::CONTROL_HEIGHT) / 2.0),
+        vec2(right_w, theme::CONTROL_HEIGHT),
+    );
+    let layout = egui::Layout::left_to_right(Align::Center);
+    let r = ui.scope_builder(UiBuilder::new().max_rect(right_rect).layout(layout), right);
+    let used = r.response.rect.width();
+    if known.is_none_or(|k| (k - used).abs() > 0.5) {
+        ui.data_mut(|d| d.insert_temp(id, used));
+        ui.ctx().request_discard("row width");
+    }
+    let rect = Rect::from_min_size(full.min, vec2(full.width(), h + 24.0));
+    ui.painter().set(shape, egui::Shape::rect_filled(rect.shrink(1.0), CornerRadius::same(7), fill));
+    if !first {
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::RULE));
+    }
+    ui.advance_cursor_after_rect(rect);
+    r.inner
+}
+
+/// Contents of a table cell.
+pub enum Cell<'a> {
+    Soft(&'a str),
+    Plain(&'a str),
+    Bold(&'a str),
+    /// Mark and text (color of the mark, color of the text).
+    Mark(Icon, Color32, Color32, &'a str),
+}
+
+/// Table. `columns` are the headings and proportions of the widths. Rows are (background color, cells).
+pub fn table(ui: &mut Ui, columns: &[(&str, f32)], rows: &[(Color32, Vec<Cell<'_>>)]) {
+    let total: f32 = columns.iter().map(|c| c.1).sum();
+    let width = ui.available_width();
+    let line = Stroke::new(1.0, theme::RULE);
+    row_list(ui, |ui| {
+        let draw = |ui: &mut Ui, fill: Color32, head: bool, cells: &[Cell<'_>]| {
+            let at = ui.cursor().min;
+            let shape = ui.painter().add(egui::Shape::Noop);
+            let mut x = at.x;
+            let mut h: f32 = 0.0;
+            for (cell, (_, share)) in cells.iter().zip(columns) {
+                let w = width * share / total;
+                let r = Rect::from_min_size(pos2(x + 12.0, at.y + 9.0), vec2(w - 24.0, f32::INFINITY));
+                let out = ui.scope_builder(UiBuilder::new().max_rect(r), |ui| match cell {
+                    Cell::Soft(s) => {
+                        ui.add(egui::Label::new(theme::note(*s)).wrap());
+                    }
+                    Cell::Plain(s) => {
+                        ui.add(egui::Label::new(theme::note(*s).color(theme::INK)).wrap());
+                    }
+                    Cell::Bold(s) => {
+                        ui.add(egui::Label::new(theme::note(*s).font(theme::bold(13.0)).color(theme::INK)).wrap());
+                    }
+                    Cell::Mark(icon, mark, ink, s) => {
+                        ui.horizontal_top(|ui| {
+                            ui.spacing_mut().item_spacing.x = 6.0;
+                            let (r, _) = ui.allocate_exact_size(vec2(14.0, 18.0), Sense::hover());
+                            icon.paint(ui.painter(), r.center() - icon.size() / 2.0, *mark);
+                            ui.add(egui::Label::new(theme::note(*s).color(*ink)).wrap());
+                        });
+                    }
+                });
+                h = h.max(out.response.rect.height());
+                x += w;
+            }
+            let rect = Rect::from_min_size(at, vec2(width, h + 18.0));
+            ui.painter().set(shape, egui::Shape::rect_filled(rect.shrink(1.0), CornerRadius::same(7), fill));
+            if !head {
+                ui.painter().hline(rect.x_range(), rect.top(), line);
+            }
+            ui.advance_cursor_after_rect(rect);
+        };
+        let heads: Vec<Cell<'_>> = columns.iter().map(|c| Cell::Soft(c.0)).collect();
+        draw(ui, theme::KINARI, true, &heads);
+        for (fill, cells) in rows {
+            draw(ui, *fill, false, cells);
+        }
+    });
+}

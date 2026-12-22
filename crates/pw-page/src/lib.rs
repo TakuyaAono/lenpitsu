@@ -194,6 +194,8 @@ pub struct Page {
 #[derive(Debug, Clone, Default)]
 pub struct Document {
     pub title: String,
+    /// Author (not written if empty).
+    pub author: String,
     pub fonts: Vec<Font>,
     pub pages: Vec<Page>,
 }

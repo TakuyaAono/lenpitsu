@@ -82,10 +82,12 @@ fn page_font(l: &Loaded, weight: u16, generic: &str) -> pw_page::Font {
 pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> {
     let fonts = fonts()?;
     let title = title.to_string();
-    match doc.mode {
-        Mode::Yokogaki => Ok(yokogaki(doc, fonts, title)),
-        Mode::Genko => Ok(genko(doc, fonts, title)),
-    }
+    let mut out = match doc.mode {
+        Mode::Yokogaki => yokogaki(doc, fonts, title),
+        Mode::Genko => genko(doc, fonts, title),
+    };
+    out.author = doc.meta.author.clone();
+    Ok(out)
 }
 
 fn mm(v: f32) -> f32 {
@@ -111,6 +113,33 @@ pub fn yokogaki_capacity(p: PageSetup) -> (u32, u32) {
     let w = dmm(p.width) - dmm(p.left) - dmm(p.right);
     let h = dmm(p.height) - dmm(p.top) - dmm(p.bottom);
     (((w + 0.01) / BODY_SIZE) as u32, ((h + 0.01) / BODY_LINE) as u32)
+}
+
+/// Line spacing of horizontal body text (mm). Used for the paper preview.
+pub fn yokogaki_pitch_mm() -> f32 {
+    BODY_LINE * 25.4 / 72.0
+}
+
+/// The grid of the manuscript paper (400 characters), and its placement decided by paper and margins.
+fn genko_geometry(p: PageSetup) -> Geometry {
+    // The grid is centered on the paper, so match the margin to the widest side
+    let mm10 = |v: u16| f64::from(v) / 10.0;
+    let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
+    let margin = mm10(p.top.max(p.bottom).max(p.left).max(p.right).min(p.width.min(p.height) / 3));
+    Geometry::fit(&GridSpec::default(), paper, margin, 0.4)
+}
+
+/// The frame of each line of the manuscript paper (x, y, width, height; mm). Used for the paper preview.
+pub fn genko_columns_mm(p: PageSetup) -> Vec<[f32; 4]> {
+    let spec = GridSpec::default();
+    let geo = genko_geometry(p);
+    let cell = geo.cell_mm as f32;
+    (0..u32::from(spec.lines_per_page))
+        .map(|l| {
+            let (x, y) = geo.cell_origin(l, 0);
+            [x as f32, y as f32, cell, cell * f32::from(spec.chars_per_line)]
+        })
+        .collect()
 }
 
 /// Text area. Makes the width a whole multiple of the character advance and adds half of the rest to the left
@@ -338,7 +367,7 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let opts = yk::Options::default();
     let pages = yk::layout(&set, &paras, &spec, &opts);
     let nombre = yk::ParaStyle { line_height: 10.0, justify: false, ..body.clone() };
-    let mut out = pw_page::Document { title, fonts: page_fonts, pages: Vec::new() };
+    let mut out = pw_page::Document { title, fonts: page_fonts, ..Default::default() };
     for (i, p) in pages.into_iter().enumerate() {
         let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
         place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
@@ -363,12 +392,7 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         .map(|b| genko_grid::Paragraph::new(b.text().replace('\n', "")))
         .collect();
     let laid = genko_grid::layout(&spec, &paras);
-    // The grid is centered on the paper, so match the margin to the widest side
-    let p = doc.page_setup();
-    let mm10 = |v: u16| f64::from(v) / 10.0;
-    let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
-    let margin = mm10(p.top.max(p.bottom).max(p.left).max(p.right).min(p.width.min(p.height) / 3));
-    let geo = Geometry::fit(&spec, paper, margin, 0.4);
+    let geo = genko_geometry(doc.page_setup());
     let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
     let font_pt = geo.auto_font_size_pt() as f32;
     let mut out = pw_page::Document { title, ..Default::default() };

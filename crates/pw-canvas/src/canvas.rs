@@ -179,6 +179,8 @@ pub struct Canvas {
     scroll_to_caret: bool,
     focused: bool,
     request_focus: bool,
+    /// A window is on top, so no input is taken.
+    suspended: bool,
     /// The latest caret rectangle (screen coordinates).
     caret_rect: Option<Rect>,
     /// Display of the IME composition (set by the ime module every frame).
@@ -239,6 +241,7 @@ impl Canvas {
             scroll_to_caret: false,
             focused: false,
             request_focus: true,
+            suspended: false,
             caret_rect: None,
             composition: Composition::default(),
             viewport_h: 400.0,
@@ -272,6 +275,15 @@ impl Canvas {
 
     pub fn focus(&mut self) {
         self.request_focus = true;
+    }
+
+    /// Set to true while a window is on top. Gives up the focus and takes neither text nor clicks. Setting it
+    /// back to false takes the focus again.
+    pub fn set_suspended(&mut self, on: bool) {
+        if on != self.suspended {
+            self.suspended = on;
+            self.request_focus = true;
+        }
     }
 
     pub fn is_focused(&self) -> bool {
@@ -341,7 +353,9 @@ impl Canvas {
                 let (rect, _) = ui.allocate_exact_size(vec2(avail.x, total_h), Sense::hover());
                 let resp = ui.interact(rect, id, Sense::click_and_drag());
                 self.origin = rect.min;
-                if self.request_focus {
+                if self.suspended {
+                    resp.surrender_focus();
+                } else if self.request_focus {
                     resp.request_focus();
                     self.request_focus = false;
                 }
@@ -360,7 +374,9 @@ impl Canvas {
                         )
                     });
                 }
-                self.handle_pointer(ui, &resp, session.doc());
+                if !self.suspended {
+                    self.handle_pointer(ui, &resp, session.doc());
+                }
                 if self.focused && self.composition.block.is_none() {
                     out.changed |= self.handle_keys(ui, session, now_ms);
                     if out.changed {

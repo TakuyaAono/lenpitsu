@@ -30,6 +30,9 @@ mod store;
 #[cfg(windows)]
 pub use store::TsfIme;
 
+#[cfg(all(windows, feature = "testing"))]
+pub use store::testing;
+
 use std::ops::Range;
 
 /// A rectangle on screen (physical pixels, with the origin at the top left of the client area of the window).

@@ -40,3 +40,6 @@ rmcp = { workspace = true, features = ["client"] }
 tokio.workspace = true
 zip.workspace = true
 serde_json.workspace = true
+
+[target.'cfg(windows)'.dev-dependencies]
+tsf-ime = { workspace = true, features = ["testing"] }

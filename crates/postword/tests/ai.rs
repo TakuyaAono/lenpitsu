@@ -337,10 +337,11 @@ fn pending_proposal_is_confirmed_before_leaving_document() {
     let ctx = h.ctx.clone();
     h.state_mut().run(pw_core::ids::NEW, &ctx);
     h.run_steps(2);
-    // The confirmation window appears. There are no changes to save, so it shows "New" and "Cancel" instead
-    // of "Save" and "Don't save"
-    h.get_by_label("承認待ちの提案が 1 件あります。");
-    assert_eq!(h.query_all_by_label("保存しない").count(), 0);
+    // The confirmation window appears. There are no changes to save, so there is no save button, and the
+    // initial choice is "Cancel"
+    h.get_by_label("新しく作ると、承認していない AI の提案は消えます。");
+    assert_eq!(h.query_all_by_label("保存せずに新しく作る").count(), 0);
+    assert!(h.get_by_label("やめる").accesskit_node().is_focused());
     h.get_by_label("やめる").click();
     h.run_steps(2);
     assert_eq!(h.state().ai().queue.pending_count(), 1);
@@ -348,7 +349,7 @@ fn pending_proposal_is_confirmed_before_leaving_document() {
     // Going on discards the proposals and gives a new document
     h.state_mut().run(pw_core::ids::NEW, &ctx);
     h.run_steps(2);
-    h.query_all_by_label("新しく作る").last().unwrap().click();
+    h.query_all_by_label("提案を消して新しく作る").last().unwrap().click();
     h.run_steps(2);
     assert_eq!(h.state().ai().queue.pending_count(), 0);
     assert_eq!(h.state().session().doc().plain_text(), "");

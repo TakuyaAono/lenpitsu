@@ -9,6 +9,10 @@ edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
 
+[features]
+# Creates the composing state without running a real IME (for tests)
+testing = ["windows/Win32_UI_WindowsAndMessaging"]
+
 [target.'cfg(windows)'.dependencies]
 windows = { workspace = true }
 windows-core.workspace = true

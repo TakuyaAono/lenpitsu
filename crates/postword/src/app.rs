@@ -15,9 +15,8 @@ use pw_ui::{CmdState, Ribbon, theme};
 
 pub(crate) mod files;
 pub use files::{Export, write_atomic};
-mod format;
-pub use format::DocFormat;
-mod page;
+mod doc_settings;
+pub use doc_settings::DocFormat;
 mod recover;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
@@ -40,11 +39,8 @@ pub struct App {
     show_ai_log: bool,
     show_connect: bool,
     show_language: bool,
-    show_format: bool,
-    /// The "Page setup" window is open.
-    show_page_setup: bool,
-    /// The language tag being typed in "Document format settings".
-    language_input: String,
+    /// The copy being changed in the "Document settings" window (only while open).
+    doc_settings: Option<doc_settings::Draft>,
     /// The list of clients in "Connecting AI".
     clients: crate::clients::Panel,
     ai: crate::ai::Ai,
@@ -69,6 +65,10 @@ pub struct App {
     reflow_only: bool,
     /// Documents that ended without being saved last time (looked for at startup).
     recoverable: Vec<recover::Recoverable>,
+    /// The document for which "Discard" was pressed and is being asked about again (its autosave file).
+    discarding: Option<PathBuf>,
+    /// Why recovery failed (shown in the recovery window).
+    recover_error: Option<String>,
     /// Original location of a recovered document (the initial value of the save dialog).
     save_hint: Option<PathBuf>,
     /// The operation to perform after asking about unsaved changes.
@@ -146,9 +146,7 @@ impl App {
             show_ai_log: false,
             show_connect: false,
             show_language: false,
-            show_format: false,
-            show_page_setup: false,
-            language_input: String::new(),
+            doc_settings: None,
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
             ai_seen_rev: 0,
@@ -162,6 +160,8 @@ impl App {
             layout_cache: pw_export::LayoutCache::default(),
             reflow_only: false,
             recoverable: Vec::new(),
+            discarding: None,
+            recover_error: None,
             save_hint: None,
             pending: None,
             close_confirmed: false,
@@ -181,6 +181,12 @@ impl App {
         app.saved_format = app.format();
         app.autosaved_format = app.format();
         app
+    }
+
+    /// The connection with Japanese input (for investigation and tests).
+    #[cfg(windows)]
+    pub fn ime(&self) -> Option<&pw_canvas::ImeBridge> {
+        self.ime.as_ref()
     }
 
     /// Starts the log for checking.
@@ -400,6 +406,11 @@ impl App {
         self.message = Some((s.into(), self.start.elapsed().as_secs_f64()));
     }
 
+    /// Whether a modal window is open. While it is, the text takes no input.
+    pub(crate) fn dialog_open(&self) -> bool {
+        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some()
+    }
+
     /// The screen of one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
         let now = self.now_ms();
@@ -571,8 +582,6 @@ impl App {
             }
         }
 
-        self.format_window(ui.ctx());
-        self.page_window(ui.ctx());
 
         // Center: text
         egui::CentralPanel::default()
@@ -588,6 +597,7 @@ impl App {
                 }
                 self.canvas.set_suggestions(sug);
                 let rev = self.session.doc().rev();
+                self.canvas.set_suspended(self.dialog_open());
                 let out = self.canvas.show(ui, &mut self.session, now);
                 if self.session.doc().rev() != rev {
                     self.typed = Some((self.canvas.selection().focus.block.clone(), now));
@@ -604,6 +614,7 @@ impl App {
             });
 
         if let Some(c) = clicked {
+            self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
             if !matches!(c, ids::COMMAND_SEARCH) {
@@ -611,14 +622,18 @@ impl App {
             }
         }
 
-        #[cfg(windows)]
-        if let Some(ime) = &mut self.ime {
-            let ppp = ui.ctx().pixels_per_point();
-            let window_focused = ui.ctx().input(|i| i.focused);
-            ime.after(&self.canvas, &self.session, ppp, window_focused);
-        }
+        self.doc_settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.recover_window(ui.ctx());
+        #[cfg(windows)]
+        if let Some(ime) = &mut self.ime {
+            let ctx = ui.ctx();
+            let ppp = ctx.pixels_per_point();
+            let window_focused = ctx.input(|i| i.focused);
+            if ime.after(&self.canvas, &self.session, ppp, window_focused, ctx.text_edit_focused()) {
+                ctx.request_repaint();
+            }
+        }
         self.autosave();
         // Window title (prefixed with ● when there are unsaved changes)
         let t = t!("window-title", dirty = if self.is_dirty() { "● " } else { "" }, title = self.title.as_str());
@@ -630,9 +645,23 @@ impl App {
         self.write_log(ui.ctx());
     }
 
+    /// If composing, commits the text into the document.
+    fn commit_ime(&mut self) {
+        #[cfg(windows)]
+        {
+            let now = self.now_ms();
+            if let Some(ime) = &mut self.ime {
+                ime.commit_now(&mut self.canvas, &mut self.session, now);
+            }
+        }
+    }
+
     /// Shortcuts (as listed in pw-core). Taken only when the text has the focus, or when no input box other
-    /// than the text has it.
+    /// than the text has it. Not taken while a window is open.
     fn shortcuts(&mut self, ctx: &egui::Context) {
+        if self.dialog_open() {
+            return;
+        }
         // For Alt+letter keys, the letter also arrives as text input (Windows). Drop text input while only
         // Alt is held (so that "q" does not go in when Alt+Q moves to the search box). Keep Ctrl+Alt (AltGr),
         // which is text input
@@ -673,13 +702,7 @@ impl App {
             }
             if ctx.input_mut(|i| i.consume_key(m, key)) {
                 // If composing, commit first (as Word does)
-                #[cfg(windows)]
-                {
-                    let now = self.now_ms();
-                    if let Some(ime) = &mut self.ime {
-                        ime.commit_now(&mut self.canvas, &mut self.session, now);
-                    }
-                }
+                self.commit_ime();
                 self.run(id, ctx);
             }
         }
@@ -774,8 +797,7 @@ impl App {
             ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
             ids::COMMAND_SEARCH => on(false),
             ids::LANGUAGE => on(self.show_language),
-            ids::DOCUMENT_FORMAT => on(self.show_format),
-            ids::PAPER | ids::MARGINS => on(self.show_page_setup),
+            ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS => on(false),
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
             // Does not work yet
             _ => CmdState {
@@ -941,11 +963,11 @@ impl App {
                 return;
             }
             ids::DOCUMENT_FORMAT => {
-                self.show_format = !self.show_format;
+                self.open_doc_settings(doc_settings::Tab::Form);
                 return;
             }
             ids::PAPER | ids::MARGINS => {
-                self.show_page_setup = !self.show_page_setup;
+                self.open_doc_settings(doc_settings::Tab::Page);
                 return;
             }
             ids::ORIENTATION => {

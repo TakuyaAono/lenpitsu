@@ -39,6 +39,17 @@ fn g_range(s: &str, r: Range<usize>) -> Range<usize> {
     utf16_to_grapheme(s, r.start)..utf16_to_grapheme(s, r.end)
 }
 
+/// Where IME input goes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Target {
+    /// The canvas.
+    Canvas,
+    /// Another input box (`TextEdit` of egui; arrives as IME events of winit).
+    Other,
+    /// There is no input box anywhere.
+    Off,
+}
+
 /// Connects TSF and the canvas.
 pub struct ImeBridge {
     tsf: TsfIme,
@@ -46,7 +57,7 @@ pub struct ImeBridge {
     block: Option<BlockId>,
     /// The text last put into the TSF document.
     pushed: String,
-    focused: bool,
+    target: Target,
     /// Notifications from the IME in this frame (for investigation).
     recent: Vec<tsf_ime::ImeEvent>,
     /// Mouse operations passed to the IME in this frame (character position in UTF-16, quarter of the
@@ -62,7 +73,7 @@ impl ImeBridge {
             tsf,
             block: None,
             pushed: String::new(),
-            focused: false,
+            target: Target::Other,
             recent: Vec::new(),
             recent_mouse: Vec::new(),
         })
@@ -81,6 +92,11 @@ impl ImeBridge {
     /// State for investigation ([`TsfIme::debug_state`]).
     pub fn debug_state(&self) -> String {
         self.tsf.debug_state()
+    }
+
+    /// The TSF document (for investigation and tests).
+    pub fn tsf(&self) -> &TsfIme {
+        &self.tsf
     }
 
     /// Whether it is composing.
@@ -176,29 +192,60 @@ impl ImeBridge {
     }
 
     /// Call after drawing the canvas. Tells TSF about document changes and the caret, and passes the
-    /// character rectangles. `window_focused` is whether the window is active (`InputState::focused` of
-    /// egui).
-    pub fn after(&mut self, canvas: &Canvas, session: &Session, ppp: f32, window_focused: bool) {
-        if self.focused && canvas.is_focused() && window_focused {
-            let _ = self.tsf.ensure_focus();
+    /// character rectangles. Call it after drawing the other windows too. `window_focused` is whether the
+    /// window is active (`InputState::focused` of egui), `text_field` whether an input box other than the
+    /// canvas has the focus.
+    ///
+    /// If it returns true, committed text is not in the document yet. Draw one more frame
+    /// ([`ImeBridge::before`] inserts it).
+    #[must_use]
+    pub fn after(
+        &mut self,
+        canvas: &Canvas,
+        session: &Session,
+        ppp: f32,
+        window_focused: bool,
+        text_field: bool,
+    ) -> bool {
+        let target = if canvas.is_focused() {
+            Target::Canvas
+        } else if text_field {
+            Target::Other
+        } else {
+            Target::Off
+        };
+        let changed = target != self.target;
+        if changed && self.target == Target::Canvas {
+            // Commit the text being composed before detaching (when the ribbon is pressed, a window is opened
+            // and so on)
+            let _ = self.tsf.complete_composition();
         }
-        if canvas.is_focused() != self.focused {
-            self.focused = canvas.is_focused();
-            if self.focused {
-                let _ = self.tsf.focus();
-            } else {
-                // Commit the text being composed before detaching (when the ribbon is pressed and so on)
-                let _ = self.tsf.complete_composition();
-                self.tsf.blur();
+        self.target = target;
+        // On switching away from the window and back, Windows moves the focus to the default document. Check
+        // every frame
+        match target {
+            Target::Canvas if changed || window_focused => {
+                let _ = self.tsf.ensure_focus();
             }
+            Target::Off if changed || window_focused => {
+                let _ = self.tsf.disable();
+            }
+            Target::Other if changed => self.tsf.blur(),
+            _ => {}
         }
         let doc = session.doc();
         let composing = self.is_composing();
+        // The committed text goes into the document in the next before. Until then, leave the text and caret
+        // of TSF alone (passing the old caret of the document would go back to before the committed text, and
+        // the characters that follow would go in front of it)
+        if !composing && self.block.is_some() && self.tsf.text() != self.pushed {
+            return true;
+        }
         let sel = canvas.selection();
         let caret_block = sel.focus.block.clone();
         if !composing {
             let Some(b) = doc.block(&caret_block) else {
-                return;
+                return false;
             };
             if self.block.as_ref() != Some(&caret_block) || self.pushed != b.text() {
                 let len = self.tsf.text_utf16().len();
@@ -220,7 +267,7 @@ impl ImeBridge {
         }
         // Character rectangles (in UTF-16 units)
         let Some(block) = self.block.clone() else {
-            return;
+            return false;
         };
         let shown = if composing {
             self.tsf.text()
@@ -245,7 +292,7 @@ impl ImeBridge {
         let u16len = shown.encode_utf16().count();
         if char_rects.len() != u16len {
             // The layout has not caught up yet (passed in the next frame)
-            return;
+            return false;
         }
         let caret = canvas
             .caret_rect()
@@ -257,6 +304,7 @@ impl ImeBridge {
             caret,
             editor: px(canvas.editor_rect()),
         });
+        false
     }
 }
 

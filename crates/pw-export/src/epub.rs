@@ -349,6 +349,12 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     if let Some(p) = doc.page {
         hash.update(format!("\n{p:?}").as_bytes());
     }
+    // The author also goes into the package document of the author's layout version (without one, keep the
+    // same value as in earlier files)
+    if !doc.meta.author.is_empty() {
+        hash.update(b"\0author\0");
+        hash.update(doc.meta.author.as_bytes());
+    }
     let flow_hash = format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
 
     // The author's layout version
@@ -462,7 +468,8 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     let layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
     let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
     doc.meta.title = pkg.title.clone();
-    doc.meta.author = pkg.creators.first().cloned().unwrap_or_default();
+    // There is one author box, so join them if there are several
+    doc.meta.author = pkg.creators.join("、");
     doc.meta.language = pkg.language.clone();
     doc.meta.identifier = pkg.identifier.clone();
     doc.mode = match manifest.as_ref().map(|m| m.mode.as_str()) {

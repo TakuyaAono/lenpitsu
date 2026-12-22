@@ -7,7 +7,6 @@
 use pw_i18n::t;
 use std::path::{Path, PathBuf};
 
-use egui::RichText;
 use pw_canvas::Canvas;
 use pw_core::AiPolicy;
 use pw_model::{Document, Session};
@@ -177,7 +176,7 @@ impl App {
         self.reflow_only = false;
         self.saved_format = self.format();
         self.autosaved_format = self.format();
-        self.language_input.clear();
+        self.doc_settings = None;
         self.saved_rev = self.session.doc().rev();
         self.autosaved_rev = self.saved_rev;
         self.ai_seen_rev = self.saved_rev;
@@ -475,7 +474,19 @@ impl App {
 
     /// When a close request arrives. If there are unsaved changes or pending proposals, stop closing and ask.
     pub(super) fn on_close_request(&mut self, ctx: &egui::Context) {
-        if ctx.input(|i| i.viewport().close_requested()) && !self.close_confirmed && self.needs_confirm() {
+        if !ctx.input(|i| i.viewport().close_requested()) || self.close_confirmed {
+            return;
+        }
+        // If something was changed in the settings window, have the user choose "OK" or "Cancel" first (never
+        // discard silently)
+        if self.doc_settings_changed() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
+        self.doc_settings = None;
+        // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
+        self.commit_ime();
+        if self.needs_confirm() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
         }
@@ -483,52 +494,56 @@ impl App {
 
     /// Confirmation window for unsaved changes and pending proposals.
     pub(super) fn confirm_window(&mut self, ctx: &egui::Context) {
+        use pw_ui::dialog::{Dialog, FooterButton, Header, show};
+        use pw_ui::widgets::{ButtonKind, Icon, icon_text};
         let Some(p) = self.pending.clone() else { return };
-        let (what, go) = match p {
-            Pending::New => ("confirm-before-new", "confirm-go-new"),
-            Pending::Open => ("confirm-before-open", "confirm-go-open"),
-            Pending::Close => ("confirm-before-close", "confirm-go-close"),
-        };
+        let [save, dont_save, lose, lost] = match p {
+            Pending::New => ["confirm-save-new", "confirm-dont-save-new", "confirm-lose-new", "confirm-lost-new"],
+            Pending::Open => ["confirm-save-open", "confirm-dont-save-open", "confirm-lose-open", "confirm-lost-open"],
+            Pending::Close => ["confirm-save-close", "confirm-dont-save-close", "confirm-lose-close", "confirm-lost-close"],
+        }
+        .map(pw_i18n::tr);
         let dirty = self.is_dirty();
         let proposals = self.ai.queue.pending_count();
-        let mut choice = None;
-        egui::Modal::new(egui::Id::unique("pw-confirm-save")).show(ctx, |ui| {
-            ui.set_width(380.0);
+        let title = if dirty {
+            t!("confirm-save-title", title = self.title.as_str())
+        } else {
+            t!("confirm-pending-proposals", count = proposals)
+        };
+        let cancel = t!("confirm-cancel");
+        let b = |kind, text| FooterButton { kind, text, enabled: true };
+        // What each button does (0 = save and go on, 1 = go on without saving, 2 = cancel)
+        let (buttons, acts): (Vec<_>, &[u8]) = if dirty {
+            let v = vec![b(ButtonKind::Primary, &save), b(ButtonKind::Normal, &dont_save), b(ButtonKind::Normal, &cancel)];
+            (v, &[0, 1, 2])
+        } else {
+            // There are no changes to save. Only the proposals would be lost, so the initial choice is
+            // "Cancel"
+            (vec![b(ButtonKind::Danger, &lose), b(ButtonKind::Normal, &cancel)], &[1, 2])
+        };
+        let d = Dialog {
+            // When the question changes, treat it as another window (start over with the initial choice)
+            id: egui::Id::unique(("pw-confirm-save", dirty)),
+            title: &title,
+            header: Header::Plain,
+            body: None,
+            width: 500.0,
+            note: "",
+            buttons: &buttons,
+            focus_button: Some(if dirty { 0 } else { 1 }),
+        };
+        let out = show(ctx, &d, |ui, _| {
             if dirty {
-                ui.label(RichText::new(t!("confirm-unsaved", title = self.title.as_str())).strong());
-            }
-            if proposals > 0 {
-                ui.label(RichText::new(t!("confirm-pending-proposals", count = proposals)).strong());
-                let mut note = t!("confirm-proposals-lost", action = pw_i18n::tr(go));
-                if dirty {
-                    note.push_str(&t!("confirm-proposals-lost.saved"));
+                ui.label(theme::body(t!("confirm-unsaved")).color(theme::INK_SOFT));
+                if proposals > 0 {
+                    let text = theme::body(t!("confirm-proposals-not-saved", count = proposals));
+                    icon_text(ui, Icon::Error, theme::DELETE_RED, text);
                 }
-                ui.label(
-                    RichText::new(note)
-                        .color(theme::INK_SOFT),
-                );
+            } else {
+                ui.label(theme::body(lost).color(theme::INK_SOFT));
             }
-            if dirty {
-                ui.label(RichText::new(pw_i18n::tr(what)).color(theme::INK_SOFT));
-            }
-            ui.add_space(8.0);
-            ui.horizontal(|ui| {
-                if dirty {
-                    if ui.button(t!("confirm-save")).clicked() {
-                        choice = Some(0);
-                    }
-                    if ui.button(t!("confirm-dont-save")).clicked() {
-                        choice = Some(1);
-                    }
-                } else if ui.button(pw_i18n::tr(go)).clicked() {
-                    // There are no changes to save. Discard the proposals and go on
-                    choice = Some(1);
-                }
-                if ui.button(t!("confirm-cancel")).clicked() {
-                    choice = Some(2);
-                }
-            });
         });
+        let choice = out.button.map(|i| acts[i]).or(out.cancelled.then_some(2));
         match choice {
             Some(0) => {
                 self.pending = None;

@@ -678,9 +678,33 @@ pub struct TsfIme {
     source: ITfSource,
     edit_cookie: u32,
     hwnd: HWND,
+    #[cfg(feature = "testing")]
+    client_id: u32,
     /// The document of the window before this one was tied to it (the default document that passes IMM input
     /// through TSF). [`TsfIme::blur`] returns the focus to it.
     prev_doc: RefCell<Option<ITfDocumentMgr>>,
+    /// A document that takes no IME input. The focus is kept here while there is no text box
+    /// ([`TsfIme::disable`]).
+    off_doc: ITfDocumentMgr,
+}
+
+/// Creates a document that takes no IME input. Contains an empty context marked as not using the keyboard
+/// (without a place for the focus, Windows returns it to the default IMM document, and a composition starts
+/// there).
+fn disabled_doc(thread_mgr: &ITfThreadMgr, client_id: u32) -> windows::core::Result<ITfDocumentMgr> {
+    unsafe {
+        let doc = thread_mgr.CreateDocumentMgr()?;
+        let mut ctx = None;
+        let mut ec = 0;
+        doc.CreateContext(client_id, 0, None, &mut ctx, &mut ec)?;
+        let ctx = ctx.ok_or(windows::core::Error::from(E_UNEXPECTED))?;
+        let mgr: ITfCompartmentMgr = ctx.cast()?;
+        for id in [GUID_COMPARTMENT_KEYBOARD_DISABLED, GUID_COMPARTMENT_EMPTYCONTEXT] {
+            mgr.GetCompartment(&id)?.SetValue(client_id, &variant_i4(1))?;
+        }
+        doc.Push(&ctx)?;
+        Ok(doc)
+    }
 }
 
 impl TsfIme {
@@ -724,10 +748,19 @@ impl TsfIme {
             // the IME does not work there. Instead, focus / ensure_focus moves the focus to this document
             // only while the canvas has focus
             let prev_doc = RefCell::new(None);
+            let off_doc = disabled_doc(&thread_mgr, client_id)?;
             // winit detaches the IMM input context when the IME is set not to be used. Restore the default
             // context
             let _ = ImmAssociateContextEx(hwnd, HIMC::default(), IACE_DEFAULT);
-            Ok(Self { shared, store, thread_mgr, doc_mgr, source, edit_cookie, hwnd, prev_doc })
+            Ok(Self {
+                shared, store, thread_mgr, doc_mgr, source,
+                edit_cookie,
+                hwnd,
+                #[cfg(feature = "testing")]
+                client_id,
+                prev_doc,
+                off_doc,
+            })
         }
     }
 
@@ -736,10 +769,13 @@ impl TsfIme {
         unsafe {
             if let Ok(cur) = self.thread_mgr.GetFocus()
                 && cur != self.doc_mgr
+                && cur != self.off_doc
             {
                 *self.prev_doc.borrow_mut() = Some(cur);
             }
             self.thread_mgr.SetFocus(&self.doc_mgr)?;
+            // Restore the input context detached by disable
+            let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), IACE_DEFAULT);
         }
         Ok(())
     }
@@ -773,11 +809,50 @@ impl TsfIme {
         unsafe {
             // Return to the document that had the focus before focus (the default document that passes IMM
             // input)
-            if let Some(d) = self.prev_doc.borrow().as_ref() {
-                let _ = self.thread_mgr.SetFocus(d);
+            match self.prev_doc.borrow().as_ref() {
+                Some(d) => {
+                    let _ = self.thread_mgr.SetFocus(d);
+                }
+                // There is nowhere to return to (the window has not become active yet). If it stayed in this
+                // document, characters for another box would come in here, so move to the document that takes
+                // no input. Once active, Windows moves it to the default document
+                None => {
+                    let _ = self.thread_mgr.SetFocus(&self.off_doc);
+                }
             }
             let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), IACE_DEFAULT);
         }
+    }
+
+    /// Accepts no IME input anywhere (such as while a window with only buttons is open). Call it every frame
+    /// while the window is active. Restored with [`TsfIme::focus`] (to this document) or [`TsfIme::blur`] (to
+    /// another text box).
+    pub fn disable(&self) -> Result<(), Error> {
+        unsafe {
+            let cur = self.thread_mgr.GetFocus().ok();
+            if cur.as_ref() == Some(&self.off_doc) {
+                return Ok(());
+            }
+            if let Some(cur) = cur
+                && cur != self.doc_mgr
+            {
+                *self.prev_doc.borrow_mut() = Some(cur);
+            }
+            self.thread_mgr.SetFocus(&self.off_doc)?;
+            // Do not accept it by the IMM route either
+            let _ = ImmAssociateContextEx(self.hwnd, HIMC::default(), 0);
+        }
+        Ok(())
+    }
+
+    /// Whether IME input is accepted nowhere ([`TsfIme::disable`]).
+    pub fn is_disabled(&self) -> bool {
+        unsafe { self.thread_mgr.GetFocus() }.is_ok_and(|d| d == self.off_doc)
+    }
+
+    /// Whether the TSF focus is on this document.
+    pub fn has_focus(&self) -> bool {
+        unsafe { self.thread_mgr.GetFocus() }.is_ok_and(|d| d == self.doc_mgr)
     }
 
     /// Passes a mouse operation on the composition string to the IME. `index` is the position of the
@@ -822,6 +897,7 @@ impl TsfIme {
         unsafe {
             let focus = match self.thread_mgr.GetFocus() {
                 Ok(d) if d == self.doc_mgr => "この文書",
+                Ok(d) if d == self.off_doc => "受けない文書",
                 Ok(d) if self.prev_doc.borrow().as_ref() == Some(&d) => "前の文書",
                 Ok(_) => "別の文書",
                 Err(_) => "なし",
@@ -950,6 +1026,95 @@ impl TsfIme {
     }
 }
 
+/// For tests: starts a composition and inserts characters in place of a real IME.
+#[cfg(feature = "testing")]
+pub mod testing {
+    use super::*;
+
+    /// Creates a stand-in for the default document (normally created by Windows for IMM input) and puts the
+    /// focus on it.
+    pub fn focus_default_document() -> Result<(), Error> {
+        unsafe {
+            let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+            let mgr: ITfThreadMgr = CoCreateInstance(&CLSID_TF_ThreadMgr, None, CLSCTX_INPROC_SERVER)?;
+            mgr.Activate()?;
+            let doc = mgr.CreateDocumentMgr()?;
+            mgr.SetFocus(&doc)?;
+            // Letting go of it loses the focus too, so keep it during the test
+            std::mem::forget((mgr, doc));
+        }
+        Ok(())
+    }
+
+    /// Creates a window that is not shown and returns its handle value.
+    pub fn hidden_window() -> isize {
+        use windows::Win32::UI::WindowsAndMessaging::{CreateWindowExW, WINDOW_EX_STYLE, WS_OVERLAPPED};
+        let class = windows::core::w!("STATIC");
+        let w = unsafe { CreateWindowExW(WINDOW_EX_STYLE(0), class, None, WS_OVERLAPPED, 0, 0, 100, 100, None, None, None, None) };
+        w.expect("ウィンドウ").0 as isize
+    }
+
+    #[implement(ITfCompositionSink)]
+    struct Ended;
+
+    impl ITfCompositionSink_Impl for Ended_Impl {
+        fn OnCompositionTerminated(&self, _ec: u32, _c: Ref<ITfComposition>) -> windows::core::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[implement(ITfEditSession)]
+    struct Compose {
+        ctx: ITfContext,
+        text: Vec<u16>,
+        /// Keeps the composition alive (letting go of it ends it).
+        keep: Rc<RefCell<Option<ITfComposition>>>,
+    }
+
+    impl ITfEditSession_Impl for Compose_Impl {
+        fn DoEditSession(&self, ec: u32) -> windows::core::Result<()> {
+            unsafe {
+                let at: ITfInsertAtSelection = self.ctx.cast()?;
+                let range = at.InsertTextAtSelection(ec, TF_IAS_QUERYONLY, &self.text)?;
+                let comp: ITfContextComposition = self.ctx.cast()?;
+                let c = comp.StartComposition(ec, &range, &ITfCompositionSink::from(Ended))?;
+                let r = c.GetRange()?;
+                r.SetText(ec, 0, &self.text)?;
+                r.Collapse(ec, TF_ANCHOR_END)?;
+                let sel = TF_SELECTION {
+                    range: std::mem::ManuallyDrop::new(Some(r)),
+                    style: TF_SELECTIONSTYLE { ase: TF_AE_END, fInterimChar: false.into() },
+                };
+                let sels = [sel];
+                let done = self.ctx.SetSelection(ec, &sels);
+                let [sel] = sels;
+                drop(std::mem::ManuallyDrop::into_inner(sel.range));
+                done?;
+                *self.keep.borrow_mut() = Some(c);
+            }
+            Ok(())
+        }
+    }
+
+    /// The composition string. Letting go of it ends the composition.
+    pub struct Composing(#[allow(dead_code)] Rc<RefCell<Option<ITfComposition>>>);
+
+    impl TsfIme {
+        /// Starts a composition at the caret position, with `text` being composed.
+        pub fn compose_for_test(&self, text: &str) -> Result<Composing, Error> {
+            let keep = Rc::new(RefCell::new(None));
+            unsafe {
+                let ctx = self.doc_mgr.GetTop()?;
+                let s: ITfEditSession =
+                    Compose { ctx: ctx.clone(), text: text.encode_utf16().collect(), keep: keep.clone() }.into();
+                let hr = ctx.RequestEditSession(self.client_id, &s, TF_ES_SYNC | TF_ES_READWRITE)?;
+                hr.ok()?;
+            }
+            Ok(Composing(keep))
+        }
+    }
+}
+
 impl Drop for TsfIme {
     fn drop(&mut self) {
         unsafe {
@@ -959,6 +1124,7 @@ impl Drop for TsfIme {
                 let _ = self.thread_mgr.SetFocus(d);
             }
             let _ = self.doc_mgr.Pop(TF_POPF_ALL);
+            let _ = self.off_doc.Pop(TF_POPF_ALL);
             let _ = self.thread_mgr.Deactivate();
         }
     }

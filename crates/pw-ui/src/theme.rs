@@ -1,6 +1,6 @@
 //! Colors (our own).
 
-use egui::Color32;
+use egui::{Color32, FontId, RichText, Stroke};
 
 /// Ink (document text and main text).
 pub const INK: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1A);
@@ -28,6 +28,82 @@ pub const SHU: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
 pub const INSERT_GREEN: Color32 = Color32::from_rgb(0x1F, 0x6B, 0x45);
 /// Deletion (red).
 pub const DELETE_RED: Color32 = Color32::from_rgb(0x9B, 0x2A, 0x22);
+
+/// Background of the row of buttons at the bottom of dialogs.
+pub const FOOTER: Color32 = Color32::from_rgb(0xFA, 0xF9, 0xF6);
+/// Background for reporting success.
+pub const INSERT_TINT: Color32 = Color32::from_rgb(0xED, 0xF6, 0xF0);
+/// Background for reporting loss or failure.
+pub const DELETE_TINT: Color32 = Color32::from_rgb(0xFB, 0xF1, 0xF0);
+/// Warning (mark).
+pub const WARN: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x00);
+/// Warning (text).
+pub const WARN_INK: Color32 = Color32::from_rgb(0x7A, 0x4F, 0x00);
+/// Background for warnings.
+pub const WARN_TINT: Color32 = Color32::from_rgb(0xFB, 0xF4, 0xE3);
+/// Text of disabled parts.
+pub const DISABLED: Color32 = Color32::from_rgb(0x6F, 0x6C, 0x64);
+/// Color that dims what is behind a dialog (38% ink).
+pub const BACKDROP: Color32 = Color32::from_rgba_premultiplied(11, 11, 10, 97);
+
+/// Height of buttons and text boxes.
+pub const CONTROL_HEIGHT: f32 = 32.0;
+/// Corners of parts.
+pub const RADIUS: u8 = 6;
+/// Corners of dialogs.
+pub const DIALOG_RADIUS: u8 = 10;
+/// Inner margin of dialogs. Other spacing uses only 4, 8, 12, 16, 20 and 24.
+pub const DIALOG_MARGIN: f32 = 24.0;
+
+/// Bold face (drawn at regular weight if missing; [`crate::fonts`]).
+pub fn bold(size: f32) -> FontId {
+    FontId::new(size, crate::fonts::bold_family())
+}
+
+/// Title of a dialog.
+pub fn title(s: impl Into<String>) -> RichText {
+    RichText::new(s).font(bold(18.0)).color(INK)
+}
+
+/// Section heading, item name.
+pub fn heading(s: impl Into<String>) -> RichText {
+    RichText::new(s).font(bold(14.0)).color(INK)
+}
+
+/// Ordinary text.
+pub fn body(s: impl Into<String>) -> RichText {
+    RichText::new(s).size(14.0).color(INK)
+}
+
+/// Note.
+pub fn note(s: impl Into<String>) -> RichText {
+    RichText::new(s).size(13.0).color(INK_SOFT)
+}
+
+/// Look of the parts in dialogs (text boxes, combo boxes). Used only inside dialogs, so that the ribbon and
+/// the text are not affected.
+pub fn apply_dialog(style: &mut egui::Style) {
+    let v = &mut style.visuals;
+    let radius = egui::CornerRadius::same(RADIUS);
+    let set = |w: &mut egui::style::WidgetVisuals, fill: Color32, stroke: Stroke| {
+        w.bg_fill = fill;
+        w.weak_bg_fill = fill;
+        w.bg_stroke = stroke;
+        w.fg_stroke = Stroke::new(1.5, INK);
+        w.corner_radius = radius;
+        w.expansion = 0.0;
+    };
+    set(&mut v.widgets.inactive, PAPER, Stroke::new(1.0, RULE_STRONG));
+    set(&mut v.widgets.hovered, AI_TINT, Stroke::new(1.0, RULE_STRONG));
+    set(&mut v.widgets.active, AI_TINT, Stroke::new(1.0, AI_BLUE));
+    set(&mut v.widgets.open, PAPER, Stroke::new(1.0, AI_BLUE));
+    style.spacing.interact_size.y = CONTROL_HEIGHT;
+    style.spacing.button_padding = egui::vec2(10.0, 4.0);
+    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
+    for f in [egui::TextStyle::Body, egui::TextStyle::Button] {
+        style.text_styles.insert(f, FontId::proportional(14.0));
+    }
+}
 
 /// Sets the look of egui for the whole application.
 pub fn apply(ctx: &egui::Context) {

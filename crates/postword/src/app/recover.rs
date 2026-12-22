@@ -7,7 +7,6 @@
 use pw_i18n::t;
 use std::path::{Path, PathBuf};
 
-use egui::RichText;
 use pw_ui::theme;
 
 use super::App;
@@ -183,55 +182,123 @@ impl App {
 
     /// Window for documents that ended without being saved.
     pub(super) fn recover_window(&mut self, ctx: &egui::Context) {
-        if self.recoverable.is_empty() {
+        use pw_ui::dialog::{Dialog, FooterButton, Header, show};
+        use pw_ui::widgets::{ButtonKind, NoticeKind, button, notice, row, row_list};
+        // Confirmations such as the one on closing come first (windows are shown one at a time)
+        if self.recoverable.is_empty() || self.pending.is_some() {
             return;
         }
-        let mut act: Option<(usize, bool)> = None;
-        let mut later = false;
-        egui::Window::new(t!("recover-title"))
-            .id(egui::Id::unique("pw-recover"))
-            .collapsible(false)
-            .resizable(false)
-            .anchor(egui::Align2::CENTER_CENTER, [0.0, 0.0])
-            .show(ctx, |ui| {
-                ui.set_width(440.0);
-                ui.label(t!("recover-intro"));
-                ui.add_space(6.0);
-                for (i, r) in self.recoverable.iter().enumerate() {
-                    egui::Frame::group(ui.style()).show(ui, |ui| {
-                        ui.set_width(ui.available_width());
-                        ui.label(RichText::new(r.name()).strong());
-                        let mut info = t!("recover-autosaved", when = ago(r.modified));
-                        if let Some(o) = &r.original {
-                            info.push_str(&t!("recover-original", path = o.display().to_string()));
-                        }
-                        ui.label(RichText::new(info).size(12.0).color(theme::INK_SOFT));
-                        ui.horizontal(|ui| {
-                            if ui.button(t!("recover-restore")).clicked() {
-                                act = Some((i, true));
-                            }
-                            if ui.button(t!("recover-discard")).clicked() {
-                                act = Some((i, false));
-                            }
-                        });
-                    });
-                }
-                ui.add_space(4.0);
-                if ui.button(t!("recover-later")).on_hover_text(t!("recover-later.tip")).clicked() {
-                    later = true;
-                }
-            });
-        match act {
-            Some((i, true)) => {
-                if let Err(e) = self.recover(i) {
-                    self.notify(t!("recover-failed", error = e.as_str()));
-                }
-            }
-            Some((i, false)) => self.discard_recoverable(i),
-            None => {}
+        enum Act {
+            Restore(usize),
+            Ask(PathBuf),
+            Keep,
+            Discard(usize),
         }
-        if later {
-            self.recoverable.clear();
+        let mut act = None;
+        let (title, later, note) = (t!("recover-title"), t!("recover-later"), t!("recover-later-note"));
+        let d = Dialog {
+            id: egui::Id::unique("pw-recover"),
+            title: &title,
+            header: Header::Bar,
+            body: None,
+            width: 640.0,
+            note: &note,
+            buttons: &[FooterButton { kind: ButtonKind::Normal, text: &later, enabled: true }],
+            focus_button: None,
+        };
+        // One primary button per window: "Recover" of the newest document. Not shown while "Discard" is being
+        // confirmed
+        let main = self.discarding.is_none().then_some(0);
+        let height = (ctx.content_rect().height() - 260.0).max(120.0);
+        let out = show(ctx, &d, |ui, opened| {
+            ui.spacing_mut().item_spacing.y = 16.0;
+            ui.label(theme::body(t!("recover-intro")));
+            if let Some(e) = &self.recover_error {
+                notice(ui, NoticeKind::Error, e);
+            }
+            egui::ScrollArea::vertical().max_height(height).show(ui, |ui| {
+                row_list(ui, |ui| {
+                    for (i, r) in self.recoverable.iter().enumerate() {
+                        let asking = self.discarding.as_ref() == Some(&r.file);
+                        let id = egui::Id::unique(("pw-recover-row", &r.file, asking));
+                        let fill = if asking { theme::DELETE_TINT } else { theme::PAPER };
+                        let left = |ui: &mut egui::Ui| {
+                            ui.add(egui::Label::new(theme::heading(r.name())).wrap());
+                            // Replace only the line with the time, so that the row height does not change
+                            if asking {
+                                ui.label(theme::note(t!("recover-discard-warning")).color(theme::DELETE_RED));
+                            } else {
+                                ui.label(theme::note(t!("recover-autosaved", when = ago(r.modified))));
+                            }
+                            if let Some(o) = &r.original {
+                                ui.add(egui::Label::new(theme::note(o.display().to_string())).wrap());
+                            }
+                        };
+                        let right = |ui: &mut egui::Ui| {
+                            if asking {
+                                if button(ui, ButtonKind::Danger, &t!("recover-discard")).clicked() {
+                                    act = Some(Act::Discard(i));
+                                }
+                                let keep = button(ui, ButtonKind::Normal, &t!("recover-keep"));
+                                // It cannot be undone, so the initial choice is "Keep"
+                                let first = egui::Id::unique("pw-recover-asked");
+                                let seen: Option<PathBuf> = ui.data(|d| d.get_temp(first));
+                                if seen.as_ref() != Some(&r.file) {
+                                    keep.request_focus();
+                                    ui.data_mut(|d| d.insert_temp(first, r.file.clone()));
+                                }
+                                if keep.clicked() {
+                                    act = Some(Act::Keep);
+                                }
+                                return;
+                            }
+                            let kind = if main == Some(i) { ButtonKind::Primary } else { ButtonKind::Normal };
+                            let restore = button(ui, kind, &t!("recover-restore"));
+                            if opened && main == Some(i) {
+                                restore.request_focus();
+                            }
+                            if restore.clicked() {
+                                act = Some(Act::Restore(i));
+                            }
+                            if button(ui, ButtonKind::Normal, &t!("recover-discard")).clicked() {
+                                act = Some(Act::Ask(r.file.clone()));
+                            }
+                        };
+                        row(ui, id, i == 0, fill, left, right);
+                    }
+                });
+            });
+        });
+        if act.is_some() {
+            // Start over with the initial choice the next time "Discard" is pressed too
+            ctx.data_mut(|d| d.remove::<PathBuf>(egui::Id::unique("pw-recover-asked")));
+            self.recover_error = None;
+        }
+        match act {
+            Some(Act::Restore(i)) => match self.recover(i) {
+                Ok(()) => {
+                    // Recovering another one now would let go of the document just recovered. The rest are
+                    // reported at the next startup
+                    let rest = self.recoverable.len();
+                    if rest > 0 {
+                        self.recoverable.clear();
+                        self.notify(t!("recover-done-rest", title = self.title.as_str(), count = rest));
+                    }
+                }
+                Err(e) => self.recover_error = Some(t!("recover-failed", error = e.as_str())),
+            },
+            Some(Act::Ask(file)) => self.discarding = Some(file),
+            Some(Act::Keep) => self.discarding = None,
+            Some(Act::Discard(i)) => {
+                self.discarding = None;
+                self.discard_recoverable(i);
+            }
+            None if out.cancelled || out.button.is_some() => {
+                self.recoverable.clear();
+                self.discarding = None;
+                self.recover_error = None;
+            }
+            None => {}
         }
     }
 }
