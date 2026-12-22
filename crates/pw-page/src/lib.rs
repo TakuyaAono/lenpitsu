@@ -123,6 +123,11 @@ impl Color {
     }
 }
 
+/// Horizontal shift per height of 1 when slanting (12 degrees).
+pub(crate) const SLANT: f32 = 0.2126;
+/// Width of the line when emboldening (relative to the character size).
+pub(crate) const EMBOLDEN: f32 = 0.03;
+
 /// Glyph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Glyph {
@@ -144,6 +149,10 @@ pub struct GlyphRun {
     pub baseline: f32,
     /// Horizontal scale (used, for example, to fit tate-chu-yoko in one cell). Normally 1.
     pub hscale: f32,
+    /// Draw emboldened, for fonts without a bold face.
+    pub bold: bool,
+    /// Draw slanted (for Japanese text without an italic face).
+    pub italic: bool,
     pub glyphs: Vec<Glyph>,
 }
 
@@ -167,6 +176,8 @@ pub enum Item {
     Cell(Cell),
     Line { x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color },
     Rect { x: f32, y: f32, w: f32, h: f32, stroke: Option<(Color, f32)>, fill: Option<Color> },
+    /// Range of a link (nothing visible is drawn).
+    Link { x: f32, y: f32, w: f32, h: f32, url: String },
 }
 
 /// One page.
@@ -242,6 +253,6 @@ pub fn cell(font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32
         size,
         text: text.to_string(),
         tcy,
-        run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, glyphs },
+        run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, bold: false, italic: false, glyphs },
     }
 }

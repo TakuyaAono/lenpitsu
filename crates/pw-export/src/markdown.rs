@@ -1,0 +1,201 @@
+//! Export to Markdown (GitHub Flavored Markdown).
+//!
+//! Marks missing from Markdown (underline, superscript, subscript) are kept as HTML elements. HTML elements
+//! are also used where symbols such as those for bold would not be read as marks because of the neighboring
+//! characters (such as next to punctuation).
+
+use pw_model::{Block, BlockKind, Document, MarkKind};
+
+use crate::flow::{Segment, segments};
+
+/// Turns a document into Markdown.
+pub fn write(doc: &Document) -> String {
+    let mut out = String::new();
+    // Open lists (indent width of the contents, number), per depth
+    let mut lists: Vec<(usize, u32, bool)> = Vec::new();
+    let mut in_list = false;
+    for b in doc.blocks() {
+        if let BlockKind::ListItem { ordered, depth } = b.kind() {
+            // If the depth skips levels, put it one level inside the current one (too much indentation would
+            // be read as code)
+            let d = usize::from(depth).min(lists.len());
+            lists.truncate(d + 1);
+            if lists.get(d).is_none_or(|l| l.2 != ordered) {
+                lists.truncate(d);
+                lists.push((0, 0, ordered));
+            }
+            let indent: usize = lists[..d].iter().map(|l| l.0).sum();
+            let top = &mut lists[d];
+            top.1 += 1;
+            let marker = if ordered { format!("{}. ", top.1) } else { "- ".to_string() };
+            top.0 = marker.len();
+            if !in_list && !out.is_empty() {
+                out.push('\n');
+            }
+            out.push_str(&" ".repeat(indent));
+            out.push_str(&marker);
+            out.push_str(&line(b));
+            out.push('\n');
+            in_list = true;
+            continue;
+        }
+        lists.clear();
+        in_list = false;
+        // Markdown cannot express empty paragraphs
+        if b.is_empty() {
+            continue;
+        }
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        if let BlockKind::Heading(l) = b.kind() {
+            out.push_str(&"#".repeat(usize::from(l)));
+            out.push(' ');
+        }
+        out.push_str(&line(b));
+        out.push('\n');
+    }
+    out
+}
+
+/// Text of a block.
+fn line(b: &Block) -> String {
+    let segs = segments(b);
+    let mut s = String::new();
+    for (i, seg) in segs.iter().enumerate() {
+        let neighbours = [i.checked_sub(1).and_then(|p| segs.get(p)), segs.get(i + 1)];
+        let plain_around = neighbours.iter().flatten().all(|n| n.kinds.is_empty());
+        let html = !(plain_around && can_flank(&seg.text));
+        let mut close = Vec::new();
+        for k in &seg.kinds {
+            let (open, end) = tags(k, html);
+            s.push_str(&open);
+            close.push(end);
+        }
+        s.push_str(&escape(seg));
+        for c in close.iter().rev() {
+            s.push_str(c);
+        }
+    }
+    escape_line_start(s)
+}
+
+/// Whether symbols such as `**` are certain to be read as marks (letters or digits at both inner ends).
+fn can_flank(t: &str) -> bool {
+    let ok = |c: Option<char>| c.is_some_and(char::is_alphanumeric);
+    ok(t.chars().next()) && ok(t.chars().next_back())
+}
+
+fn tags(k: &MarkKind, html: bool) -> (String, String) {
+    let tag = |n: &str| (format!("<{n}>"), format!("</{n}>"));
+    let both = |m: &str| (m.to_string(), m.to_string());
+    match k {
+        MarkKind::Bold if !html => both("**"),
+        MarkKind::Italic if !html => both("*"),
+        MarkKind::Strike if !html => both("~~"),
+        MarkKind::Bold => tag("strong"),
+        MarkKind::Italic => tag("em"),
+        MarkKind::Strike => tag("s"),
+        MarkKind::Underline => tag("u"),
+        MarkKind::Superscript => tag("sup"),
+        MarkKind::Subscript => tag("sub"),
+        MarkKind::Link(url) => {
+            let url: String = url
+                .chars()
+                .map(|c| match c {
+                    '<' => "%3C".into(),
+                    '>' => "%3E".into(),
+                    '\\' => "%5C".into(),
+                    ' ' => "%20".into(),
+                    c => c.to_string(),
+                })
+                .collect();
+            ("[".into(), format!("](<{url}>)"))
+        }
+    }
+}
+
+/// Puts `\\` before characters that would be read as Markdown symbols.
+fn escape(seg: &Segment<'_>) -> String {
+    let mut s = String::new();
+    for c in seg.text.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|') {
+            s.push('\\');
+        }
+        s.push(c);
+    }
+    s
+}
+
+/// Avoids forms at the start of a line that would be read as a heading, list, code and so on.
+fn escape_line_start(s: String) -> String {
+    let spaces = s.len() - s.trim_start_matches([' ', '\t']).len();
+    if spaces > 0 {
+        return format!("&#32;{}", &s[1..]);
+    }
+    let digits = s.chars().take_while(char::is_ascii_digit).count();
+    if digits > 0 && s[digits..].starts_with(['.', ')']) {
+        return format!("{}\\{}", &s[..digits], &s[digits..]);
+    }
+    if s.starts_with(['#', '+', '-', '=']) {
+        return format!("\\{s}");
+    }
+    s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_model::{BlockAttrs, IdGen, Mark};
+
+    fn doc(items: Vec<(BlockKind, &str, Vec<Mark>)>) -> Document {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let blocks = items.into_iter().map(|(k, t, marks)| m.new_block(BlockAttrs::new(k), t).with_marks(marks)).collect();
+        Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+    }
+
+    #[test]
+    fn blocks_and_lists() {
+        let li = |ordered, depth| BlockKind::ListItem { ordered, depth };
+        let d = doc(vec![
+            (BlockKind::Heading(2), "見出し", vec![]),
+            (BlockKind::Paragraph, "本文", vec![]),
+            (BlockKind::Paragraph, "", vec![]),
+            (li(true, 0), "一", vec![]),
+            (li(false, 1), "内", vec![]),
+            (li(true, 0), "二", vec![]),
+            (li(false, 0), "点", vec![]),
+            (li(false, 3), "飛んだ深さ", vec![]),
+            (BlockKind::Paragraph, "後", vec![]),
+        ]);
+        assert_eq!(write(&d), "## 見出し\n\n本文\n\n1. 一\n   - 内\n2. 二\n- 点\n  - 飛んだ深さ\n\n後\n");
+    }
+
+    #[test]
+    fn marks() {
+        let p = |t, marks| write(&doc(vec![(BlockKind::Paragraph, t, marks)]));
+        assert_eq!(p("これは太字だ", vec![Mark::new(MarkKind::Bold, 3..5)]), "これは**太字**だ\n");
+        // Bold text that starts or ends with punctuation is not read as a mark when written with symbols
+        assert_eq!(p("これは「太字」だ", vec![Mark::new(MarkKind::Bold, 3..7)]), "これは<strong>「太字」</strong>だ\n");
+        // When marks follow one another, use elements so that the symbols do not run together
+        assert_eq!(
+            p("太斜", vec![Mark::new(MarkKind::Bold, 0..1), Mark::new(MarkKind::Italic, 1..2)]),
+            "<strong>太</strong><em>斜</em>\n"
+        );
+        assert_eq!(
+            p("見る", vec![Mark::new(MarkKind::Link("https://example.com/a(b)".into()), 0..2)]),
+            "[見る](<https://example.com/a(b)>)\n"
+        );
+    }
+
+    #[test]
+    fn special_characters_stay_text() {
+        let p = |t| write(&doc(vec![(BlockKind::Paragraph, t, vec![])]));
+        assert_eq!(p("a*b_c <x>"), "a\\*b\\_c \\<x\\>\n");
+        assert_eq!(p("# 見出しではない"), "\\# 見出しではない\n");
+        assert_eq!(p("- 点ではない"), "\\- 点ではない\n");
+        assert_eq!(p("2026. 番号ではない"), "2026\\. 番号ではない\n");
+        assert_eq!(p("    コードではない"), "&#32;   コードではない\n");
+        assert_eq!(p("　字下げ"), "　字下げ\n");
+    }
+}

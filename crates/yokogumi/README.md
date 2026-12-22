@@ -16,6 +16,7 @@ Made for [Lenpitsu (連筆)](../../README.md) and published as an independent cr
   and if that fails too, **pushes out**
 - **Line adjustment**: when stretching, first the spaces between Japanese and Latin text and between Latin words, then the character spacing (evenly), uniformly within the line
 - **Ruby**: group ruby. The shorter side is distributed 1:2:1
+- **Changing the look within a paragraph**: changes the font, size, and raising or lowering for part of a paragraph (`Paragraph::spans`). Underlines and colors are drawn by the caller, guided by the `tag`
 - **Flowing paragraphs**: constant line spacing, and simple pagination that keeps headings with the next paragraph (documents with tables and so on are flowed by the caller)
 
 Shaping is left to [harfrust](https://crates.io/crates/harfrust) (OpenType GSUB/GPOS).
@@ -42,7 +43,7 @@ let style = ParaStyle {
 let para = Paragraph {
     id: None,
     text: "吾輩は猫である。名前はまだ無い。".into(),
-    ruby: vec![],
+    spans: vec![], ruby: vec![],
     objects: vec![],
     marker: None,
     style,

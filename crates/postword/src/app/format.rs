@@ -17,12 +17,15 @@ pub struct DocFormat {
     pub reflow_only: bool,
     /// Document language (`dc:language` of EPUB).
     pub language: String,
+    /// Paper and margins (the page setup window). `None` is the default.
+    pub page: Option<pw_model::PageSetup>,
 }
 
 impl App {
     /// The current document format settings.
     pub fn format(&self) -> DocFormat {
-        DocFormat { reflow_only: self.reflow_only, language: self.session.doc().meta.language.clone() }
+        let doc = self.session.doc();
+        DocFormat { reflow_only: self.reflow_only, language: doc.meta.language.clone(), page: doc.page }
     }
 
     /// Whether to save the reflowable version only.

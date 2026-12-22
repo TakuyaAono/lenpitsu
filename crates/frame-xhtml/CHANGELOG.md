@@ -6,6 +6,8 @@ Tags are `frame-xhtml-v<version>`.
 ## [Unreleased]
 
 ### Added
+- `FontRef::synthetic_bold`: lets the viewer embolden a font that has no bold face. Synthetic italics are also allowed, only for the text that asks for them
+- `Item::Link`: lays the area of a link over the text
 - Writes a page of positioned text, shapes and images as fixed-layout XHTML (text stays text)
 - Horizontal text runs (baseline aligned), single vertical characters in cells (including tate-chu-yoko), SVG paths and images
 - CSS for `@font-face`. `src` can list fonts on the device (`FontSource::Local`, `local()`) and files in the EPUB (`FontSource::Url`). Not embedding fonts is the default

@@ -511,6 +511,9 @@ block-numbered = numbered item
 ## Files
 
 file-filter-epub = EPUB (Lenpitsu document)
+file-filter-pdf = PDF
+file-filter-docx = Word document (docx)
+file-filter-md = Markdown
 # "Save as type" in the save dialog
 file-type-both = EPUB (both: author layout and reflowable)
 file-type-reflow = EPUB (reflowable only)
@@ -664,3 +667,25 @@ document-format-other = Another language (language tag):
 document-format-use = Use this language
 document-format-bad-tag = This is not a language tag (examples: fr, pt-BR)
 document-format-saved-next = Changes go into the file the next time you save.
+
+## Page setup
+
+page-title = Page setup
+page-paper = Paper
+page-paper-item = { $name } ({ $width } × { $height } mm)
+page-paper-custom = Custom size
+page-width = Width
+page-height = Height
+page-portrait = Portrait
+page-landscape = Landscape
+page-margins = Margins
+page-top = Top
+page-bottom = Bottom
+page-left = Left
+page-right = Right
+page-capacity = Body text: { $chars } full-width characters × { $lines } lines
+page-genko = Manuscript paper holds 400 characters, centred on the sheet
+page-reset = Back to default
+page-note = Used for the author layout, PDF and docx. The editing view and the reflowable version do not change.
+page-now-landscape = The paper is now landscape
+page-now-portrait = The paper is now portrait

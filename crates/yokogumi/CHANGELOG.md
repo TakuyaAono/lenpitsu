@@ -1,5 +1,11 @@
 # Changelog
 
+## 0.2.0 (unreleased)
+
+- The look of characters (font, size, raising and lowering) can be changed for part of a paragraph (`Paragraph::spans`). Underlines and colors are drawn by the caller, guided by `Span::tag`
+- Added `shift` and `tag` to `GlyphRun`
+- Even if the look changes in the middle of a Latin word, the line is not broken there
+
 ## 0.1.0 (unreleased)
 
 - First version: punctuation spacing, spacing between Japanese and Latin text, kinsoku (squeezing in first, then pushing out), justification, group ruby, simple pagination

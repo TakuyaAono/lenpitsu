@@ -2,10 +2,10 @@
 
 use std::collections::BTreeMap;
 
-use pdf_writer::types::{CidFontType, FontFlags, SystemInfo, UnicodeCmap};
+use pdf_writer::types::{ActionType, AnnotationType, CidFontType, TextRenderingMode, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 
-use crate::{Color, Document, GlyphRun, Item, glyph_advance};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, Item, SLANT, glyph_advance};
 
 /// Glyphs used per font, and the characters they stand for.
 #[derive(Default)]
@@ -145,6 +145,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         page_ids.push(page_id);
         let h = page.height;
         let mut content = Content::new();
+        let mut links = Vec::new();
         for item in &page.items {
             match item {
                 Item::Glyphs(r) => write_run(&mut content, doc, &remappers, r, h),
@@ -153,6 +154,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
                     set_stroke(&mut content, *color);
                     content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
                 }
+                Item::Link { x, y, w, h: lh, url } => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
                 Item::Rect { x, y, w, h: rh, stroke, fill } => {
                     if let Some(f) = fill {
                         content.set_fill_rgb(f32::from(f.0) / 255.0, f32::from(f.1) / 255.0, f32::from(f.2) / 255.0);
@@ -167,7 +169,18 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         }
         let data = miniz_compress(&content.finish().into_vec());
         pdf.stream(content_id, &data).filter(Filter::FlateDecode);
+        let mut annotations = Vec::new();
+        for (rect, url) in links {
+            let id = alloc.bump();
+            let mut a = pdf.annotation(id);
+            a.subtype(AnnotationType::Link).rect(rect).border(0.0, 0.0, 0.0, None);
+            a.action().action_type(ActionType::Uri).uri(Str(ascii_url(url).as_bytes()));
+            annotations.push(id);
+        }
         let mut p = pdf.page(page_id);
+        if !annotations.is_empty() {
+            p.annotations(annotations);
+        }
         p.media_box(Rect::new(0.0, 0.0, page.width, page.height)).parent(tree_id).contents(content_id);
         let mut res = p.resources();
         let mut fonts = res.fonts();
@@ -201,7 +214,13 @@ fn write_run(content: &mut Content, doc: &Document, remappers: &[subsetter::Glyp
     content.set_fill_rgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0);
     content.set_font(Name(format!("F{}", run.font).as_bytes()), run.size);
     let x0 = run.glyphs[0].x;
-    content.set_text_matrix([run.hscale, 0.0, 0.0, 1.0, x0, h - run.baseline]);
+    if run.bold {
+        set_stroke(content, c);
+        content.set_line_width(run.size * EMBOLDEN);
+    }
+    content.set_text_rendering_mode(if run.bold { TextRenderingMode::FillStroke } else { TextRenderingMode::Fill });
+    let slant = if run.italic { SLANT } else { 0.0 };
+    content.set_text_matrix([run.hscale, 0.0, slant, 1.0, x0, h - run.baseline]);
     let mut pos = content.show_positioned();
     let mut items = pos.items();
     let mut pen = x0;
@@ -218,6 +237,13 @@ fn write_run(content: &mut Content, doc: &Document, remappers: &[subsetter::Glyp
     items.finish();
     pos.finish();
     content.end_text();
+}
+
+/// Link targets in PDF must be ASCII, so other characters become %XX.
+fn ascii_url(url: &str) -> String {
+    url.bytes()
+        .map(|b| if b.is_ascii_graphic() { char::from(b).to_string() } else { format!("%{b:02X}") })
+        .collect()
 }
 
 /// Name prefix of a subset font (6 uppercase letters).

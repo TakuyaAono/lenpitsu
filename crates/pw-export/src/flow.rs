@@ -178,9 +178,15 @@ fn close_tag(k: &MarkKind) -> &'static str {
     }
 }
 
-/// Text and marks of a block. Divided where the marks change, with elements opened and closed for each
-/// segment.
-fn inline(s: &mut String, b: &Block) {
+/// A run of characters with the same marks.
+pub(crate) struct Segment<'a> {
+    pub text: String,
+    /// The marks applied (from the outside, in the order of [`order`]).
+    pub kinds: Vec<&'a MarkKind>,
+}
+
+/// Divides the text of a block where the marks change.
+pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
     let g = text::graphemes(b.text());
     let mut cuts: Vec<usize> = vec![0, g.len()];
     for m in b.marks().iter() {
@@ -189,23 +195,29 @@ fn inline(s: &mut String, b: &Block) {
     }
     cuts.sort_unstable();
     cuts.dedup();
-    for w in cuts.windows(2) {
-        let (a, z) = (w[0], w[1]);
-        if a == z {
-            continue;
-        }
-        let mut kinds: Vec<&MarkKind> = b
-            .marks()
-            .iter()
-            .filter(|m| m.range.start <= a && z <= m.range.end)
-            .map(|m| &m.kind)
-            .collect();
-        kinds.sort_by_key(|k| order(k));
-        for k in &kinds {
+    cuts.windows(2)
+        .map(|w| {
+            let (a, z) = (w[0], w[1]);
+            let mut kinds: Vec<&MarkKind> = b
+                .marks()
+                .iter()
+                .filter(|m| m.range.start <= a && z <= m.range.end)
+                .map(|m| &m.kind)
+                .collect();
+            kinds.sort_by_key(|k| order(k));
+            Segment { text: g[a..z].concat(), kinds }
+        })
+        .collect()
+}
+
+/// Text and marks of a block. Elements are opened and closed for each segment.
+fn inline(s: &mut String, b: &Block) {
+    for seg in segments(b) {
+        for k in &seg.kinds {
             s.push_str(&open_tag(k));
         }
-        s.push_str(&escape(&g[a..z].concat()));
-        for k in kinds.iter().rev() {
+        s.push_str(&escape(&seg.text));
+        for k in seg.kinds.iter().rev() {
             s.push_str(close_tag(k));
         }
     }

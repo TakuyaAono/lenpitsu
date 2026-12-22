@@ -285,7 +285,7 @@ fn styles(mincho: usize, gothic: usize, mincho_p: usize, gothic_p: usize) -> Sty
 fn sample_blocks(st: &Styles) -> Vec<Block> {
     let para = |id: &str, style: &yk::ParaStyle, src: &str, marker: Option<&str>| {
         let (text, ruby) = parse_ruby(src);
-        Block::Para(yk::Paragraph { id: Some(id.into()), text, ruby, objects: vec![], marker: marker.map(String::from), style: style.clone() })
+        Block::Para(yk::Paragraph { id: Some(id.into()), text, spans: vec![], ruby, objects: vec![], marker: marker.map(String::from), style: style.clone() })
     };
     let li = |level: f32| yk::ParaStyle { left_indent: 10.0 * 1.5 * level, space_after: 2.0, ..st.body.clone() };
     vec![
@@ -317,7 +317,7 @@ fn sample_blocks(st: &Styles) -> Vec<Block> {
         para("h_07", &st.h2, "数式", None),
         Block::MathPara(
             r"　文中の数式 $E = mc^2$ と $\sum_{k=1}^{n} k = \frac{n(n+1)}{2}$ を含む。別行立て：".into(),
-            yk::Paragraph { id: Some("p_05".into()), text: String::new(), ruby: vec![], objects: vec![], marker: None, style: st.body.clone() },
+            yk::Paragraph { id: Some("p_05".into()), text: String::new(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: st.body.clone() },
         ),
         Block::Math { id: "m_01".into(), latex: r"\int_0^\infty e^{-x^2}\,\mathrm{d}x = \frac{\sqrt{\pi}}{2}".into() },
         Block::Math {
@@ -334,7 +334,7 @@ fn to_runs(runs: Vec<yk::GlyphRun>) -> impl Iterator<Item = pw_page::Item> {
             size: r.size,
             color: pw_page::Color::BLACK,
             baseline: r.baseline,
-            hscale: 1.0,
+            hscale: 1.0, bold: false, italic: false,
             glyphs: r.glyphs.into_iter().map(|g| pw_page::Glyph { id: g.id, x: g.x, text: g.text }).collect(),
         })
     })
@@ -355,7 +355,7 @@ fn math_items(b: &suushiki::MathBox, font: usize, x: f32, baseline: f32) -> Vec<
                 size,
                 color: pw_page::Color::BLACK,
                 baseline: baseline + y,
-                hscale: 1.0,
+                hscale: 1.0, bold: false, italic: false,
                 glyphs: vec![pw_page::Glyph { id, x: x + gx, text: ch.map(String::from).unwrap_or_default() }],
             }),
             suushiki::MathItem::Rule { x: rx, y, w, h } => {
@@ -471,7 +471,7 @@ fn flow(
                     if li == 0
                         && let Some(m) = &p.marker
                     {
-                        let mp = yk::Paragraph { id: None, text: m.clone(), ruby: vec![], objects: vec![], marker: None, style: s.clone() };
+                        let mp = yk::Paragraph { id: None, text: m.clone(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: s.clone() };
                         let ml = yk::layout_paragraph(fonts, &mp, f32::MAX / 4.0, &opts);
                         let mx = x0 - line_width(&ml[0]) - s.text.size * 0.4;
                         pg.items.extend(to_runs(yk::place_line(fonts, &ml[0], s, &opts, mx, y, at_top).runs));
@@ -490,7 +490,7 @@ fn flow(
                 let ncol = rows[0].len();
                 let cell_para = |r: usize, text: &str, measure: f32| {
                     let style = if r == 0 { &st.cell_head } else { &st.cell };
-                    let p = yk::Paragraph { id: None, text: text.into(), ruby: vec![], objects: vec![], marker: None, style: style.clone() };
+                    let p = yk::Paragraph { id: None, text: text.into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
                     yk::layout_paragraph(fonts, &p, measure, &opts)
                 };
                 // Column widths: the outer columns follow their contents, and the middle column takes the
@@ -542,7 +542,7 @@ fn flow(
     let nombre_style = yk::ParaStyle { text: st.body.text, line_height: 10.0, ..st.body.clone() };
     let n = doc.pages.len();
     for (i, pg) in doc.pages.iter_mut().enumerate() {
-        let p = yk::Paragraph { id: None, text: format!("{}", i + 1), ruby: vec![], objects: vec![], marker: None, style: nombre_style.clone() };
+        let p = yk::Paragraph { id: None, text: format!("{}", i + 1), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: nombre_style.clone() };
         let l = &yk::layout_paragraph(fonts, &p, f32::MAX / 4.0, &opts)[0];
         let x = (spec.width - line_width(l)) / 2.0;
         pg.items.extend(to_runs(yk::place_line(fonts, l, &nombre_style, &opts, x, spec.height - spec.margin_bottom + 14.0, false).runs));
@@ -743,7 +743,7 @@ fn kinsoku_stress(out: &Path) {
         justify: true,
         keep_with_next: false,
     };
-    let para = yk::Paragraph { id: None, text: text.into(), ruby: vec![], objects: vec![], marker: None, style };
+    let para = yk::Paragraph { id: None, text: text.into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style };
     let mut report = String::new();
     let (mut total, mut violations, mut forced, mut overflow) = (0, 0, 0, 0);
     for width_em in 8..=40 {

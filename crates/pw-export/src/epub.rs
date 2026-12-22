@@ -15,7 +15,7 @@ use epub_multi::{
     Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
     nav_xhtml, resolve_href,
 };
-use pw_model::{Document, IdGen, Mode};
+use pw_model::{Document, IdGen, Mode, PageSetup};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -53,9 +53,39 @@ pub struct AppManifest {
     /// reflowable version.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reflow_only: bool,
+    /// The title was taken from the file name (saving under another name changes the title too). `None` for
+    /// old files without a record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub title_from_file: Option<bool>,
+    /// Paper and margins of the author's layout version (only when specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub page: Option<PageRecord>,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
+}
+
+/// Record of paper and margins. All lengths are in units of 0.1mm.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct PageRecord {
+    pub width: u16,
+    pub height: u16,
+    pub top: u16,
+    pub bottom: u16,
+    pub left: u16,
+    pub right: u16,
+}
+
+impl From<PageSetup> for PageRecord {
+    fn from(p: PageSetup) -> Self {
+        Self { width: p.width, height: p.height, top: p.top, bottom: p.bottom, left: p.left, right: p.right }
+    }
+}
+
+impl From<PageRecord> for PageSetup {
+    fn from(p: PageRecord) -> Self {
+        Self { width: p.width, height: p.height, top: p.top, bottom: p.bottom, left: p.left, right: p.right }.normalized()
+    }
 }
 
 /// Options for saving.
@@ -70,6 +100,8 @@ pub struct SaveOptions {
     /// A draft, such as autosave. Writes only the reflowable version whatever form was chosen (no layout
     /// while typing). The manifest still records `reflow_only`.
     pub draft: bool,
+    /// The title was taken from the file name (kept in the manifest).
+    pub title_from_file: bool,
     /// Title for a document without one (in the document language, not the UI language). If empty,
     /// [`UNTITLED`].
     pub untitled: String,
@@ -229,6 +261,45 @@ fn inherit_layout<R: std::io::Read + std::io::Seek>(
     }
 }
 
+/// Title and language for export.
+fn title_and_language(doc: &Document, opts: &SaveOptions) -> (String, String) {
+    let title = match (doc.meta.title.is_empty(), opts.untitled.is_empty()) {
+        (false, _) => doc.meta.title.clone(),
+        (true, false) => opts.untitled.clone(),
+        (true, true) => UNTITLED.to_string(),
+    };
+    let lang = if doc.meta.language.is_empty() { "ja".to_string() } else { doc.meta.language.clone() };
+    (title, lang)
+}
+
+/// Container entry of the author's layout version.
+fn layout_rootfile() -> Rootfile {
+    Rootfile::new(LAYOUT_OPF).with_selection(Selection {
+        layout: Some("pre-paginated".into()),
+        label: Some(pw_i18n::tr("rendition-layout")),
+        ..Selection::default()
+    })
+}
+
+/// Makes an EPUB with only the author's layout version (for export. It does not contain the manuscript, so it
+/// is not a file to edit in Lenpitsu).
+pub fn save_fixed(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
+    if doc.meta.identifier.is_empty() {
+        doc.meta.identifier = new_uuid_urn();
+    }
+    let (title, lang) = title_and_language(doc, opts);
+    let mut built = build_layout(doc, &title, &lang, "")?;
+    built.package.modified = utc_now();
+    let mut w = EpubWriter::new(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
+    for (path, data) in &built.files {
+        w.add_file(path, data).map_err(|e| e.to_string())?;
+    }
+    w.add_file(LAYOUT_OPF, built.package.to_xml().as_bytes()).map_err(|e| e.to_string())?;
+    // There is only one version, so do not write how to select one (rendition:layout and so on)
+    let container = Container { rootfiles: vec![Rootfile::new(LAYOUT_OPF)] };
+    Ok(w.finish(&container, None).map_err(|e| e.to_string())?.into_inner())
+}
+
 /// Turns a document into EPUB (calls [`save_with`] without reusing a laid-out author's layout version).
 pub fn save(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
     save_with(doc, opts, &mut LayoutCache::default())
@@ -242,12 +313,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         doc.meta.identifier = new_uuid_urn();
     }
     let doc = &*doc;
-    let title = match (doc.meta.title.is_empty(), opts.untitled.is_empty()) {
-        (false, _) => doc.meta.title.clone(),
-        (true, false) => opts.untitled.clone(),
-        (true, true) => UNTITLED.to_string(),
-    };
-    let lang = if doc.meta.language.is_empty() { "ja".to_string() } else { doc.meta.language.clone() };
+    let (title, lang) = title_and_language(doc, opts);
     let modified = utc_now();
     let rtl = doc.mode == Mode::Genko;
 
@@ -280,6 +346,9 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     // Put the mode and the title into the flow_hash too, so that a change in how it is laid out triggers a
     // new layout
     hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
+    if let Some(p) = doc.page {
+        hash.update(format!("\n{p:?}").as_bytes());
+    }
     let flow_hash = format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
 
     // The author's layout version
@@ -288,7 +357,12 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         let fresh = cache
             .built
             .as_ref()
-            .is_some_and(|b| b.flow_hash == flow_hash && b.package.identifier == doc.meta.identifier);
+            .is_some_and(|b| {
+                b.flow_hash == flow_hash
+                    && b.package.identifier == doc.meta.identifier
+                    // When the layout version goes up, lay out again even if the text is the same
+                    && b.engine == crate::layout::engine_name(doc.mode)
+            });
         if !fresh {
             cache.built = Some(build_layout(doc, &title, &lang, &flow_hash)?);
             cache.builds += 1;
@@ -299,11 +373,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             w.add_file(path, data).map_err(|e| e.to_string())?;
         }
         w.add_file(LAYOUT_OPF, built.package.to_xml().as_bytes()).map_err(|e| e.to_string())?;
-        layout_rootfile = Some(Rootfile::new(LAYOUT_OPF).with_selection(Selection {
-            layout: Some("pre-paginated".into()),
-            label: Some(pw_i18n::tr("rendition-layout")),
-            ..Selection::default()
-        }));
+        layout_rootfile = Some(self::layout_rootfile());
     }
     let layout_engine = layout_rootfile
         .as_ref()
@@ -320,6 +390,8 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         flow_hash,
         ai_policy: opts.ai_policy.clone(),
         reflow_only: opts.reflow_only,
+        title_from_file: Some(opts.title_from_file),
+        page: doc.page.map(PageRecord::from),
         protected_ids: doc
             .blocks()
             .iter()
@@ -397,6 +469,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         Some("genko") => Mode::Genko,
         _ => Mode::Yokogaki,
     };
+    doc.page = manifest.as_ref().and_then(|m| m.page).map(PageSetup::from);
     Ok(Loaded { doc, manifest, notes, layout, has_fixed })
 }
 
@@ -557,7 +630,7 @@ mod tests {
         assert!(page.contains("守られた段落") || page.contains("守"), "本文が文字のまま入る");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.1.0");
+        assert_eq!(m.layout_engine, "yokogumi 0.2.0");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)
@@ -595,6 +668,35 @@ mod tests {
         let reflow = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
         assert!(!load(&reflow).unwrap().layout.is_loaded());
         assert!(!load(&reflow).unwrap().has_fixed);
+        assert!(load(&bytes).unwrap().has_fixed);
+    }
+
+    #[test]
+    fn page_setup_is_saved_and_rebuilds_layout() {
+        let mut d = doc();
+        let mut cache = LayoutCache::default();
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        let p = d.page_setup().with_paper("B5");
+        d.page = Some(p);
+        let bytes = save_with(&mut d, &SaveOptions { title_from_file: true, ..SaveOptions::default() }, &mut cache).unwrap();
+        assert_eq!(cache.builds(), 2, "用紙が変われば組み直す");
+        let l = load(&bytes).unwrap();
+        assert_eq!(l.doc.page, Some(p));
+        assert_eq!(l.manifest.unwrap().title_from_file, Some(true));
+        // A file with a different layout version is laid out again even if the text is the same
+        cache.built.as_mut().unwrap().engine = "yokogumi 0.0.1".into();
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 3);
+    }
+
+    #[test]
+    fn fixed_only_has_one_rendition() {
+        let bytes = save_fixed(&mut doc(), &SaveOptions::default()).unwrap();
+        let r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        assert_eq!(r.container().rootfiles.len(), 1);
+        let names = r.file_names();
+        assert!(names.contains(&"layout/page-0001.xhtml".to_string()));
+        assert!(!names.iter().any(|n| n.starts_with("flow/") || n.starts_with("postword/")), "{names:?}");
         assert!(load(&bytes).unwrap().has_fixed);
     }
 

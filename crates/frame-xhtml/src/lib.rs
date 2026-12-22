@@ -39,6 +39,17 @@ pub enum Item {
     Cell(Cell),
     Path(Path),
     Image(Image),
+    Link(Link),
+}
+
+/// Area of a link (a transparent rectangle over the text).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Link {
+    pub x: f64,
+    pub y: f64,
+    pub width: f64,
+    pub height: f64,
+    pub href: String,
 }
 
 /// Font reference. `family` must match [`FontFace::family`].
@@ -48,6 +59,8 @@ pub struct FontRef {
     /// 100 to 900.
     pub weight: u16,
     pub italic: bool,
+    /// Let the viewer embolden a font that has no bold face (`font-weight:700` and `font-synthesis`).
+    pub synthetic_bold: bool,
     /// Generic family for when `family` is not available (`serif`, `sans-serif` and so on). `None` writes
     /// nothing.
     pub generic: Option<String>,
@@ -166,11 +179,17 @@ fn font_style(f: &FontRef) -> String {
         let _ = write!(s, ",{g}");
     }
     s.push(';');
-    if f.weight != 400 {
+    if f.synthetic_bold {
+        s.push_str("font-weight:700;");
+    } else if f.weight != 400 {
         let _ = write!(s, "font-weight:{};", f.weight);
     }
     if f.italic {
         s.push_str("font-style:italic;");
+    }
+    // The page CSS turns synthesis off, so allow it only for the text that asked for it
+    if f.synthetic_bold || f.italic {
+        s.push_str("font-synthesis:weight style;");
     }
     s
 }
@@ -286,6 +305,17 @@ pub fn page_xhtml(page: &Page, opts: &PageOptions) -> String {
                     num(i.height)
                 );
             }
+            Item::Link(l) => {
+                let _ = writeln!(
+                    s,
+                    "<a class=\"l\" href=\"{h}\" aria-label=\"{h}\" style=\"left:{}px;top:{}px;width:{}px;height:{}px\"></a>",
+                    num(l.x),
+                    num(l.y),
+                    num(l.width),
+                    num(l.height),
+                    h = escape(&l.href)
+                );
+            }
             Item::Path(_) => {}
         }
     }
@@ -381,6 +411,7 @@ body { position: relative; overflow: hidden; background: #ffffff; }
      text-spacing-trim: space-all; text-autospace: no-autospace; }
 .v > .tcy { text-combine-upright: all; -epub-text-combine: horizontal; -webkit-text-combine: horizontal; }
 .i { position: absolute; }
+.l { position: absolute; display: block; }
 ",
     );
     s

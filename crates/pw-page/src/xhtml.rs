@@ -2,7 +2,7 @@
 
 use frame_xhtml as fx;
 
-use crate::{Document, Font, GlyphRun, Item, glyph_advance};
+use crate::{Document, EMBOLDEN, Font, GlyphRun, Item, SLANT, glyph_advance};
 
 const PX: f32 = 4.0 / 3.0;
 
@@ -11,7 +11,11 @@ fn px(v: f32) -> f64 {
 }
 
 fn font_ref(font: &Font) -> fx::FontRef {
-    fx::FontRef { family: font.family.clone(), weight: font.weight, italic: false, generic: font.generic.clone() }
+    fx::FontRef { family: font.family.clone(), weight: font.weight, italic: false, synthetic_bold: false, generic: font.generic.clone() }
+}
+
+fn run_font(font: &Font, run: &GlyphRun) -> fx::FontRef {
+    fx::FontRef { italic: run.italic, synthetic_bold: run.bold, ..font_ref(font) }
 }
 
 struct SvgOutline<'a> {
@@ -20,11 +24,12 @@ struct SvgOutline<'a> {
     y: f32,
     sx: f32,
     sy: f32,
+    slant: f32,
 }
 
 impl SvgOutline<'_> {
     fn p(&self, x: f32, y: f32) -> String {
-        format!("{} {}", fx::num(f64::from((self.x + x * self.sx) * PX)), fx::num(f64::from((self.y - y * self.sy) * PX)))
+        format!("{} {}", fx::num(f64::from((self.x + x * self.sx + y * self.slant) * PX)), fx::num(f64::from((self.y - y * self.sy) * PX)))
     }
 }
 
@@ -56,11 +61,12 @@ fn run_paths(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
     let s = run.size / face.units_per_em();
     let mut d = String::new();
     for g in &run.glyphs {
-        let mut o = SvgOutline { d: &mut d, x: g.x, y: run.baseline, sx: s * run.hscale, sy: s };
+        let mut o = SvgOutline { d: &mut d, x: g.x, y: run.baseline, sx: s * run.hscale, sy: s, slant: if run.italic { s * SLANT } else { 0.0 } };
         face.outline(g.id, &mut o);
     }
     if !d.is_empty() {
-        out.push(fx::Item::Path(fx::Path { d, fill: Some(run.color.css()), stroke: None, stroke_width: 0.0 }));
+        let stroke = run.bold.then(|| run.color.css());
+        out.push(fx::Item::Path(fx::Path { d, fill: Some(run.color.css()), stroke, stroke_width: px(run.size * EMBOLDEN) }));
     }
 }
 
@@ -112,7 +118,7 @@ fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
             x: px(c.x),
             baseline: px(run.baseline),
             size: px(run.size),
-            font: font_ref(font),
+            font: run_font(font, run),
             color: run.color.css(),
             text: c.text,
             letter_spacing: px(d),
@@ -145,6 +151,13 @@ pub fn to_frame_pages(doc: &Document) -> Vec<fx::Page> {
                         fill: None,
                         stroke: Some(color.css()),
                         stroke_width: px(*width),
+                    })),
+                    Item::Link { x, y, w, h, url } => fp.items.push(fx::Item::Link(fx::Link {
+                        x: px(*x),
+                        y: px(*y),
+                        width: px(*w),
+                        height: px(*h),
+                        href: url.clone(),
                     })),
                     Item::Rect { x, y, w, h, stroke, fill } => fp.items.push(fx::Item::Path(fx::Path {
                         d: format!(

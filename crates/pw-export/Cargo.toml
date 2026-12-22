@@ -12,6 +12,7 @@ pw-model.workspace = true
 pw-i18n.workspace = true
 epub-multi.workspace = true
 quick-xml.workspace = true
+zip.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true

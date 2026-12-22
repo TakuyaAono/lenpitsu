@@ -1,7 +1,7 @@
 use frame_xhtml::*;
 
 fn font() -> FontRef {
-    FontRef { family: "f".into(), weight: 400, italic: false, generic: None }
+    FontRef { family: "f".into(), weight: 400, italic: false, synthetic_bold: false, generic: None }
 }
 
 fn text(x: f64, s: &str, width: f64, ls: f64) -> Item {
@@ -95,4 +95,25 @@ fn generic_family_is_written_as_fallback() {
     };
     let x = page_xhtml(&page, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
     assert!(x.contains("font-family:&apos;f&apos;,sans-serif;"), "{x}");
+}
+
+/// A font without bold or italic faces allows synthesis for that text only. Links are laid over as
+/// transparent rectangles.
+#[test]
+fn synthetic_styles_and_links() {
+    let mut f = font();
+    f.synthetic_bold = true;
+    f.italic = true;
+    let page = Page {
+        width: 100.0,
+        height: 100.0,
+        items: vec![
+            Item::Text(Text { x: 0.0, baseline: 20.0, size: 10.0, font: f, color: "#000".into(), text: "字".into(), letter_spacing: 0.0, width: 10.0 }),
+            Item::Link(frame_xhtml::Link { x: 0.0, y: 10.0, width: 10.0, height: 12.0, href: "https://example.com/?a=1&b=2".into() }),
+        ],
+        src_ids: vec![],
+    };
+    let x = page_xhtml(&page, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
+    assert!(x.contains("font-weight:700;font-style:italic;font-synthesis:weight style;"), "{x}");
+    assert!(x.contains("<a class=\"l\" href=\"https://example.com/?a=1&amp;b=2\""), "{x}");
 }

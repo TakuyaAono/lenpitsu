@@ -3253,6 +3253,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "yokogumi",
+ "zip",
 ]
 
 [[package]]
@@ -5449,7 +5450,7 @@ dependencies = [
 
 [[package]]
 name = "yokogumi"
-version = "0.1.0"
+version = "0.2.0"
 dependencies = [
  "harfrust 0.16.2",
  "skrifa 0.50.0",

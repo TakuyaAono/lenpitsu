@@ -64,6 +64,52 @@ fn policy_from(s: &str) -> Option<AiPolicy> {
     }
 }
 
+/// Export format.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Export {
+    Pdf,
+    Docx,
+    Markdown,
+    /// EPUB with only the author's layout version.
+    EpubFixed,
+    /// EPUB with only the reflowable version.
+    EpubReflow,
+}
+
+impl Export {
+    fn extension(self) -> &'static str {
+        match self {
+            Export::Pdf => "pdf",
+            Export::Docx => "docx",
+            Export::Markdown => "md",
+            Export::EpubFixed | Export::EpubReflow => "epub",
+        }
+    }
+
+    fn filter_name(self) -> String {
+        match self {
+            Export::Pdf => t!("file-filter-pdf"),
+            Export::Docx => t!("file-filter-docx"),
+            Export::Markdown => t!("file-filter-md"),
+            Export::EpubFixed | Export::EpubReflow => t!("file-filter-epub"),
+        }
+    }
+}
+
+/// Whether the title came from the file name (on opening). For files of older Lenpitsu versions without a
+/// record, a title equal to the file name or "Untitled" is taken to come from the file name. The title of a
+/// file made by another tool is kept as set by the author.
+pub(super) fn title_is_from_file(title: &str, manifest: Option<&pw_export::AppManifest>, path: Option<&Path>) -> bool {
+    if title.is_empty() {
+        return true;
+    }
+    let Some(m) = manifest else { return false };
+    m.title_from_file.unwrap_or_else(|| {
+        let stem = path.and_then(Path::file_stem).map(|s| s.to_string_lossy());
+        stem.is_some_and(|s| s == title) || ["ja", "en"].iter().any(|l| crate::lang::untitled_for(l) == title)
+    })
+}
+
 /// Whether they are the same file (regardless of case and notation).
 fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
@@ -124,6 +170,7 @@ impl App {
             .map(|s| s.to_string_lossy().to_string())
             .or_else(|| (!doc.meta.title.is_empty()).then(|| doc.meta.title.clone()))
             .unwrap_or_else(|| t!("untitled"));
+        self.title_from_file = doc.meta.title.is_empty();
         self.canvas = Canvas::new(&doc);
         self.session = Session::new(doc);
         self.layout_cache = pw_export::LayoutCache::default();
@@ -158,7 +205,11 @@ impl App {
             ids::SAVE_AS => {
                 self.save(true);
             }
-            ids::EXPORT_EPUB_REFLOW => self.export_reflow_dialog(),
+            ids::EXPORT_PDF => self.export_dialog(Export::Pdf),
+            ids::EXPORT_DOCX => self.export_dialog(Export::Docx),
+            ids::EXPORT_MD => self.export_dialog(Export::Markdown),
+            ids::EXPORT_EPUB_FIXED => self.export_dialog(Export::EpubFixed),
+            ids::EXPORT_EPUB_REFLOW => self.export_dialog(Export::EpubReflow),
             _ => {}
         }
     }
@@ -177,8 +228,8 @@ impl App {
         }
     }
 
-    fn file_dialog(&self) -> rfd::FileDialog {
-        let d = rfd::FileDialog::new().add_filter(t!("file-filter-epub"), &["epub"]);
+    fn file_dialog(&self, filter: String, extension: &str) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new().add_filter(filter, &[extension]);
         #[cfg(windows)]
         let d = match self.hwnd {
             Some(h) => d.set_parent(&Parent(h)),
@@ -188,7 +239,7 @@ impl App {
     }
 
     fn open_dialog(&mut self) {
-        let Some(path) = self.file_dialog().pick_file() else { return };
+        let Some(path) = self.file_dialog(t!("file-filter-epub"), "epub").pick_file() else { return };
         self.open_path(&path);
     }
 
@@ -201,7 +252,9 @@ impl App {
             Ok(l) => {
                 let notes = l.notes.clone();
                 let policy = l.manifest.as_ref().and_then(|m| m.ai_policy.as_deref()).and_then(policy_from);
+                let from_file = title_is_from_file(&l.doc.meta.title, l.manifest.as_ref(), Some(path));
                 self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
+                self.title_from_file = from_file;
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
@@ -278,15 +331,21 @@ impl App {
 
     /// Saves to the given path (without a dialog).
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
-        // For a document without a title, use the destination file name as the title (so that the first save
-        // does not write "Untitled")
-        if self.session.doc().meta.title.is_empty()
+        // For a document whose title the author did not set, uses the destination file name as the title.
+        // Saving under another name changes the title too (a title set by the author does not change).
+        let before = (self.title.clone(), self.session.doc().meta.title.clone());
+        if self.title_from_file
             && let Some(stem) = path.file_stem()
         {
             self.title = stem.to_string_lossy().to_string();
+            self.session.doc_for_ops().meta.title = self.title.clone();
         }
-        let bytes = self.serialize(false)?;
-        write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+        let written = self.serialize(false).and_then(|b| write_atomic(path, &b).map_err(|e| e.to_string()));
+        if let Err(e) = written {
+            self.title = before.0;
+            self.session.doc_for_ops().meta.title = before.1;
+            return Err(e);
+        }
         self.saved_rev = self.session.doc().rev();
         self.saved_format = self.format();
         self.discard_autosave();
@@ -294,22 +353,39 @@ impl App {
         Ok(())
     }
 
-    fn export_reflow_dialog(&mut self) {
-        let d = self.file_dialog().set_file_name(format!("{}.epub", self.title));
+    fn export_dialog(&mut self, form: Export) {
+        let ext = form.extension();
+        let mut d = self.file_dialog(form.filter_name(), ext).set_file_name(format!("{}.{ext}", self.title));
+        if let Some(dir) = self.path.as_deref().and_then(Path::parent) {
+            d = d.set_directory(dir);
+        }
         let Some(path) = d.save_file() else { return };
-        match self.export_reflow(&path) {
+        match self.export(form, &path) {
             Ok(()) => self.notify(t!("file-exported", path = path.display().to_string())),
             Err(e) => self.notify(t!("file-export-failed", error = e)),
         }
     }
 
-    /// Exports an EPUB with only the reflowable version. Does not change the destination, the format or the
-    /// saved state of the current document.
-    pub fn export_reflow(&mut self, path: &Path) -> Result<(), String> {
+    /// Exports a copy. Does not change the destination, the format or the saved state of the current
+    /// document.
+    pub fn export(&mut self, form: Export, path: &Path) -> Result<(), String> {
         if self.path.as_deref().is_some_and(|p| same_file(p, path)) {
             return Err(t!("file-export-onto-self"));
         }
-        let bytes = self.serialize_as(true, false)?;
+        let title = match self.session.doc().meta.title.as_str() {
+            "" => self.title.clone(),
+            s => s.to_string(),
+        };
+        let bytes = match form {
+            Export::Pdf => pw_export::layout::pdf(self.session.doc(), &title)?,
+            Export::Docx => pw_export::docx::write(self.session.doc(), &title)?,
+            Export::Markdown => pw_export::markdown::write(self.session.doc()).into_bytes(),
+            Export::EpubFixed => {
+                let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
+                pw_export::save_fixed(self.session.doc_for_ops(), &opts)?
+            }
+            Export::EpubReflow => self.serialize_as(true, false)?,
+        };
         write_atomic(path, &bytes).map_err(|e| e.to_string())
     }
 
@@ -326,6 +402,7 @@ impl App {
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
             reflow_only,
             draft,
+            title_from_file: self.title_from_file,
             untitled: crate::lang::untitled_for(&self.session.doc().meta.language),
         };
         let doc = self.session.doc_for_ops();

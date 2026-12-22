@@ -87,6 +87,8 @@ pub struct Applied {
 pub struct Document {
     pub meta: Metadata,
     pub mode: Mode,
+    /// Paper and margins of the author's layout version. `None` is the default for each layout mode.
+    pub page: Option<crate::PageSetup>,
     blocks: Vec<Block>,
     rev: u64,
     ids: IdGen,
@@ -110,6 +112,7 @@ impl Document {
                 ..Default::default()
             },
             mode: Mode::default(),
+            page: None,
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
             ids,
@@ -134,6 +137,11 @@ impl Document {
             d.blocks = blocks;
         }
         Ok(d)
+    }
+
+    /// Paper and margins of the author's layout version (the default if not specified).
+    pub fn page_setup(&self) -> crate::PageSetup {
+        self.page.unwrap_or_else(|| crate::PageSetup::default_for(self.mode))
     }
 
     pub fn rev(&self) -> u64 {

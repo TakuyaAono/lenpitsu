@@ -14,9 +14,10 @@ use pw_model::{
 use pw_ui::{CmdState, Ribbon, theme};
 
 pub(crate) mod files;
-pub use files::write_atomic;
+pub use files::{Export, write_atomic};
 mod format;
 pub use format::DocFormat;
+mod page;
 mod recover;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
@@ -31,12 +32,17 @@ pub struct App {
     ime: Option<pw_canvas::ImeBridge>,
     ime_status: ImeStatus,
     title: String,
+    /// The title was taken from the file name (saving under another name changes the title too). False if the
+    /// author set the title.
+    title_from_file: bool,
     show_outline: bool,
     show_proposals: bool,
     show_ai_log: bool,
     show_connect: bool,
     show_language: bool,
     show_format: bool,
+    /// The "Page setup" window is open.
+    show_page_setup: bool,
     /// The language tag being typed in "Document format settings".
     language_input: String,
     /// The list of clients in "Connecting AI".
@@ -134,12 +140,14 @@ impl App {
             ime,
             ime_status,
             title: t!("untitled"),
+            title_from_file: true,
             show_outline: true,
             show_proposals: false,
             show_ai_log: false,
             show_connect: false,
             show_language: false,
             show_format: false,
+            show_page_setup: false,
             language_input: String::new(),
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
@@ -166,6 +174,7 @@ impl App {
             message: None,
             log: None,
         };
+        app.title_from_file = app.session.doc().meta.title.is_empty();
         app.saved_rev = saved_rev;
         app.autosaved_rev = saved_rev;
         app.ai_seen_rev = saved_rev;
@@ -563,6 +572,7 @@ impl App {
         }
 
         self.format_window(ui.ctx());
+        self.page_window(ui.ctx());
 
         // Center: text
         egui::CentralPanel::default()
@@ -724,7 +734,15 @@ impl App {
             ids::VIEW_EDIT => on(true),
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
-            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS | ids::EXPORT_EPUB_REFLOW => on(false),
+            ids::NEW
+            | ids::OPEN
+            | ids::SAVE
+            | ids::SAVE_AS
+            | ids::EXPORT_PDF
+            | ids::EXPORT_DOCX
+            | ids::EXPORT_MD
+            | ids::EXPORT_EPUB_FIXED
+            | ids::EXPORT_EPUB_REFLOW => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
                 checked: false,
@@ -757,7 +775,9 @@ impl App {
             ids::COMMAND_SEARCH => on(false),
             ids::LANGUAGE => on(self.show_language),
             ids::DOCUMENT_FORMAT => on(self.show_format),
-            // Does not work yet in M1
+            ids::PAPER | ids::MARGINS => on(self.show_page_setup),
+            ids::ORIENTATION => on(doc.page_setup().is_landscape()),
+            // Does not work yet
             _ => CmdState {
                 enabled: false,
                 checked: false,
@@ -856,7 +876,15 @@ impl App {
                 self.show_proposals = !self.show_proposals;
                 return;
             }
-            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS | ids::EXPORT_EPUB_REFLOW => {
+            ids::NEW
+            | ids::OPEN
+            | ids::SAVE
+            | ids::SAVE_AS
+            | ids::EXPORT_PDF
+            | ids::EXPORT_DOCX
+            | ids::EXPORT_MD
+            | ids::EXPORT_EPUB_FIXED
+            | ids::EXPORT_EPUB_REFLOW => {
                 self.file_command(c);
                 return;
             }
@@ -914,6 +942,14 @@ impl App {
             }
             ids::DOCUMENT_FORMAT => {
                 self.show_format = !self.show_format;
+                return;
+            }
+            ids::PAPER | ids::MARGINS => {
+                self.show_page_setup = !self.show_page_setup;
+                return;
+            }
+            ids::ORIENTATION => {
+                self.rotate_page();
                 return;
             }
             ids::AI_REVERT => {

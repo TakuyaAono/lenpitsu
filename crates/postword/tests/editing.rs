@@ -3,7 +3,7 @@
 use egui::{Event, Key, Modifiers, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use postword::App;
+use postword::{App, Export};
 use pw_model::{BlockKind, Document, MarkKind};
 
 fn harness() -> Harness<'static, App> {
@@ -415,7 +415,7 @@ fn export_reflow_writes_a_copy() {
     h.run_steps(1);
     text(&mut h, "。");
     assert!(h.state().is_dirty());
-    h.state_mut().export_reflow(&copy).unwrap();
+    h.state_mut().export(Export::EpubReflow, &copy).unwrap();
     let l = pw_export::load(&std::fs::read(&copy).unwrap()).unwrap();
     assert!(l.manifest.unwrap().reflow_only);
     assert!(!l.layout.is_loaded());
@@ -427,7 +427,7 @@ fn export_reflow_writes_a_copy() {
     // The main file still has both versions
     assert!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().layout.is_loaded());
     // It does not export over the main file
-    assert!(h.state_mut().export_reflow(&path).is_err());
+    assert!(h.state_mut().export(Export::EpubReflow, &path).is_err());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -524,4 +524,160 @@ fn ribbon_is_named_for_screen_readers() {
     // The active tab is reported as selected
     assert_eq!(h.get_by_label("ファイル").accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
     assert_eq!(h.get_by_label("ホーム").accesskit_node().toggled(), Some(egui::accesskit::Toggled::False));
+}
+
+fn title_of(path: &std::path::Path) -> String {
+    pw_export::load(&std::fs::read(path).unwrap()).unwrap().doc.meta.title
+}
+
+/// For a document whose title the author did not set, the title follows the file name every time it is saved
+/// under another name.
+#[test]
+fn title_follows_file_name_until_the_author_sets_one() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-title-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (a, b, c) = (dir.join("初稿.epub"), dir.join("第二稿.epub"), dir.join("第三稿.epub"));
+    let mut h = harness();
+    text(&mut h, "本文");
+    assert!(h.state_mut().save_as(&a, false));
+    assert_eq!(title_of(&a), "初稿");
+    assert!(h.state_mut().save_as(&b, false));
+    assert_eq!(title_of(&b), "第二稿");
+    // The title of the author's layout version changes too
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(std::fs::read(&b).unwrap())).unwrap();
+    let mut opf = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("layout/package.opf").unwrap(), &mut opf).unwrap();
+    assert!(opf.contains("第二稿") && !opf.contains("初稿"), "{opf}");
+    // If saving fails, the title stays as it was
+    assert!(!h.state_mut().save_as(&dir.join("ない").join("x.epub"), false));
+    assert_eq!(h.state().session().doc().meta.title, "第二稿");
+    // After reopening, it remembers that the title came from the file name
+    h.state_mut().open_path(&b);
+    assert!(h.state_mut().save_as(&c, true));
+    assert_eq!(title_of(&c), "第三稿");
+    // For files of older Lenpitsu versions without a record, a title equal to the file name counts as coming
+    // from the file name
+    let old = |bytes: &[u8]| {
+        rewrite_epub(bytes, "", |name, t| {
+            if name != "postword/manifest.json" {
+                return t;
+            }
+            let mut m: serde_json::Value = serde_json::from_str(&t).unwrap();
+            assert!(m.as_object_mut().unwrap().remove("title_from_file").is_some());
+            m.to_string()
+        })
+    };
+    let bytes = old(&std::fs::read(&c).unwrap());
+    std::fs::write(&c, &bytes).unwrap();
+    h.state_mut().open_path(&c);
+    assert!(h.state_mut().save_as(&a, true));
+    assert_eq!(title_of(&a), "初稿");
+    // If the title differs from the file name, it is kept as set by the author
+    let other = dir.join("別.epub");
+    std::fs::write(&other, &bytes).unwrap();
+    h.state_mut().open_path(&other);
+    assert!(h.state_mut().save_as(&a, true));
+    assert_eq!(title_of(&a), "第三稿");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A title set by the author (including the title of an EPUB made by another tool) does not change when
+/// saving under another name.
+#[test]
+fn authors_title_is_kept() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-own-title-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("book.epub");
+    let mut d = Document::new();
+    d.meta.title = "吾輩は猫である".into();
+    let bytes = pw_export::save(&mut d, &Default::default()).unwrap();
+    std::fs::write(&path, rewrite_epub(&bytes, "postword/manifest.json", |_, t| t)).unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    for name in ["写し.epub", "写し 2.epub"] {
+        let to = dir.join(name);
+        assert!(h.state_mut().save_as(&to, false));
+        assert_eq!(title_of(&to), "吾輩は猫である");
+        h.state_mut().open_path(&to);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A document that ended before being saved and was recovered does not keep the temporary "Untitled" as its
+/// title.
+#[test]
+fn recovered_untitled_document_takes_file_name() {
+    let root = std::env::temp_dir().join(format!("lenpitsu-title-recover-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.join("autosave")));
+    text(&mut h, "下書き");
+    let file = h.state_mut().autosave_now().unwrap();
+    let dead = root.join("autosave").join("4000000003");
+    std::fs::create_dir_all(&dead).unwrap();
+    std::fs::rename(&file, dead.join(file.file_name().unwrap())).unwrap();
+    drop(h);
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.join("autosave")));
+    assert_eq!(h.state_mut().find_recoverable(), 1);
+    h.state_mut().recover(0).unwrap();
+    assert_eq!(h.state().session().doc().meta.title, "");
+    let path = root.join("復元後.epub");
+    assert!(h.state_mut().save_as(&path, true));
+    assert_eq!(title_of(&path), "復元後");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Paper and margins are saved per document, and changing them makes an unsaved change.
+#[test]
+fn page_setup_is_kept_in_the_document() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("用紙.epub");
+    let mut h = harness();
+    text(&mut h, "用紙");
+    h.state_mut().save_to(&path).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::PAPER, &ctx);
+    h.run_steps(2);
+    h.get_by_label("横長").click();
+    h.run_steps(2);
+    let p = h.state().session().doc().page_setup();
+    assert_eq!((p.width, p.height), (2100, 1480));
+    assert!(h.state().is_dirty());
+    // Changing back leaves no change
+    h.state_mut().run(pw_core::ids::ORIENTATION, &ctx);
+    assert!(!h.state().is_dirty());
+    h.state_mut().set_page_setup(p.with_paper("B5"));
+    h.state_mut().save_to(&path).unwrap();
+    h.state_mut().replace_document(Document::new(), None);
+    assert_eq!(h.state().session().doc().page, None, "新しい文書は既定の用紙");
+    h.state_mut().open_path(&path);
+    let p = h.state().session().doc().page_setup();
+    assert_eq!((p.paper_name(), p.is_landscape()), (Some("B5"), true));
+    assert!(!h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// No export format changes the destination or the saved state of the current document.
+#[test]
+fn exports_leave_the_document_alone() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-exports-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness();
+    text(&mut h, "書き出し");
+    for (form, name, head) in [
+        (Export::Pdf, "a.pdf", &b"%PDF-"[..]),
+        (Export::Docx, "a.docx", b"PK"),
+        (Export::Markdown, "a.md", "書き出し\n".as_bytes()),
+        (Export::EpubFixed, "a.epub", b"PK"),
+    ] {
+        let p = dir.join(name);
+        h.state_mut().export(form, &p).unwrap();
+        assert!(std::fs::read(&p).unwrap().starts_with(head), "{name}");
+        assert_eq!(h.state().path(), None);
+        assert!(h.state().is_dirty());
+        assert_eq!(h.state().session().doc().meta.title, "", "{name}");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

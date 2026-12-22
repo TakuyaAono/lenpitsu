@@ -485,6 +485,9 @@ block-numbered = 番号付き
 ## File
 
 file-filter-epub = EPUB（連筆の文書）
+file-filter-pdf = PDF
+file-filter-docx = Word 文書（docx）
+file-filter-md = Markdown
 # "File type" in the save dialog
 file-type-both = EPUB（2 版同梱: 筆者レイアウトとリフロー）
 file-type-reflow = EPUB（リフロー版だけ）
@@ -623,3 +626,25 @@ document-format-other = ほかの言語（言語タグ）:
 document-format-use = この言語にする
 document-format-bad-tag = 言語タグとして読めません（例: fr、pt-BR）
 document-format-saved-next = 変更は、次に保存したときにファイルに入ります。
+
+## Page setup
+
+page-title = ページ設定
+page-paper = 用紙
+page-paper-item = { $name }（{ $width } × { $height } mm）
+page-paper-custom = 自由な大きさ
+page-width = 幅
+page-height = 高さ
+page-portrait = 縦長
+page-landscape = 横長
+page-margins = 余白
+page-top = 上
+page-bottom = 下
+page-left = 左
+page-right = 右
+page-capacity = 本文は 1 行 { $chars } 字 × { $lines } 行
+page-genko = 原稿用紙は 400 字詰め。マス目を用紙の中央に置きます
+page-reset = 既定に戻す
+page-note = 筆者レイアウト版、PDF、docx に使います。編集の画面とリフロー版は変わりません。
+page-now-landscape = 用紙を横長にしました
+page-now-portrait = 用紙を縦長にしました

@@ -152,12 +152,28 @@ pub struct InlineObject {
     pub descent: f32,
 }
 
+/// A range that changes the look of characters for part of a paragraph (size, font, raising and lowering).
+/// Ranges must not overlap.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Span {
+    /// Byte range in the string of the paragraph (never cuts a character).
+    pub range: Range<usize>,
+    pub style: TextStyle,
+    /// How far it is raised from the baseline (pt; positive for superscript, negative for subscript).
+    pub shift: f32,
+    /// A tag for the caller. Passed on as it is to [`GlyphRun::tag`] in the output (used for decorations that
+    /// do not affect the layout, such as underlines and colors).
+    pub tag: u32,
+}
+
 /// Paragraph.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Paragraph {
     /// ID of the text block (appears in [`Page::block_ids`] of the output).
     pub id: Option<String>,
     pub text: String,
+    /// Ranges that change the look. Characters outside them are laid out with `style.text`.
+    pub spans: Vec<Span>,
     pub ruby: Vec<Ruby>,
     pub objects: Vec<InlineObject>,
     /// Mark put at the start ("・" or "1." of lists). Placed right-aligned within the left indent.
@@ -218,8 +234,12 @@ pub struct PlacedGlyph {
 pub struct GlyphRun {
     pub font: FontId,
     pub size: f32,
-    /// y of the baseline (pt, from the top edge of the page).
+    /// y of the baseline (pt, from the top edge of the page). Includes `shift`.
     pub baseline: f32,
+    /// How far it was raised from the baseline of the line ([`Span::shift`]).
+    pub shift: f32,
+    /// [`Span::tag`] (0 outside the ranges and for ruby).
+    pub tag: u32,
     pub glyphs: Vec<PlacedGlyph>,
 }
 
@@ -288,6 +308,8 @@ struct Unit {
     object: Option<usize>,
     /// 1em (pt, the size of Japanese text).
     em: f32,
+    shift: f32,
+    tag: u32,
 }
 
 #[derive(Debug, Clone)]
@@ -342,10 +364,16 @@ fn pick_font(fonts: &FontSet, style: &TextStyle, c: char, latin: bool) -> FontId
     if fonts.fonts[a].has_glyph(c) || !fonts.fonts[b].has_glyph(c) { a } else { b }
 }
 
+/// The look of the character at position `at` (number of the range, look, raise, tag).
+fn style_at(para: &Paragraph, at: usize) -> (Option<usize>, TextStyle, f32, u32) {
+    match para.spans.iter().enumerate().find(|(_, s)| s.range.contains(&at)) {
+        Some((i, s)) => (Some(i), s.style, s.shift, s.tag),
+        None => (None, para.style.text, 0.0, 0),
+    }
+}
+
 /// Divides a paragraph into units.
 fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
-    let style = &para.style.text;
-    let size = style.size;
     let text = para.text.as_str();
     let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
     let mut units = Vec::new();
@@ -353,6 +381,9 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
     while i < graphemes.len() {
         let (start, g) = graphemes[i];
         let c = g.chars().next().unwrap_or(' ');
+        let (span, style, shift, tag) = style_at(para, start);
+        let style = &style;
+        let size = style.size;
         // Ruby
         if let Some(r) = para.ruby.iter().find(|r| r.base.start == start && r.base.end > start) {
             let mut j = i;
@@ -382,6 +413,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
                 ruby: Some(RubyUnit { font, size: rsize, glyphs: ruby_glyphs }),
                 object: None,
                 em: size,
+                shift,
+                tag,
             });
             i = j;
             continue;
@@ -404,6 +437,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
                 ruby: None,
                 object: Some(oi),
                 em: size,
+                shift,
+                tag,
             });
             i += 1;
             continue;
@@ -413,7 +448,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
             let mut j = i;
             while j < graphemes.len() {
                 let cj = graphemes[j].1.chars().next().unwrap_or(' ');
-                if classify(cj) != Class::Latin || para.ruby.iter().any(|r| r.base.start == graphemes[j].0) {
+                if classify(cj) != Class::Latin || style_at(para, graphemes[j].0).0 != span || para.ruby.iter().any(|r| r.base.start == graphemes[j].0) {
                     break;
                 }
                 j += 1;
@@ -435,13 +470,15 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
                 ruby: None,
                 object: None,
                 em: size,
+                shift,
+                tag,
             });
             i = j;
             continue;
         }
         // Inseparable pair
         let mut end_i = i + 1;
-        if class == Class::Inseparable && graphemes.get(i + 1).is_some_and(|&(_, n)| n == g) {
+        if class == Class::Inseparable && graphemes.get(i + 1).is_some_and(|&(at, n)| n == g && style_at(para, at).0 == span) {
             end_i = i + 2;
         }
         let end = graphemes.get(end_i).map(|g| g.0).unwrap_or(text.len());
@@ -449,7 +486,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
         let font = pick_font(fonts, style, c, class == Class::Space);
         let glyphs = shape(&fonts.fonts[font], s, size);
         let adv = glyphs_width(&glyphs);
-        units.push(simple_unit(start..end, class, font, adv, size, glyphs));
+        units.push(Unit { shift, tag, ..simple_unit(start..end, class, font, adv, size, glyphs) });
         i = end_i;
     }
     units
@@ -479,6 +516,8 @@ fn simple_unit(bytes: Range<usize>, class: Class, font: FontId, adv: f32, size: 
         ruby: None,
         object: None,
         em: size,
+        shift: 0.0,
+        tag: 0,
     }
 }
 
@@ -630,6 +669,10 @@ fn can_break(units: &[Unit], e: usize, strict: bool) -> bool {
     let (a, b) = (&units[e - 1], &units[e]);
     if a.first == Class::Space || b.first == Class::Space {
         return true;
+    }
+    // A Latin word divided into two units where the look changes is not split in the middle
+    if a.last == Class::Latin && b.first == Class::Latin {
+        return false;
     }
     !(class::forbids_line_end(a.last) || class::forbids_line_start(b.first, strict))
 }
@@ -802,18 +845,18 @@ fn set_line(
         if u.first == Class::Space {
             let w = spaces.iter().find(|sp| sp.0 == k).map(|sp| sp.1).unwrap_or(u.width);
             // Place spaces as glyphs too (so that words do not run together on text extraction)
-            push_glyphs(&mut line.runs, u.font, u.em, 0.0, &u.glyphs, x);
+            push_glyphs(&mut line.runs, u, &u.glyphs, x);
             x += w;
         } else if let Some(oi) = u.object {
             line.objects.push((oi, x));
             x += u.width;
         } else {
-            push_glyphs(&mut line.runs, u.font, u.em, 0.0, &u.glyphs, x + u.glyph_shift);
+            push_glyphs(&mut line.runs, u, &u.glyphs, x + u.glyph_shift);
             if let Some(r) = &u.ruby {
                 line.has_ruby = true;
                 // The baseline of ruby is where it touches the top of the em box of the base characters (the
                 // caller decides y)
-                push_glyphs(&mut line.runs, r.font, r.size, -1.0, &r.glyphs, x);
+                line.runs.push(GlyphRun { font: r.font, size: r.size, baseline: -1.0, shift: 0.0, tag: 0, glyphs: place(&r.glyphs, x) });
             }
             x += u.width;
         }
@@ -825,13 +868,25 @@ fn set_line(
     line
 }
 
-/// Adds glyphs to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced when placed on
-/// the page.
-fn push_glyphs(runs: &mut Vec<GlyphRun>, font: FontId, size: f32, baseline: f32, glyphs: &[ShapedGlyph], x: f32) {
-    let placed = glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: x + g.x, text: g.text.clone(), advance: g.advance });
+fn place(glyphs: &[ShapedGlyph], x: f32) -> Vec<PlacedGlyph> {
+    glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: x + g.x, text: g.text.clone(), advance: g.advance }).collect()
+}
+
+/// Adds glyphs of the text to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced
+/// when placed on the page.
+fn push_glyphs(runs: &mut Vec<GlyphRun>, u: &Unit, glyphs: &[ShapedGlyph], x: f32) {
+    let placed = place(glyphs, x);
     match runs.last_mut() {
-        Some(r) if r.font == font && (r.size - size).abs() < 0.001 && r.baseline == baseline => r.glyphs.extend(placed),
-        _ => runs.push(GlyphRun { font, size, baseline, glyphs: placed.collect() }),
+        Some(r)
+            if r.font == u.font
+                && (r.size - u.em).abs() < 0.001
+                && r.baseline == 0.0
+                && r.shift == u.shift
+                && r.tag == u.tag =>
+        {
+            r.glyphs.extend(placed);
+        }
+        _ => runs.push(GlyphRun { font: u.font, size: u.em, baseline: 0.0, shift: u.shift, tag: u.tag, glyphs: placed }),
     }
 }
 
@@ -913,7 +968,9 @@ pub fn place_line(
         .map(|r| GlyphRun {
             font: r.font,
             size: r.size,
-            baseline: if r.baseline < 0.0 { ruby_baseline } else { baseline },
+            baseline: if r.baseline < 0.0 { ruby_baseline } else { baseline - r.shift },
+            shift: r.shift,
+            tag: r.tag,
             glyphs: r.glyphs.iter().map(|g| PlacedGlyph { x: g.x + x0, ..g.clone() }).collect(),
         })
         .collect();
@@ -926,6 +983,7 @@ pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
     let para = Paragraph {
         id: None,
         text: text.to_string(),
+        spans: Vec::new(),
         ruby: Vec::new(),
         objects: vec![],
         marker: None,
@@ -988,7 +1046,7 @@ pub fn layout(fonts: &FontSet, paras: &[Paragraph], page: &PageSpec, opts: &Opti
                 && let Some(m) = &p.marker
             {
                 let w = measure_text(fonts, m, &st.text);
-                let mp = Paragraph { text: m.clone(), ruby: Vec::new(), objects: vec![], marker: None, id: None, style: st.clone() };
+                let mp = Paragraph { text: m.clone(), spans: Vec::new(), ruby: Vec::new(), objects: vec![], marker: None, id: None, style: st.clone() };
                 let ml = layout_paragraph(fonts, &mp, f32::MAX / 4.0, opts);
                 let mx = x0 - w - st.text.size * 0.5;
                 pg.runs.extend(place_line(fonts, &ml[0], st, opts, mx, y, at_top).runs);
@@ -1137,6 +1195,21 @@ mod tests {
         let ls = lines("あいうえ「かき」くけこ", 5.0);
         assert_eq!(ls[0].text, "あいうえ");
         assert!(ls[0].adjustment > 0.0);
+    }
+
+    #[test]
+    fn latin_word_split_by_style_is_not_broken() {
+        // Even if the look changes in the middle of "Lenpitsu" and makes two units, there is no break between
+        // them
+        let mut u = units("あLenpitsu");
+        let word = u.pop().unwrap();
+        let mid = word.bytes.start + 3;
+        for r in [word.bytes.start..mid, mid..word.bytes.end] {
+            let w = r.len() as f32 * EM * 0.5;
+            u.push(simple_unit(r, Class::Latin, 0, w, EM, Vec::new()));
+        }
+        assert!(can_break(&u, 1, true));
+        assert!(!can_break(&u, 2, true));
     }
 
     #[test]

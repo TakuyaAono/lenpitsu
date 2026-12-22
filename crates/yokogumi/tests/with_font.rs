@@ -29,7 +29,7 @@ fn style() -> ParaStyle {
 fn shapes_and_justifies() {
     let Some(fonts) = font() else { return };
     let text = "吾輩は猫である。名前はまだ無い。「この書生というのは時々我々を捕えて煮て食うという話である。」LenpitsuはRustで書かれる。";
-    let para = Paragraph { id: None, text: text.into(), ruby: vec![], objects: vec![], marker: None, style: style() };
+    let para = Paragraph { id: None, text: text.into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style() };
     for m in 10..=25 {
         let lines = layout_paragraph(&fonts, &para, m as f32 * 10.0, &Options::default());
         let joined: String = lines.iter().map(|l| l.text.as_str()).collect();
@@ -50,7 +50,7 @@ fn group_ruby_is_centered() {
     let para = Paragraph {
         id: None,
         text: text.into(),
-        ruby: vec![Ruby { base: 0..6, text: "れんぴつ".into() }],
+        spans: vec![], ruby: vec![Ruby { base: 0..6, text: "れんぴつ".into() }],
         objects: vec![],
         marker: None,
         style: style(),

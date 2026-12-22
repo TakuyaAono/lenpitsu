@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::{Color, Document, GlyphRun, Item};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, Item, SLANT};
 
 struct Outline(PathBuilder);
 
@@ -48,8 +48,13 @@ fn draw_run(pm: &mut Pixmap, doc: &Document, cache: &mut Cache, run: &GlyphRun, 
         });
         if let Some(path) = path {
             // Glyph coordinates (y up, font units) → page (y down, pt) → pixels
-            let t = Transform::from_row(s * run.hscale, 0.0, 0.0, -s, g.x, run.baseline).post_scale(scale, scale);
+            let slant = if run.italic { s * SLANT } else { 0.0 };
+            let t = Transform::from_row(s * run.hscale, 0.0, slant, -s, g.x, run.baseline).post_scale(scale, scale);
             pm.fill_path(path, &p, FillRule::Winding, t, None);
+            if run.bold {
+                let st = Stroke { width: upem * EMBOLDEN, ..Stroke::default() };
+                pm.stroke_path(path, &p, &st, t, None);
+            }
         }
     }
 }
@@ -75,6 +80,7 @@ pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
                     pm.stroke_path(&path, &paint(*color), &st, ts, None);
                 }
             }
+            Item::Link { .. } => {}
             Item::Rect { x, y, w, h, stroke, fill } => {
                 let Some(rect) = tiny_skia::Rect::from_xywh(*x, *y, *w, *h) else { continue };
                 let path = PathBuilder::from_rect(rect);

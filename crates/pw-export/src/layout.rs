@@ -1,24 +1,27 @@
 //! Layout of the author's layout version: lays out the text (a `pw-model` document) into pages of the common
 //! page format (`pw-page`).
 //!
-//! - Horizontal: `yokogumi`. A5, body text 10pt. Headings in Gothic, body in Mincho
-//! - Manuscript paper: `genko-grid`. 400 characters per sheet (20 characters × 20 lines), B4 landscape
+//! - Horizontal: `yokogumi`. Body text 10pt. Headings in Gothic, body in Mincho. Paper and margins follow the
+//!   document settings (default A5)
+//! - Manuscript paper: `genko-grid`. 400 characters per sheet (20 characters × 20 lines). The paper follows
+//!   the document settings (default B4 landscape)
 //!
-//! Uses the fonts of the running system (the product bundles no fonts).
-//! Character marks (bold, italic, underline and so on) are not reflected in the author's layout version yet.
+//! Uses the fonts of the running system (the product bundles no fonts). Bold and italic are made by
+//! emboldening and slanting the same face (since many Japanese Mincho fonts have no bold or italic faces).
+//! Character marks are not reflected on manuscript paper yet.
 
 use std::sync::{Arc, OnceLock};
 
 use genko_grid::geometry::{Geometry, Paper};
 use genko_grid::{GridSpec, SlotPosition, UnitKind};
-use pw_model::{Block, BlockKind, Document, Mode};
+use pw_model::{Block, BlockKind, Document, MarkKind, Mode, PageSetup};
 use pw_page::system_fonts::{SystemFont, SystemFonts};
 use yokogumi as yk;
 
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.1.0",
+        Mode::Yokogaki => "yokogumi 0.2.0",
         Mode::Genko => "genko-grid 0.1.0",
     }
 }
@@ -89,6 +92,162 @@ fn mm(v: f32) -> f32 {
     v * 72.0 / 25.4
 }
 
+/// A length in units of 0.1mm to pt.
+fn dmm(v: u16) -> f32 {
+    mm(f32::from(v) / 10.0)
+}
+
+/// Turns a document into PDF (from the same layout result as the author's layout version).
+pub fn pdf(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
+    pw_page::write_pdf(&layout(doc, title)?)
+}
+
+/// Character size and line spacing of the body text (pt).
+const BODY_SIZE: f32 = 10.0;
+const BODY_LINE: f32 = 17.5;
+
+/// Characters per line and lines per page for horizontal writing (body text only).
+pub fn yokogaki_capacity(p: PageSetup) -> (u32, u32) {
+    let w = dmm(p.width) - dmm(p.left) - dmm(p.right);
+    let h = dmm(p.height) - dmm(p.top) - dmm(p.bottom);
+    (((w + 0.01) / BODY_SIZE) as u32, ((h + 0.01) / BODY_LINE) as u32)
+}
+
+/// Text area. Makes the width a whole multiple of the character advance and adds half of the rest to the left
+/// and right margins.
+fn page_spec(p: PageSetup) -> yk::PageSpec {
+    let (left, right) = (dmm(p.left), dmm(p.right));
+    let rest = dmm(p.width) - left - right - yokogaki_capacity(p).0 as f32 * BODY_SIZE;
+    yk::PageSpec {
+        width: dmm(p.width),
+        height: dmm(p.height),
+        margin_top: dmm(p.top),
+        margin_bottom: dmm(p.bottom),
+        margin_left: left + rest / 2.0,
+        margin_right: right + rest / 2.0,
+    }
+}
+
+/// Decoration of characters (what does not affect the width in the layout). The tag in `yokogumi` is the
+/// number in the list + 1.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Deco {
+    bold: bool,
+    italic: bool,
+    underline: bool,
+    strike: bool,
+    link: Option<String>,
+    /// Character size of the paragraph (basis for the position and thickness of underlines; not changed by
+    /// superscript and subscript).
+    size: f32,
+}
+
+const LINK_COLOR: pw_page::Color = pw_page::Color(0x2f, 0x43, 0xa3);
+
+/// Size of superscript and subscript, and how far they are raised or lowered (relative to the original
+/// character size).
+const SCRIPT_SCALE: f32 = 0.65;
+const SUPER_RISE: f32 = 0.38;
+const SUB_DROP: f32 = 0.14;
+
+/// Turns ranges with marks into layout ranges (size, raising and lowering) and decorations.
+fn spans(b: &Block, base: yk::TextStyle, decos: &mut Vec<Deco>) -> Vec<yk::Span> {
+    let mut out = Vec::new();
+    let mut at = 0;
+    for seg in crate::flow::segments(b) {
+        let range = at..at + seg.text.len();
+        at = range.end;
+        if seg.kinds.is_empty() || range.is_empty() {
+            continue;
+        }
+        let mut d = Deco { size: base.size, ..Deco::default() };
+        let mut style = base;
+        let mut shift = 0.0;
+        for k in seg.kinds {
+            match k {
+                MarkKind::Bold => d.bold = true,
+                MarkKind::Italic => d.italic = true,
+                MarkKind::Underline => d.underline = true,
+                MarkKind::Strike => d.strike = true,
+                MarkKind::Superscript | MarkKind::Subscript => {
+                    style.size = base.size * SCRIPT_SCALE;
+                    shift = base.size * if *k == MarkKind::Superscript { SUPER_RISE } else { -SUB_DROP };
+                }
+                MarkKind::Link(u) => d.link = Some(u.clone()),
+            }
+        }
+        let tag = match decos.iter().position(|x| *x == d) {
+            Some(i) => i,
+            None => {
+                decos.push(d);
+                decos.len() - 1
+            }
+        } as u32 + 1;
+        out.push(yk::Span { range, style, shift, tag });
+    }
+    out
+}
+
+/// Whether the target may be written as an external link (relative targets within the document cannot be
+/// reached from the page files).
+fn is_external(url: &str) -> bool {
+    let u = url.to_ascii_lowercase();
+    ["https://", "http://", "mailto:"].iter().any(|p| u.starts_with(p))
+}
+
+/// Puts laid-out glyphs into the form placed on the page. Also makes the ranges of underlines, strikethroughs
+/// and links.
+fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], out: &mut Vec<pw_page::Item>) {
+    let deco = |r: &yk::GlyphRun| r.tag.checked_sub(1).and_then(|i| decos.get(i as usize));
+    for (i, r) in runs.iter().enumerate() {
+        let Some(d) = deco(r) else { continue };
+        let (Some(first), Some(last)) = (r.glyphs.first(), r.glyphs.last()) else { continue };
+        // Baseline of the line (before raising and lowering)
+        let base = r.baseline + r.shift;
+        let next = runs.get(i + 1).filter(|n| (n.baseline + n.shift - base).abs() < 0.01);
+        let next_x = next.and_then(|n| n.glyphs.first()).map(|g| g.x);
+        // If the same decoration continues, up to the next character (so that it is not broken by the space
+        // between Japanese and Latin text); otherwise, up to where it does not touch the next character
+        let end = |same: bool| match next_x {
+            Some(x) if same => x,
+            Some(x) => x.min(last.x + last.advance),
+            None => last.x + last.advance,
+        };
+        let next_deco = next.and_then(deco);
+        let x1 = first.x;
+        let color = if d.link.is_some() { LINK_COLOR } else { pw_page::Color::BLACK };
+        let width = d.size * 0.05;
+        if d.underline || d.link.is_some() {
+            let x2 = end(next_deco.is_some_and(|n| n.underline || n.link.is_some()));
+            let y = base + d.size * 0.17;
+            out.push(pw_page::Item::Line { x1, y1: y, x2, y2: y, width, color });
+        }
+        if d.strike {
+            let x2 = end(next_deco.is_some_and(|n| n.strike));
+            let y = r.baseline - r.size * 0.36;
+            out.push(pw_page::Item::Line { x1, y1: y, x2, y2: y, width, color });
+        }
+        if let Some(url) = d.link.as_ref().filter(|u| is_external(u)) {
+            let x2 = end(next_deco.is_some_and(|n| n.link.as_ref() == Some(url)));
+            out.push(pw_page::Item::Link { x: x1, y: base - d.size * 0.88, w: x2 - x1, h: d.size * 1.1, url: url.clone() });
+        }
+    }
+    for r in runs {
+        let d = deco(&r).cloned().unwrap_or_default();
+        out.push(pw_page::Item::Glyphs(pw_page::GlyphRun {
+            font: r.font,
+            size: r.size,
+            color: if d.link.is_some() { LINK_COLOR } else { pw_page::Color::BLACK },
+            baseline: r.baseline,
+            hscale: 1.0,
+            // Do not embolden faces that are already bold, as in headings
+            bold: d.bold && fonts[r.font].weight < 600,
+            italic: d.italic,
+            glyphs: r.glyphs.into_iter().map(|g| pw_page::Glyph { id: g.id, x: g.x, text: g.text }).collect(),
+        }));
+    }
+}
+
 /// List marks (numbered lists count from 1 over consecutive items of the same depth).
 fn markers(blocks: &[Block]) -> Vec<Option<String>> {
     let mut counters: Vec<u32> = Vec::new();
@@ -130,8 +289,8 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let gothic_p = f.gothic_p.as_ref().map_or(gothic, |l| add(l, 700, "sans-serif"));
 
     let body = yk::ParaStyle {
-        text: yk::TextStyle { cjk_font: mincho, latin_font: mincho_p, size: 10.0 },
-        line_height: 17.5,
+        text: yk::TextStyle { cjk_font: mincho, latin_font: mincho_p, size: BODY_SIZE },
+        line_height: BODY_LINE,
         space_before: 0.0,
         space_after: 4.0,
         left_indent: 0.0,
@@ -148,6 +307,7 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         ..body.clone()
     };
     let marks = markers(doc.blocks());
+    let mut decos = Vec::new();
     let paras: Vec<yk::Paragraph> = doc
         .blocks()
         .iter()
@@ -165,6 +325,7 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
             yk::Paragraph {
                 id: Some(b.id.to_string()),
                 // An empty paragraph takes the height of one line too
+                spans: spans(b, style.text, &mut decos),
                 text: if b.text().is_empty() { "\u{3000}".into() } else { b.text().replace('\n', " ") },
                 ruby: Vec::new(),
                 objects: Vec::new(),
@@ -173,43 +334,25 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
             }
         })
         .collect();
-    // Make the width of the text area a whole multiple (33 characters) of the character advance (10pt)
-    let spec = yk::PageSpec {
-        width: mm(148.0),
-        height: mm(210.0),
-        margin_top: mm(18.0),
-        margin_bottom: mm(18.0),
-        margin_left: (mm(148.0) - 330.0) / 2.0,
-        margin_right: (mm(148.0) - 330.0) / 2.0,
-    };
+    let spec = page_spec(doc.page_setup());
     let opts = yk::Options::default();
     let pages = yk::layout(&set, &paras, &spec, &opts);
     let nombre = yk::ParaStyle { line_height: 10.0, justify: false, ..body.clone() };
     let mut out = pw_page::Document { title, fonts: page_fonts, pages: Vec::new() };
     for (i, p) in pages.into_iter().enumerate() {
         let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
-        pg.items.extend(p.runs.into_iter().map(run));
+        place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
         // Page number (bottom center)
-        let np = yk::Paragraph { id: None, text: (i + 1).to_string(), ruby: vec![], objects: vec![], marker: None, style: nombre.clone() };
+        let np = yk::Paragraph { id: None, text: (i + 1).to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: nombre.clone() };
         if let Some(l) = yk::layout_paragraph(&set, &np, f32::MAX / 4.0, &opts).first() {
             let x = (spec.width - l.width) / 2.0;
-            let y = spec.height - spec.margin_bottom + 14.0;
-            pg.items.extend(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs.into_iter().map(run));
+            // Keep it on the paper even when the bottom margin is small
+            let y = (spec.height - spec.margin_bottom + 14.0).min(spec.height - 14.0);
+            place_runs(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs, &decos, &out.fonts, &mut pg.items);
         }
         out.pages.push(pg);
     }
     out
-}
-
-fn run(r: yk::GlyphRun) -> pw_page::Item {
-    pw_page::Item::Glyphs(pw_page::GlyphRun {
-        font: r.font,
-        size: r.size,
-        color: pw_page::Color::BLACK,
-        baseline: r.baseline,
-        hscale: 1.0,
-        glyphs: r.glyphs.into_iter().map(|g| pw_page::Glyph { id: g.id, x: g.x, text: g.text }).collect(),
-    })
 }
 
 fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
@@ -220,7 +363,12 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         .map(|b| genko_grid::Paragraph::new(b.text().replace('\n', "")))
         .collect();
     let laid = genko_grid::layout(&spec, &paras);
-    let geo = Geometry::fit(&spec, Paper::B4_LANDSCAPE, 12.0, 0.4);
+    // The grid is centered on the paper, so match the margin to the widest side
+    let p = doc.page_setup();
+    let mm10 = |v: u16| f64::from(v) / 10.0;
+    let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
+    let margin = mm10(p.top.max(p.bottom).max(p.left).max(p.right).min(p.width.min(p.height) / 3));
+    let geo = Geometry::fit(&spec, paper, margin, 0.4);
     let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
     let font_pt = geo.auto_font_size_pt() as f32;
     let mut out = pw_page::Document { title, ..Default::default() };
@@ -314,5 +462,70 @@ mod tests {
         assert_eq!(p.pages.len(), 1);
         let cells = p.pages[0].items.iter().filter(|i| matches!(i, pw_page::Item::Cell(_))).count();
         assert_eq!(cells, "　吾輩は猫である。名前はまだ無い。".chars().count());
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn decorations_reach_the_page() {
+        use pw_model::Mark;
+        let mut d = doc(&[(BlockKind::Paragraph, "太字と斜めとABC下線とH2Oとリンク")]);
+        let b = d.blocks()[0].clone().with_marks([
+            Mark::new(MarkKind::Bold, 0..2),
+            Mark::new(MarkKind::Italic, 3..5),
+            Mark::new(MarkKind::Underline, 6..11),
+            Mark::new(MarkKind::Subscript, 13..14),
+            Mark::new(MarkKind::Link("https://example.com/".into()), 16..19),
+        ]);
+        d = Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap();
+        let p = layout(&d, "T").unwrap();
+        let items = &p.pages[0].items;
+        let find = |s: &str| {
+            items
+                .iter()
+                .find_map(|i| match i {
+                    pw_page::Item::Glyphs(r) if r.glyphs.iter().map(|g| g.text.as_str()).collect::<String>() == s => Some(r),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("{s} がない"))
+        };
+        assert!(find("太字").bold && !find("太字").italic);
+        assert!(find("斜め").italic && !find("斜め").bold);
+        let (two, h) = (find("2"), find("H"));
+        assert!(two.size < h.size && two.baseline > h.baseline, "下付きは小さく、下げる");
+        // Underlines are unbroken even where Latin and Japanese text are separate glyph runs (even with a
+        // quarter-em space between them)
+        let lines: Vec<(f32, f32)> = items
+            .iter()
+            .filter_map(|i| match i {
+                pw_page::Item::Line { x1, x2, color, .. } if *color == pw_page::Color::BLACK => Some((*x1, *x2)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(lines.len(), 2, "{lines:?}");
+        assert!((lines[0].1 - lines[1].0).abs() < 0.01, "{lines:?}");
+        assert!(items.iter().any(|i| matches!(i, pw_page::Item::Link { url, .. } if url == "https://example.com/")));
+        // Links go into the PDF too
+        let pdf = pdf(&d, "T").unwrap();
+        assert!(pdf.starts_with(b"%PDF-"));
+        assert!(pdf.windows(20).any(|w| w == b"https://example.com/"));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn page_setup_changes_paper() {
+        let mut d = doc(&[(BlockKind::Paragraph, "本文")]);
+        // The default is A5, 33 characters
+        assert_eq!(yokogaki_capacity(d.page_setup()).0, 33);
+        let size = |d: &Document| {
+            let p = layout(d, "T").unwrap();
+            ((p.pages[0].width / 72.0 * 25.4).round(), (p.pages[0].height / 72.0 * 25.4).round())
+        };
+        assert_eq!(size(&d), (148.0, 210.0));
+        d.page = Some(d.page_setup().with_paper("A4").rotated());
+        assert_eq!(size(&d), (297.0, 210.0));
+        d.mode = Mode::Genko;
+        assert_eq!(size(&d), (297.0, 210.0));
+        d.page = None;
+        assert_eq!(size(&d), (364.0, 257.0));
     }
 }
