@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use pw_core::{AiPolicy, Edit, EditKind, EditState, Proposal, Submitted};
+use pw_core::{AiPolicy, Edit, EditKind, EditState, Proposal, ProposalStatus, Submitted};
 use pw_model::{Block, BlockId, BlockKind, Document, Mode, text};
 use schemars::JsonSchema;
 use serde::Deserialize;
@@ -39,8 +39,65 @@ pub struct LogEntry {
     /// The target (document ID, block ID, proposal ID).
     pub target: String,
     pub ok: bool,
-    /// Summary of the result (the reason, if it failed).
-    pub detail: String,
+    /// Kind of result. The UI side turns it into text in the UI language (the English text returned to the AI
+    /// is not shown).
+    pub result: LogResult,
+}
+
+/// The result kept in the activity log.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LogResult {
+    /// Number of open documents.
+    Documents { count: usize },
+    /// Number of blocks for which the outline was returned.
+    Outline { blocks: usize },
+    /// Number of characters returned, and whether there is more.
+    Read { chars: usize, more: bool },
+    /// Number found, and whether it was cut off at the limit.
+    Search { hits: usize, capped: bool },
+    LayoutInfo,
+    /// A proposal was taken.
+    Proposed { id: String, state: Proposed },
+    /// The state of a proposal was returned.
+    Status { id: String, status: ProposalStatus },
+    /// Failed. `message` is the text returned to the AI (English).
+    Failed { reason: FailReason, message: String },
+}
+
+/// What became of a proposal that was taken.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Proposed {
+    /// Waiting for approval by a person.
+    Pending,
+    /// Went into the document by automatic approval.
+    Applied,
+    /// Automatic approval, but the deletion is large, so it waits for confirmation by a person.
+    NeedsConfirmation,
+}
+
+/// Kind of reason for a failure.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FailReason {
+    /// The document is not open.
+    DocumentNotOpen,
+    /// There is no such block.
+    BlockMissing,
+    /// There is no such proposal.
+    ProposalMissing,
+    /// The contents of the call are not valid (an empty search term and so on).
+    BadRequest,
+    /// Lenpitsu refused the proposal (read-only setting, protected block, changed after it was read and so
+    /// on).
+    Refused,
+}
+
+/// Failure of a tool (the text returned to the AI, and the kind kept in the log).
+struct Fail(FailReason, String);
+
+impl Fail {
+    fn bad(message: impl Into<String>) -> Self {
+        Fail(FailReason::BadRequest, message.into())
+    }
 }
 
 /// The side that holds the documents (the application). MCP tools read and write documents through this.
@@ -183,17 +240,16 @@ pub fn run(
     req: &Request,
     nonce: &str,
 ) -> Result<String, String> {
-    let r = dispatch(host, client, req, nonce);
-    let detail = match &r {
-        Ok(s) => s.lines().next().unwrap_or("").chars().take(80).collect(),
-        Err(e) => e.clone(),
+    let (r, result) = match dispatch(host, client, req, nonce) {
+        Ok((text, result)) => (Ok(text), result),
+        Err(Fail(reason, message)) => (Err(message.clone()), LogResult::Failed { reason, message }),
     };
     host.record(LogEntry {
         client: client.to_string(),
         tool: req.tool(),
         target: req.target(),
         ok: r.is_ok(),
-        detail,
+        result,
     });
     r
 }
@@ -203,26 +259,35 @@ fn dispatch(
     client: &str,
     req: &Request,
     nonce: &str,
-) -> Result<String, String> {
+) -> Result<(String, LogResult), Fail> {
     match req {
-        Request::ListDocuments => Ok(list_documents(host)),
-        Request::GetOutline(p) => outline(doc(host, &p.doc_id)?, &p.doc_id, nonce),
+        Request::ListDocuments => {
+            let count = host.documents().len();
+            Ok((list_documents(host), LogResult::Documents { count }))
+        }
+        Request::GetOutline(p) => {
+            let d = doc(host, &p.doc_id)?;
+            let blocks = d.blocks().len().min(OUTLINE_MAX_BLOCKS);
+            Ok((outline(d, &p.doc_id, nonce), LogResult::Outline { blocks }))
+        }
         Request::ReadRange(p) => read_range(doc(host, &p.doc_id)?, p, nonce),
         Request::Search(p) => search(doc(host, &p.doc_id)?, p, nonce),
-        Request::GetLayoutInfo(p) => Ok(layout_info(doc(host, &p.doc_id)?)),
+        Request::GetLayoutInfo(p) => Ok((layout_info(doc(host, &p.doc_id)?), LogResult::LayoutInfo)),
         Request::ProposeEdit(p) => propose(host, client, p),
         Request::GetProposalStatus(p) => {
-            let pr = host
-                .proposal(&p.proposal_id)
-                .ok_or_else(|| format!("proposal {} does not exist", p.proposal_id))?;
-            Ok(proposal_status(&pr))
+            let pr = host.proposal(&p.proposal_id).ok_or_else(|| {
+                Fail(FailReason::ProposalMissing, format!("proposal {} does not exist", p.proposal_id))
+            })?;
+            let result = LogResult::Status { id: pr.id.to_string(), status: pr.status() };
+            Ok((proposal_status(&pr), result))
         }
     }
 }
 
-fn doc<'a>(host: &'a dyn Host, id: &str) -> Result<&'a Document, String> {
-    host.document(id)
-        .ok_or_else(|| format!("document {id} is not open (check the ID with list_documents)"))
+fn doc<'a>(host: &'a dyn Host, id: &str) -> Result<&'a Document, Fail> {
+    host.document(id).ok_or_else(|| {
+        Fail(FailReason::DocumentNotOpen, format!("document {id} is not open (check the ID with list_documents)"))
+    })
 }
 
 fn mode_name(m: Mode) -> &'static str {
@@ -294,7 +359,7 @@ fn total_chars(d: &Document) -> usize {
     d.blocks().iter().map(|b| b.len()).sum()
 }
 
-fn outline(d: &Document, doc_id: &str, nonce: &str) -> Result<String, String> {
+fn outline(d: &Document, doc_id: &str, nonce: &str) -> String {
     let mut s = format!(
         "document {doc_id}, rev {}, blocks {}, characters {}\n",
         d.rev(),
@@ -333,16 +398,16 @@ fn outline(d: &Document, doc_id: &str, nonce: &str) -> Result<String, String> {
         );
     }
     s.push_str(&fenced(nonce, &body));
-    Ok(s)
+    s
 }
 
-fn find_block(d: &Document, id: &str) -> Result<usize, String> {
-    BlockId::new(id)
-        .and_then(|b| d.index_of(&b))
-        .ok_or_else(|| format!("block {id} does not exist (check the ID with get_outline)"))
+fn find_block(d: &Document, id: &str) -> Result<usize, Fail> {
+    BlockId::new(id).and_then(|b| d.index_of(&b)).ok_or_else(|| {
+        Fail(FailReason::BlockMissing, format!("block {id} does not exist (check the ID with get_outline)"))
+    })
 }
 
-fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<String, String> {
+fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<(String, LogResult), Fail> {
     let from = match &p.from_id {
         Some(id) => find_block(d, id)?,
         None => 0,
@@ -352,7 +417,7 @@ fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<String, 
         None => d.blocks().len() - 1,
     };
     if to < from {
-        return Err("to_id comes before from_id".into());
+        return Err(Fail::bad("to_id comes before from_id"));
     }
     let max = p
         .max_chars
@@ -377,21 +442,22 @@ fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<String, 
     }
     let mut s = format!("rev {}, {} characters\n", d.rev(), used);
     s.push_str(&fenced(nonce, &body));
+    let result = LogResult::Read { chars: used, more: next.is_some() };
     match next {
         Some(id) => {
             let _ = writeln!(s, "next_id: {id} (read on with from_id = this ID)");
         }
         None => s.push_str("(returned up to the end of the range)\n"),
     }
-    Ok(s)
+    Ok((s, result))
 }
 
-fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<String, String> {
+fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<(String, LogResult), Fail> {
     if p.query.is_empty() {
-        return Err("query is empty".into());
+        return Err(Fail::bad("query is empty"));
     }
     let re = if p.regex {
-        Some(regex::Regex::new(&p.query).map_err(|e| format!("invalid regular expression: {e}"))?)
+        Some(regex::Regex::new(&p.query).map_err(|e| Fail::bad(format!("invalid regular expression: {e}")))?)
     } else {
         None
     };
@@ -434,7 +500,7 @@ fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<String, String>
         s.push_str("Each line: [ID] …20 characters before⟦match⟧20 characters after…\n");
         s.push_str(&fenced(nonce, &body));
     }
-    Ok(s)
+    Ok((s, LogResult::Search { hits, capped: more }))
 }
 
 fn layout_info(d: &Document) -> String {
@@ -452,9 +518,9 @@ fn layout_info(d: &Document) -> String {
     )
 }
 
-fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, String> {
+fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, Fail> {
     if p.edits.is_empty() {
-        return Err("edits is empty".into());
+        return Err(Fail::bad("edits is empty"));
     }
     p.edits
         .iter()
@@ -465,23 +531,26 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, String>
                 "insert_after" => EditKind::InsertAfter,
                 "delete" => EditKind::Delete,
                 o => {
-                    return Err(format!(
+                    return Err(Fail::bad(format!(
                         "edit {}: op \"{o}\" is not allowed (use replace, insert_after or delete)",
                         i + 1
-                    ));
+                    )));
                 }
             };
             let target = BlockId::new(e.target_id.clone())
                 .filter(|id| d.block(id).is_some())
                 .ok_or_else(|| {
-                    format!(
-                        "edit {}: target {} does not exist (check the ID with get_outline)",
-                        i + 1,
-                        e.target_id
+                    Fail(
+                        FailReason::BlockMissing,
+                        format!(
+                            "edit {}: target {} does not exist (check the ID with get_outline)",
+                            i + 1,
+                            e.target_id
+                        ),
                     )
                 })?;
             if kind == EditKind::InsertAfter && e.text.is_empty() {
-                return Err(format!("edit {}: insert_after has no text", i + 1));
+                return Err(Fail::bad(format!("edit {}: insert_after has no text", i + 1)));
             }
             Ok(Edit {
                 target,
@@ -492,7 +561,7 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, String>
         .collect()
 }
 
-fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams) -> Result<String, String> {
+fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams) -> Result<(String, LogResult), Fail> {
     let d = doc(host, &p.doc_id)?;
     let edits = parse_edits(d, p)?;
     // Summary of the diff attached to the result (from the text at the time of the proposal)
@@ -542,7 +611,14 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams) -> Result<S
         };
         lines.push(line);
     }
-    let r = host.propose(&p.doc_id, client, p.base_rev, edits, &p.summary, &p.reason)?;
+    let r = host
+        .propose(&p.doc_id, client, p.base_rev, edits, &p.summary, &p.reason)
+        .map_err(|e| Fail(FailReason::Refused, e))?;
+    let state = match &r {
+        Submitted::Pending(_) => Proposed::Pending,
+        Submitted::Applied(_) => Proposed::Applied,
+        Submitted::NeedsConfirmation(_) => Proposed::NeedsConfirmation,
+    };
     let status = match &r {
         Submitted::Pending(_) => {
             "pending (waiting for the human to approve; check the result with get_proposal_status)"
@@ -557,7 +633,7 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams) -> Result<S
         s.push_str(&l);
         s.push('\n');
     }
-    Ok(s)
+    Ok((s, LogResult::Proposed { id: r.id().to_string(), state }))
 }
 
 fn proposal_status(p: &Proposal) -> String {
@@ -752,6 +828,11 @@ pub(crate) mod tests {
         assert!(start < inj && inj < end);
         assert_eq!(h.log.len(), 2);
         assert_eq!(h.log[1].tool, "read_range");
+        // The log keeps the kind of result, not the text returned to the AI (so that it can be shown in the
+        // UI language)
+        assert_eq!(h.log[0].result, LogResult::Outline { blocks: h.session.doc().blocks().len() });
+        let chars = h.session.doc().blocks().iter().map(|b| b.len()).sum();
+        assert_eq!(h.log[1].result, LogResult::Read { chars, more: false });
     }
 
     #[test]
@@ -906,6 +987,14 @@ pub(crate) mod tests {
         .unwrap();
         assert!(s.contains("status: rejected"), "{s}");
         assert!(s.contains("human comment: 晴れのままで"), "{s}");
+        let results: Vec<_> = h.log.iter().map(|l| l.result.clone()).collect();
+        assert_eq!(
+            results,
+            [
+                LogResult::Proposed { id: "pr_1".into(), state: Proposed::Pending },
+                LogResult::Status { id: "pr_1".into(), status: ProposalStatus::Rejected },
+            ]
+        );
         // Automatic approval
         h.policy = AiPolicy::Auto;
         let r = run(
@@ -927,6 +1016,7 @@ pub(crate) mod tests {
         .unwrap();
         assert!(r.contains("status: applied"), "{r}");
         assert_eq!(h.session.doc().blocks()[2].text(), "追記");
+        assert!(matches!(h.log.last().unwrap().result, LogResult::Proposed { state: Proposed::Applied, .. }));
     }
 
     #[test]
@@ -953,5 +1043,31 @@ pub(crate) mod tests {
         assert!(e.contains("op \"rewrite\""), "{e}");
         let e = run(&mut h, "c", &p("replace", "p-none".into()), "N").unwrap_err();
         assert!(e.contains("p-none"), "{e}");
+        let st = run(&mut h, "c", &Request::GetProposalStatus(ProposalParams { proposal_id: "pr_9".into() }), "N");
+        assert!(st.is_err());
+        let doc = run(&mut h, "c", &Request::GetLayoutInfo(DocParams { doc_id: "doc-9".into() }), "N");
+        assert!(doc.is_err());
+        // The kind of failure, and the text returned to the AI (shown when the pointer is over it)
+        let reasons: Vec<_> = h
+            .log
+            .iter()
+            .map(|l| match &l.result {
+                LogResult::Failed { reason, message } => {
+                    assert!(!l.ok && !message.is_empty());
+                    *reason
+                }
+                other => panic!("{other:?}"),
+            })
+            .collect();
+        assert_eq!(
+            reasons,
+            [
+                FailReason::Refused,
+                FailReason::BadRequest,
+                FailReason::BlockMissing,
+                FailReason::ProposalMissing,
+                FailReason::DocumentNotOpen,
+            ]
+        );
     }
 }

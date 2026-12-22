@@ -56,8 +56,8 @@ impl Host for H {
     }
     fn record(&mut self, e: pw_mcp::LogEntry) {
         println!(
-            "呼び出し: {} {} {} ok={} {}",
-            e.client, e.tool, e.target, e.ok, e.detail
+            "呼び出し: {} {} {} ok={} {:?}",
+            e.client, e.tool, e.target, e.ok, e.result
         );
     }
 }

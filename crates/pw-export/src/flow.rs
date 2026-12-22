@@ -23,7 +23,7 @@ pub struct Chapter {
 }
 
 /// Splits a document into chapters and turns them into XHTML.
-pub fn chapters(doc: &Document) -> Vec<Chapter> {
+pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
     let mut groups: Vec<Vec<&Block>> = Vec::new();
     for b in doc.blocks() {
         if groups.is_empty() || (b.kind() == BlockKind::Heading(1) && !groups.last().is_some_and(|g| g.is_empty())) {
@@ -31,7 +31,6 @@ pub fn chapters(doc: &Document) -> Vec<Chapter> {
         }
         groups.last_mut().expect("直前に足した").push(b);
     }
-    let title = if doc.meta.title.is_empty() { "無題" } else { doc.meta.title.as_str() };
     groups
         .iter()
         .enumerate()
@@ -516,7 +515,7 @@ mod tests {
     #[test]
     fn round_trip_keeps_blocks_ids_and_marks() {
         let d = doc();
-        let chs = chapters(&d);
+        let chs = chapters(&d, "T");
         assert_eq!(chs.len(), 2);
         assert_eq!(chs[0].label, "はじめに");
         assert_eq!(chs[1].href, "text/ch-002.xhtml");
@@ -536,7 +535,7 @@ mod tests {
 
     #[test]
     fn nested_list_is_valid_nesting() {
-        let x = &chapters(&doc())[0].xhtml;
+        let x = &chapters(&doc(), "T")[0].xhtml;
         // A nested ul goes inside the li of its parent
         let i = x.find(">一<").unwrap();
         let tail = &x[i..];

@@ -48,6 +48,14 @@ fn main() {
         h.run_steps(3);
         save(&mut h, &dir, &format!("{tag}-language.png"));
 
+        // Document format settings
+        let mut h = harness(App::new(sample_document(), None));
+        h.state_mut().ribbon_mut().set_active_tab("layout");
+        let ctx = h.ctx.clone();
+        h.state_mut().run(pw_core::command::ids::DOCUMENT_FORMAT, &ctx);
+        h.run_steps(3);
+        save(&mut h, &dir, &format!("{tag}-format.png"));
+
         // Connecting AI (only reads the state of the clients installed on this PC; does not rewrite settings)
         let mut app = App::new(sample_document(), None);
         app.show_connect_window();

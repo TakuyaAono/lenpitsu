@@ -20,7 +20,7 @@ pub mod server;
 pub mod tools;
 
 pub use server::{Bridge, Call, DocServer, Wake};
-pub use tools::{DocEntry, Host, LogEntry, Request};
+pub use tools::{DocEntry, FailReason, Host, LogEntry, LogResult, Proposed, Request};
 
 /// State of listening (shown on screen).
 #[derive(Clone, Debug, PartialEq, Eq)]

@@ -124,6 +124,7 @@ pub fn default_tabs() -> Vec<Tab> {
                         s(ids::EXPORT_DOCX),
                         s(ids::EXPORT_MD),
                         s(ids::EXPORT_EPUB_FIXED),
+                        s(ids::EXPORT_EPUB_REFLOW),
                     ],
                 ),
                 g("group-file-print", vec![l(ids::PRINT)]),
@@ -213,6 +214,7 @@ pub fn default_tabs() -> Vec<Tab> {
                     vec![l(ids::YOKOGAKI), l(ids::GENKO), s(ids::GRID)],
                 ),
                 g("group-layout-columns", vec![l(ids::COLUMNS)]),
+                g("group-layout-document", vec![l(ids::DOCUMENT_FORMAT)]),
             ],
         ),
         tab(

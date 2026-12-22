@@ -3,10 +3,11 @@
 //! By default it contains both versions: the author's layout version (`layout/package.opf`, fixed layout,
 //! first in the container) and the reflowable version (`flow/package.xml`, the manuscript). The author's
 //! layout version is laid out again only when the flow_hash of the reflowable version changed
-//! ([`LayoutCache`]). Autosave and the like write only the reflowable version ([`SaveOptions::reflow_only`]).
-//! On reading, the reflowable version is used if there is one, otherwise the first rendition. Information
-//! specific to the application (protected blocks, AI permission, layout mode) goes into
-//! `postword/manifest.json`.
+//! ([`LayoutCache`]). Autosave and the like write only the reflowable version ([`SaveOptions::draft`]). When
+//! the user chose reflowable too, only the reflowable version is written, and the choice is kept in the
+//! manifest ([`SaveOptions::reflow_only`]). On reading, the reflowable version is used if there is one,
+//! otherwise the first rendition. Information specific to the application (protected blocks, AI permission,
+//! layout mode) goes into `postword/manifest.json`.
 
 use std::io::Cursor;
 
@@ -48,6 +49,10 @@ pub struct AppManifest {
     /// The engine and version that laid out the author's layout version (empty if there is no such version).
     #[serde(default)]
     pub layout_engine: String,
+    /// The user chose to save the reflowable version only. Stays false when only autosave wrote just the
+    /// reflowable version.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reflow_only: bool,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
@@ -58,10 +63,20 @@ pub struct AppManifest {
 pub struct SaveOptions {
     pub app_version: String,
     pub ai_policy: Option<String>,
-    /// Write only the reflowable version (for autosave, or when the user chose reflowable). The default is
-    /// both versions.
+    /// The user chose the reflowable version only (the default is both versions). Only the reflowable version
+    /// is written, and the choice is kept in the manifest (so that it is saved in the same form after
+    /// reopening).
     pub reflow_only: bool,
+    /// A draft, such as autosave. Writes only the reflowable version whatever form was chosen (no layout
+    /// while typing). The manifest still records `reflow_only`.
+    pub draft: bool,
+    /// Title for a document without one (in the document language, not the UI language). If empty,
+    /// [`UNTITLED`].
+    pub untitled: String,
 }
+
+/// Title when there is neither a title nor [`SaveOptions::untitled`].
+pub const UNTITLED: &str = "Untitled";
 
 /// The laid-out author's layout version (reused in the next save if the flow_hash is the same).
 #[derive(Clone, Debug, Default)]
@@ -102,7 +117,7 @@ impl LayoutCache {
 /// Lays out the author's layout version.
 fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str) -> Result<BuiltLayout, String> {
     use frame_xhtml as fx;
-    let pages = crate::layout::layout(doc)?;
+    let pages = crate::layout::layout(doc, title)?;
     let frame_pages = pw_page::to_frame_pages(&pages);
     let fonts = pw_page::epub_fonts(&pages, pw_page::FontEmbedding::Reference, "../../shared/fonts/");
     let mut pkg = Package::new(&doc.meta.identifier, title, lang, "");
@@ -163,6 +178,17 @@ pub struct Loaded {
     /// The author's layout version of the file (only if unchanged since it was made from the text; reused in
     /// the next save if the text does not change).
     pub layout: LayoutCache,
+    /// Whether the file has a fixed-layout version (including those made by other tools). If not, it is an
+    /// EPUB with only the reflowable version.
+    pub has_fixed: bool,
+}
+
+/// Whether the rendition is fixed layout.
+fn is_fixed(rf: &Rootfile, p: &Package) -> bool {
+    match rf.selection.layout.as_deref() {
+        Some(l) => l == "pre-paginated",
+        None => p.meta_value("rendition:layout") == Some("pre-paginated"),
+    }
 }
 
 /// Takes over the author's layout version of the file, only when the text (reflowable version) is as it was
@@ -216,12 +242,16 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         doc.meta.identifier = new_uuid_urn();
     }
     let doc = &*doc;
-    let title = if doc.meta.title.is_empty() { "無題".to_string() } else { doc.meta.title.clone() };
+    let title = match (doc.meta.title.is_empty(), opts.untitled.is_empty()) {
+        (false, _) => doc.meta.title.clone(),
+        (true, false) => opts.untitled.clone(),
+        (true, true) => UNTITLED.to_string(),
+    };
     let lang = if doc.meta.language.is_empty() { "ja".to_string() } else { doc.meta.language.clone() };
     let modified = utc_now();
     let rtl = doc.mode == Mode::Genko;
 
-    let chapters = flow::chapters(doc);
+    let chapters = flow::chapters(doc, &title);
     let css = theme_css(doc.mode);
     let mut pkg = Package::new(&doc.meta.identifier, &title, &lang, &modified);
     if !doc.meta.author.is_empty() {
@@ -254,7 +284,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
 
     // The author's layout version
     let mut layout_rootfile = None;
-    if !opts.reflow_only {
+    if !opts.reflow_only && !opts.draft {
         let fresh = cache
             .built
             .as_ref()
@@ -289,6 +319,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         layout_engine,
         flow_hash,
         ai_policy: opts.ai_policy.clone(),
+        reflow_only: opts.reflow_only,
         protected_ids: doc
             .blocks()
             .iter()
@@ -355,6 +386,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
             }
         }
     }
+    let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
     let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
     doc.meta.title = pkg.title.clone();
@@ -365,7 +397,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         Some("genko") => Mode::Genko,
         _ => Mode::Yokogaki,
     };
-    Ok(Loaded { doc, manifest, notes, layout })
+    Ok(Loaded { doc, manifest, notes, layout, has_fixed })
 }
 
 fn theme_css(mode: Mode) -> String {
@@ -458,7 +490,7 @@ mod tests {
     #[test]
     fn save_and_load_round_trip() {
         let mut d = doc();
-        let bytes = save(&mut d, &SaveOptions { app_version: "0.1.0".into(), ai_policy: Some("auto".into()), reflow_only: false }).unwrap();
+        let bytes = save(&mut d, &SaveOptions { app_version: "0.1.0".into(), ai_policy: Some("auto".into()), ..SaveOptions::default() }).unwrap();
         assert!(d.meta.identifier.starts_with("urn:uuid:"), "{}", d.meta.identifier);
         let l = load(&bytes).unwrap();
         assert_eq!(l.doc.meta.title, "保存の確認");
@@ -475,6 +507,21 @@ mod tests {
         let id = d.meta.identifier.clone();
         save(&mut d, &SaveOptions::default()).unwrap();
         assert_eq!(d.meta.identifier, id);
+    }
+
+    /// The title of a document without one comes from the save options (looked up in the document language).
+    /// English if there is neither.
+    #[test]
+    fn untitled_document_gets_the_given_title() {
+        let mut d = doc();
+        d.meta.title.clear();
+        let opts = SaveOptions { untitled: "Sans titre".into(), ..SaveOptions::default() };
+        let l = load(&save(&mut d, &opts).unwrap()).unwrap();
+        assert_eq!(l.doc.meta.title, "Sans titre");
+        let mut d = doc();
+        d.meta.title.clear();
+        let l = load(&save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap()).unwrap();
+        assert_eq!(l.doc.meta.title, UNTITLED);
     }
 
     #[test]
@@ -547,6 +594,8 @@ mod tests {
         // Nothing is taken over from a file with only the reflowable version
         let reflow = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
         assert!(!load(&reflow).unwrap().layout.is_loaded());
+        assert!(!load(&reflow).unwrap().has_fixed);
+        assert!(load(&bytes).unwrap().has_fixed);
     }
 
     #[test]

@@ -85,6 +85,8 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Ole",
     "Win32_System_Variant",
     "Win32_UI_Input_Ime",
+    "Win32_UI_Shell",
+    "Win32_UI_Shell_Common",
     "Win32_UI_TextServices",
 ] }
 # #[implement] of windows needs windows-core as a direct dependency (MIT OR Apache-2.0)

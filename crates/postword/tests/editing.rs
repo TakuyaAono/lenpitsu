@@ -235,6 +235,221 @@ fn save_and_open_round_trip() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A document set by the user to the reflowable version only is saved that way, and keeps the same form after
+/// reopening.
+#[test]
+fn reflow_only_choice_is_saved_and_kept() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-reflow-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("リフロー.epub");
+    let mut h = harness();
+    text(&mut h, "リフロー版だけで保存する");
+    assert!(!h.state().reflow_only(), "既定は 2 版同梱");
+    // Choose in the "Document format settings" window
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::DOCUMENT_FORMAT, &ctx);
+    h.run_steps(2);
+    h.get_by_label("リフロー（リフロー版だけ）").click();
+    h.run_steps(2);
+    assert!(h.state().reflow_only());
+    h.state_mut().save_to(&path).unwrap();
+    let l = pw_export::load(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(l.manifest.as_ref().unwrap().reflow_only);
+    assert!(l.manifest.as_ref().unwrap().layout_built_from.is_empty(), "筆者レイアウト版を入れない");
+    assert!(!l.layout.is_loaded());
+    // The chosen format is remembered after reopening. A new document goes back to the default
+    h.state_mut().replace_document(Document::new(), None);
+    assert!(!h.state().reflow_only());
+    h.state_mut().open_path(&path);
+    h.run_steps(1);
+    assert!(h.state().reflow_only());
+    assert_eq!(plain(&h), "リフロー版だけで保存する");
+    // Switching to fixed and saving gives both versions
+    h.get_by_label("固定（2 版同梱: 筆者レイアウトとリフロー）").click();
+    h.run_steps(2);
+    assert!(!h.state().reflow_only());
+    h.state_mut().save_to(&path).unwrap();
+    let l = pw_export::load(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(!l.manifest.unwrap().reflow_only);
+    assert!(l.layout.is_loaded(), "筆者レイアウト版も入る");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Removes the files matching `drop` from the zip of an EPUB and rewrites contents with `edit` (stands in for
+/// an EPUB made by another tool).
+fn rewrite_epub(bytes: &[u8], drop: &str, edit: impl Fn(&str, String) -> String) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut src = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..src.len() {
+        let mut f = src.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        if name == drop {
+            continue;
+        }
+        let mut text = String::new();
+        f.read_to_string(&mut text).unwrap();
+        let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+        out.start_file(&name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+        out.write_all(edit(&name, text).as_bytes()).unwrap();
+    }
+    out.finish().unwrap().into_inner()
+}
+
+/// An EPUB with only a reflowable version stays reflowable even if another tool made it (no record by
+/// Lenpitsu). The fixed version goes in only when the user switches to fixed and saves.
+#[test]
+fn foreign_reflow_epub_stays_reflow() {
+    let root = std::env::temp_dir().join(format!("lenpitsu-foreign-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let path = root.join("よそ.epub");
+    let mut d = Document::new();
+    d.meta.title = "よそ".into();
+    let opts = pw_export::SaveOptions { reflow_only: true, ..Default::default() };
+    let bytes = pw_export::save(&mut d, &opts).unwrap();
+    std::fs::write(&path, rewrite_epub(&bytes, "postword/manifest.json", |_, t| t)).unwrap();
+    let load = || pw_export::load(&std::fs::read(&path).unwrap()).unwrap();
+    assert!(load().manifest.is_none());
+
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.join("autosave")));
+    h.state_mut().open_path(&path);
+    h.run_steps(1);
+    assert!(h.state().reflow_only());
+    assert!(!h.state().is_dirty(), "開いただけでは変更にならない");
+    text(&mut h, "書き足し");
+    // Autosaving does not change the chosen format
+    let auto = h.state_mut().autosave_now().unwrap();
+    assert!(pw_export::load(&std::fs::read(&auto).unwrap()).unwrap().manifest.unwrap().reflow_only);
+    assert!(h.state().reflow_only());
+    // The form is kept through open → save → reopen
+    h.state_mut().save_to(&path).unwrap();
+    assert!(!load().has_fixed);
+    h.state_mut().open_path(&path);
+    assert!(h.state().reflow_only());
+    // Only switching to fixed and saving gives both versions
+    h.state_mut().set_reflow_only(false);
+    assert!(h.state().is_dirty(), "形を変えたら保存していない変更");
+    assert!(!load().has_fixed, "保存するまでファイルは変わらない");
+    h.state_mut().save_to(&path).unwrap();
+    assert!(!h.state().is_dirty());
+    assert!(load().has_fixed);
+    h.state_mut().open_path(&path);
+    assert!(!h.state().reflow_only());
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The format chosen in the save dialog also goes into the document format settings. Unchanged if saving
+/// fails.
+#[test]
+fn save_as_choice_updates_document_format() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-saveas-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("別名.epub");
+    let mut h = harness();
+    text(&mut h, "形を選ぶ");
+    assert!(!h.state_mut().save_as(&dir.join("ないフォルダ").join("x.epub"), true));
+    assert!(!h.state().reflow_only(), "保存できなければ設定も変えない");
+    assert!(h.state().is_dirty());
+    assert!(h.state_mut().save_as(&path, true));
+    assert!(h.state().format().reflow_only);
+    assert!(!h.state().is_dirty());
+    assert!(!pw_export::load(&std::fs::read(&path).unwrap()).unwrap().has_fixed);
+    assert!(h.state_mut().save_as(&path, false));
+    assert!(!h.state().format().reflow_only);
+    assert!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().has_fixed);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The language of an opened document is `dc:language`, or else that of the OS locale. It can be changed in
+/// the document format settings and saved.
+#[test]
+fn document_language_is_kept_and_can_be_changed() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-language-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("言語.epub");
+    let mut d = Document::new();
+    d.meta.title = "言語".into();
+    d.meta.language = "fr".into();
+    let bytes = pw_export::save(&mut d, &Default::default()).unwrap();
+    std::fs::write(&path, &bytes).unwrap();
+    let mut h = harness();
+    h.state_mut().open_path(&path);
+    assert_eq!(h.state().format().language, "fr");
+    assert!(!h.state_mut().set_document_language("言語"), "言語タグでないものは受けない");
+    assert!(!h.state().is_dirty());
+    assert!(h.state_mut().set_document_language("EN"));
+    assert!(h.state().is_dirty());
+    h.state_mut().save_to(&path).unwrap();
+    let saved = std::fs::read(&path).unwrap();
+    assert_eq!(pw_export::load(&saved).unwrap().doc.meta.language, "en");
+    // The author's layout version is laid out again in the new language too
+    let mut z = zip::ZipArchive::new(std::io::Cursor::new(&saved[..])).unwrap();
+    let mut page = String::new();
+    std::io::Read::read_to_string(&mut z.by_name("layout/page-0001.xhtml").unwrap(), &mut page).unwrap();
+    assert!(page.contains("lang=\"en\""), "{page}");
+    // If not specified, the language of the OS locale
+    let none = rewrite_epub(&bytes, "", |_, t| t.replace("<dc:language>fr</dc:language>", ""));
+    std::fs::write(&path, none).unwrap();
+    h.state_mut().open_path(&path);
+    assert_eq!(h.state().format().language, postword::lang::default_document_language());
+    assert!(!h.state().is_dirty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Export makes only the copy reflowable. The destination, format and saved state of the current document do
+/// not change.
+#[test]
+fn export_reflow_writes_a_copy() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-export-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("本体.epub");
+    let copy = dir.join("写し.epub");
+    let mut h = harness();
+    text(&mut h, "書き出しの確認");
+    h.state_mut().save_to(&path).unwrap();
+    // A document without a title takes the file name as its title on the first save ("Untitled" is not
+    // written)
+    assert_eq!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().doc.meta.title, "本体");
+    h.state_mut().open_path(&path);
+    h.run_steps(1);
+    text(&mut h, "。");
+    assert!(h.state().is_dirty());
+    h.state_mut().export_reflow(&copy).unwrap();
+    let l = pw_export::load(&std::fs::read(&copy).unwrap()).unwrap();
+    assert!(l.manifest.unwrap().reflow_only);
+    assert!(!l.layout.is_loaded());
+    assert_eq!(l.doc.plain_text(), "。書き出しの確認", "保存していない変更も写しに入る（開き直すとキャレットは先頭）");
+    assert_eq!(l.doc.meta.title, "本体", "題名は文書の題名（ファイル名）のまま");
+    assert_eq!(h.state().path(), Some(path.as_path()));
+    assert!(h.state().is_dirty(), "書き出しは保存ではない");
+    assert!(!h.state().reflow_only());
+    // The main file still has both versions
+    assert!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().layout.is_loaded());
+    // It does not export over the main file
+    assert!(h.state_mut().export_reflow(&path).is_err());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// An autosave always has only the reflowable version, but does not count as the user's choice (saving after
+/// recovery goes back to both versions).
+#[test]
+fn autosave_does_not_count_as_choosing_reflow() {
+    let root = std::env::temp_dir().join(format!("pw-autosave-form-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    text(&mut h, "下書き");
+    let file = h.state_mut().autosave_now().unwrap();
+    let l = pw_export::load(&std::fs::read(&file).unwrap()).unwrap();
+    assert!(!l.layout.is_loaded(), "自動保存は組版しない");
+    assert!(!l.manifest.unwrap().reflow_only);
+    h.state_mut().set_reflow_only(true);
+    let file = h.state_mut().autosave_now().unwrap();
+    assert!(pw_export::load(&std::fs::read(&file).unwrap()).unwrap().manifest.unwrap().reflow_only);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 #[test]
 fn new_document_asks_to_save_changes() {
     let mut h = harness();

@@ -45,6 +45,10 @@ cmd-file-export_epub_fixed = Write out fixed EPUB
     .icon = E
     .tip = Create an EPUB with only the author layout
     .aliases = Export|Fixed layout
+cmd-file-export_epub_reflow = Write out reflowable EPUB
+    .icon = R
+    .tip = Create a separate EPUB with only the reflowable rendition (where and how this document is saved does not change)
+    .aliases = Export|Reflow|Reflowable|リフロー
 cmd-file-print = Print out
     .icon = Pr
     .tip = Print the document
@@ -337,6 +341,7 @@ group-design-styles = Styles
 group-layout-page = Page
 group-layout-direction = Writing direction
 group-layout-columns = Columns
+group-layout-document = Document
 group-review-proposals = AI proposals
 group-review-writing = Writing
 group-ai-connect = Connection
@@ -460,6 +465,40 @@ state-stale = Out of date
     .edit = Out of date (the target was changed by hand)
 state-partial = Partly accepted
 state-reverted = Rolled back
+# Result column of the activity record (built from the kind of result, not from the text returned to the AI)
+log-documents = { $count ->
+    [one] { $count } open document
+   *[other] { $count } open documents
+}
+log-outline = { $count ->
+    [one] Outline ({ $count } block)
+   *[other] Outline ({ $count } blocks)
+}
+log-read = { $count ->
+    [one] Read { $count } character
+   *[other] Read { $count } characters
+}
+log-read-more = { $count ->
+    [one] Read { $count } character (more follows)
+   *[other] Read { $count } characters (more follows)
+}
+log-search = { $count ->
+    [one] { $count } match
+   *[other] { $count } matches
+}
+log-search-capped = { $count } matches (stopped at the limit)
+log-layout = Layout information
+log-proposed-pending = Proposal { $id } (waiting for approval)
+log-proposed-applied = Proposal { $id } (applied automatically)
+log-proposed-confirm = Proposal { $id } (large deletion, waiting for confirmation)
+log-status = Proposal { $id }: { $state }
+log-failed-not-open = Failed: that document is not open
+log-failed-no-block = Failed: the target block does not exist
+log-failed-no-proposal = Failed: that proposal does not exist
+log-failed-bad-request = Failed: the request was not valid
+log-failed-refused = Refused (read-only permission, a protected block, a change after reading, etc.)
+# Shown when hovering over a failed line. $text is the English text returned to the AI
+log-sent-to-ai = Returned to the AI: { $text }
 edit-replace = Replace
 edit-insert = Insert
 edit-delete = Delete
@@ -472,6 +511,9 @@ block-numbered = numbered item
 ## Files
 
 file-filter-epub = EPUB (Lenpitsu document)
+# "Save as type" in the save dialog
+file-type-both = EPUB (both: author layout and reflowable)
+file-type-reflow = EPUB (reflowable only)
 file-opened = Opened: { $path }
 file-opened-skipped = { " " }(skipped elements that cannot be read: { $elements })
 file-open-failed = Cannot open: { $error }
@@ -480,6 +522,10 @@ file-saved-pages = { " " }({ $count ->
     [one] { $count } author-layout page
    *[other] { $count } author-layout pages
 })
+file-saved-reflow-only = { " " }(reflowable only)
+file-exported = Written out: { $path }
+file-export-failed = Cannot write out: { $error }
+file-export-onto-self = Cannot write out over the file this document is saved in. Choose another name
 file-save-failed = Cannot save: { $error }
 confirm-before-new = Save before starting a new document?
 confirm-before-open = Save before opening another file?
@@ -575,6 +621,13 @@ language-files-note = To add a language, put its language files (.ftl) in { $pat
 language-changed = Display language set to { $tag }
 language-save-failed = Cannot save the settings (the language was changed): { $error }
 language-item = { $name } ({ $tag })
+language-file-problems = There are problems in the language files you added:
+# $count is the number of errors. The parts with errors are skipped; the other lines are used
+language-file-syntax = { $path }: { $count ->
+    [one] { $count } syntax error (that part is not used)
+   *[other] { $count } syntax errors (those parts are not used)
+}
+language-file-unreadable = { $problem }
 
 ## Saving and opening (lower layer)
 export-xhtml-unreadable = Cannot read the XHTML: { $error }
@@ -591,3 +644,23 @@ rendition-reflow = Reflowable
 ## Connecting AI (listening failed)
 connect-pipe-in-use = A pipe with the same name already exists (Lenpitsu may be running twice)
 connect-port-in-use = Port { $port } is used by another program
+
+## Document format settings
+
+cmd-layout-document_format = Document format
+    .icon = Df
+    .tip = Choose how this document is saved (both renditions, or reflowable only) and the language of the document
+    .aliases = Reflow|Reflowable|Fixed layout|Save format|Document language|Set proofing language|リフロー
+document-format-title = Document format
+document-format-form = Saved form
+document-format-both = Fixed (both: author layout and reflowable)
+    .note = Keeps the page design as the author intended. The reflowable rendition is included too
+document-format-reflow = Reflowable (reflowable only)
+    .note = The page design is not included. The text flows to fit the reader's screen
+document-format-language = Document language
+document-format-language-note = E-book readers use it for reading aloud, choosing glyphs and so on. It is separate from the display language.
+document-format-language-item = { $name } ({ $tag })
+document-format-other = Another language (language tag):
+document-format-use = Use this language
+document-format-bad-tag = This is not a language tag (examples: fr, pt-BR)
+document-format-saved-next = Changes go into the file the next time you save.

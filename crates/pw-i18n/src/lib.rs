@@ -385,5 +385,57 @@ pub fn system_language() -> Option<String> {
     }
 }
 
+/// Language of the OS locale (on Windows, the regional format of "Language & region"; a setting separate from
+/// the display language). Used as the language of new documents. `None` if it cannot be obtained. Not read
+/// yet on systems other than Windows (to be added here when supported).
+pub fn system_locale_language() -> Option<String> {
+    #[cfg(windows)]
+    {
+        use windows::Win32::Globalization::GetUserDefaultLocaleName;
+        // LOCALE_NAME_MAX_LENGTH
+        let mut buf = [0u16; 85];
+        // SAFETY: writes into an area of fixed length. The return value is the length including the final 0
+        // (0 on failure)
+        let n = unsafe { GetUserDefaultLocaleName(&mut buf) };
+        let n = usize::try_from(n).ok()?.checked_sub(1)?;
+        language_of_locale(&String::from_utf16_lossy(&buf[..n]))
+    }
+    #[cfg(not(windows))]
+    {
+        None
+    }
+}
+
+/// Makes a document language tag from a locale name. The region is dropped (`ja-JP` → `ja`). Chinese is
+/// written differently depending on the script, so the script is filled in from the region (`zh-TW` →
+/// `zh-Hant`).
+pub fn language_of_locale(name: &str) -> Option<String> {
+    // Windows may append the sort order with `_` (`de-DE_phoneb`)
+    let id: LanguageIdentifier = name.split('_').next()?.parse().ok()?;
+    let lang = id.language.as_str();
+    if lang == "und" {
+        return None;
+    }
+    let script = match (id.script, lang) {
+        (Some(s), _) => Some(s.as_str().to_string()),
+        (None, "zh") => {
+            let hant = id.region.is_some_and(|r| matches!(r.as_str(), "TW" | "HK" | "MO"));
+            Some(if hant { "Hant" } else { "Hans" }.to_string())
+        }
+        _ => None,
+    };
+    Some(match script {
+        Some(s) => format!("{lang}-{s}"),
+        None => lang.to_string(),
+    })
+}
+
+/// Normalizes the notation of a language tag (`JA-jp` → `ja-JP`). `None` if it cannot be read as a language
+/// tag.
+pub fn normalize_tag(tag: &str) -> Option<String> {
+    let id: LanguageIdentifier = tag.trim().parse().ok()?;
+    (id.language.as_str() != "und").then(|| id.to_string())
+}
+
 #[cfg(test)]
 mod tests;

@@ -13,7 +13,7 @@ use pw_core::{
     AiPolicy, DeleteGuard, Edit, EditKind, EditState, Proposal, ProposalQueue, ProposalStatus,
     Submitted, proposal::split_replace,
 };
-use pw_mcp::{Bridge, DocEntry, DocServer, Host, ListenState, LogEntry};
+use pw_mcp::{Bridge, DocEntry, DocServer, FailReason, Host, ListenState, LogEntry, LogResult, Proposed};
 use pw_model::{BlockId, Document, Session, text};
 use pw_ui::theme;
 
@@ -477,13 +477,19 @@ impl Ai {
                 let ago = l.at.elapsed().as_secs();
                 let when = if ago < 60 { t!("seconds-ago", count = ago) } else { t!("minutes-ago", count = ago / 60) };
                 let mark = if l.entry.ok { "○" } else { "×" };
-                ui.label(
+                let line = ui.label(
                     RichText::new(format!(
                         "{when}　{mark} {}　{}　{}　{}",
-                        l.entry.client, l.entry.tool, l.entry.target, l.entry.detail
+                        l.entry.client,
+                        l.entry.tool,
+                        l.entry.target,
+                        log_result_text(&l.entry.result)
                     ))
                     .size(12.0),
                 );
+                if let LogResult::Failed { message, .. } = &l.entry.result {
+                    line.on_hover_text(t!("log-sent-to-ai", text = message.as_str()));
+                }
             }
         });
     }
@@ -504,9 +510,20 @@ struct AppHost<'a> {
 
 impl Host for AppHost<'_> {
     fn documents(&self) -> Vec<DocEntry> {
+        // A document without a title is passed as empty, not as "Untitled" in the UI language (the AI sees
+        // "(none)"; text passed to the AI is English). For a document that has been saved, pass the window
+        // title (the file name)
+        let meta = &self.session.doc().meta.title;
+        let title = if !meta.is_empty() {
+            meta.clone()
+        } else if self.path.is_some() {
+            self.title.to_string()
+        } else {
+            String::new()
+        };
         vec![DocEntry {
             id: DOC_ID.into(),
-            title: self.title.to_string(),
+            title,
             path: self.path.map(|p| p.display().to_string()),
             mode: self.session.doc().mode,
             policy: self.policy,
@@ -547,6 +564,32 @@ impl Host for AppHost<'_> {
 
     fn record(&mut self, entry: LogEntry) {
         self.log.push(LogLine { at: Instant::now(), entry });
+    }
+}
+
+/// The result column of the activity log (in the UI language).
+pub fn log_result_text(r: &LogResult) -> String {
+    match r {
+        LogResult::Documents { count } => t!("log-documents", count = *count),
+        LogResult::Outline { blocks } => t!("log-outline", count = *blocks),
+        LogResult::Read { chars, more: false } => t!("log-read", count = *chars),
+        LogResult::Read { chars, more: true } => t!("log-read-more", count = *chars),
+        LogResult::Search { hits, capped: false } => t!("log-search", count = *hits),
+        LogResult::Search { hits, capped: true } => t!("log-search-capped", count = *hits),
+        LogResult::LayoutInfo => t!("log-layout"),
+        LogResult::Proposed { id, state: Proposed::Pending } => t!("log-proposed-pending", id = id.as_str()),
+        LogResult::Proposed { id, state: Proposed::Applied } => t!("log-proposed-applied", id = id.as_str()),
+        LogResult::Proposed { id, state: Proposed::NeedsConfirmation } => {
+            t!("log-proposed-confirm", id = id.as_str())
+        }
+        LogResult::Status { id, status } => t!("log-status", id = id.as_str(), state = status_label(*status).0),
+        LogResult::Failed { reason, .. } => match reason {
+            FailReason::DocumentNotOpen => t!("log-failed-not-open"),
+            FailReason::BlockMissing => t!("log-failed-no-block"),
+            FailReason::ProposalMissing => t!("log-failed-no-proposal"),
+            FailReason::BadRequest => t!("log-failed-bad-request"),
+            FailReason::Refused => t!("log-failed-refused"),
+        },
     }
 }
 
@@ -806,4 +849,37 @@ pub fn diff_job(kind: EditKind, old: &str, new: &str, width: f32) -> LayoutJob {
         }
     }
     job
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pw_i18n::{Catalog, override_for_thread};
+
+    /// The result column of the activity log uses the UI language, not the English text returned to the AI.
+    #[test]
+    fn log_result_follows_screen_language() {
+        let results = [
+            LogResult::Read { chars: 120, more: true },
+            LogResult::Proposed { id: "pr_3".into(), state: Proposed::Pending },
+            LogResult::Status { id: "pr_3".into(), status: ProposalStatus::Accepted },
+            LogResult::Failed { reason: FailReason::Refused, message: "the AI permission ... read only".into() },
+        ];
+        let text = |tag: &str| {
+            let _g = override_for_thread(Catalog::embedded().localizer(tag));
+            results.iter().map(log_result_text).collect::<Vec<_>>()
+        };
+        let ja = text("ja");
+        assert_eq!(ja[0], "120 字を読んだ（続きあり）");
+        assert_eq!(ja[1], "提案 pr_3（承認待ち）");
+        assert_eq!(ja[2], "提案 pr_3 の状態: 承認済み");
+        assert!(ja[3].starts_with("断った"), "{}", ja[3]);
+        let en = text("en");
+        assert_eq!(en[0], "Read 120 characters (more follows)");
+        assert_eq!(en[1], "Proposal pr_3 (waiting for approval)");
+        assert_eq!(en[2], "Proposal pr_3: Accepted");
+        assert!(en[3].starts_with("Refused"), "{}", en[3]);
+        // The English text returned to the AI never appears in the result column, in either language
+        assert!(ja.iter().chain(&en).all(|s| !s.contains("read only")));
+    }
 }

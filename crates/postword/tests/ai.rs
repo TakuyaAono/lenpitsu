@@ -291,7 +291,11 @@ fn list_documents_shows_the_saved_path() {
         });
         pump(h, t)
     };
-    assert!(list(&mut h).contains("path: (not saved)"));
+    let first = list(&mut h);
+    assert!(first.contains("path: (not saved)"), "{first}");
+    // A document without a title is passed as having no title, not as "Untitled" in the UI language (text
+    // passed to the AI is English)
+    assert!(first.contains("title: (none)"), "{first}");
     let dir = std::env::temp_dir().join(format!("pw-ai-path-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
     let path = dir.join("保存先.epub");
@@ -300,6 +304,7 @@ fn list_documents_shows_the_saved_path() {
     h.run_steps(2);
     let out = list(&mut h);
     assert!(out.contains(&format!("path: {}", path.display())), "{out}");
+    assert!(out.contains("title: 保存先"), "保存した文書はファイル名が題名: {out}");
     std::fs::remove_dir_all(&dir).unwrap();
 }
 

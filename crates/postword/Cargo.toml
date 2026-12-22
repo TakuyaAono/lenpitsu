@@ -38,4 +38,5 @@ pw-page.workspace = true
 egui_kittest.workspace = true
 rmcp = { workspace = true, features = ["client"] }
 tokio.workspace = true
+zip.workspace = true
 serde_json.workspace = true

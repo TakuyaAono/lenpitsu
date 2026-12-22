@@ -64,6 +64,14 @@ fn policy_from(s: &str) -> Option<AiPolicy> {
     }
 }
 
+/// Whether they are the same file (regardless of case and notation).
+fn same_file(a: &Path, b: &Path) -> bool {
+    match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
+        (Ok(a), Ok(b)) => a == b,
+        _ => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
+    }
+}
+
 /// Writes a temporary file, fsyncs it and replaces the original.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
@@ -80,10 +88,18 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     })
 }
 
+/// For a document without a language, sets the language of the OS locale (leaves it if specified).
+pub(super) fn with_language(mut doc: Document) -> Document {
+    if doc.meta.language.is_empty() {
+        doc.meta.language = crate::lang::default_document_language();
+    }
+    doc
+}
+
 impl App {
-    /// Whether there are unsaved changes.
+    /// Whether there are unsaved changes (in the text or the document format settings).
     pub fn is_dirty(&self) -> bool {
-        self.session.doc().rev() != self.saved_rev
+        self.session.doc().rev() != self.saved_rev || self.format() != self.saved_format
     }
 
     /// Whether to ask before letting go of the document (close, new, open): when there are unsaved changes or
@@ -111,6 +127,10 @@ impl App {
         self.canvas = Canvas::new(&doc);
         self.session = Session::new(doc);
         self.layout_cache = pw_export::LayoutCache::default();
+        self.reflow_only = false;
+        self.saved_format = self.format();
+        self.autosaved_format = self.format();
+        self.language_input.clear();
         self.saved_rev = self.session.doc().rev();
         self.autosaved_rev = self.saved_rev;
         self.ai_seen_rev = self.saved_rev;
@@ -138,13 +158,14 @@ impl App {
             ids::SAVE_AS => {
                 self.save(true);
             }
+            ids::EXPORT_EPUB_REFLOW => self.export_reflow_dialog(),
             _ => {}
         }
     }
 
     fn do_pending(&mut self, p: Pending) {
         match p {
-            Pending::New => self.replace_document(Document::new(), None),
+            Pending::New => self.replace_document(crate::lang::new_document(), None),
             Pending::Open => self.open_dialog(),
             Pending::Close => {
                 self.discard_autosave();
@@ -180,10 +201,16 @@ impl App {
             Ok(l) => {
                 let notes = l.notes.clone();
                 let policy = l.manifest.as_ref().and_then(|m| m.ai_policy.as_deref()).and_then(policy_from);
-                self.replace_document(l.doc, Some(path.to_path_buf()));
+                self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
+                // Keep the form of the opened file. If it has only a reflowable version, keep it reflowable
+                // even if another tool made it (a fixed version is added only when the user switches to fixed
+                // and saves)
+                self.reflow_only = !l.has_fixed;
+                self.saved_format = self.format();
+                self.autosaved_format = self.format();
                 if let Some(p) = policy {
                     self.ai.policy = p;
                 }
@@ -199,33 +226,50 @@ impl App {
 
     /// Saves. Asks for the destination if `ask` is set or there is none yet. True if saved.
     pub(super) fn save(&mut self, ask: bool) -> bool {
-        let path = match (&self.path, ask) {
-            (Some(p), false) => p.clone(),
+        let (path, reflow_only) = match (&self.path, ask) {
+            (Some(p), false) => (p.clone(), self.reflow_only),
             _ => {
-                let name = format!("{}.epub", self.title);
-                let mut d = self.file_dialog().set_file_name(name);
-                if let Some(dir) = self.save_hint.as_ref().and_then(|h| h.parent()) {
-                    d = d.set_directory(dir);
-                }
-                match d.save_file() {
-                    Some(p) => p,
-                    None => return false,
+                let request = crate::save_dialog::Request {
+                    file_name: format!("{}.epub", self.title),
+                    dir: self.save_hint.as_ref().or(self.path.as_ref()).and_then(|h| h.parent()).map(Path::to_path_buf),
+                    reflow_only: self.reflow_only,
+                    parent: self.hwnd,
+                };
+                match crate::save_dialog::ask(&request) {
+                    Ok(Some(c)) => (c.path, c.reflow_only),
+                    Ok(None) => return false,
+                    Err(e) => {
+                        self.notify(t!("file-save-failed", error = e));
+                        return false;
+                    }
                 }
             }
         };
-        match self.save_to(&path) {
+        self.save_as(&path, reflow_only)
+    }
+
+    /// Saves to the destination and in the format chosen in the save dialog. The format also goes into the
+    /// document format settings (unchanged if saving fails).
+    pub fn save_as(&mut self, path: &Path, reflow_only: bool) -> bool {
+        let before = std::mem::replace(&mut self.reflow_only, reflow_only);
+        match self.save_to(path) {
             Ok(()) => {
-                self.path = Some(path.clone());
+                self.path = Some(path.to_path_buf());
                 self.title = path
                     .file_stem()
                     .map(|s| s.to_string_lossy().to_string())
                     .unwrap_or_else(|| self.title.clone());
                 self.title_changed = true;
-                let pages = self.layout_cache.pages().map(|n| t!("file-saved-pages", count = n)).unwrap_or_default();
+                let pages = if self.reflow_only {
+                    t!("file-saved-reflow-only")
+                } else {
+                    self.layout_cache.pages().map(|n| t!("file-saved-pages", count = n)).unwrap_or_default()
+                };
                 self.notify(t!("file-saved", path = path.display().to_string(), pages = pages));
                 true
             }
             Err(e) => {
+                self.reflow_only = before;
                 self.notify(t!("file-save-failed", error = e.to_string()));
                 false
             }
@@ -234,21 +278,55 @@ impl App {
 
     /// Saves to the given path (without a dialog).
     pub fn save_to(&mut self, path: &Path) -> Result<(), String> {
+        // For a document without a title, use the destination file name as the title (so that the first save
+        // does not write "Untitled")
+        if self.session.doc().meta.title.is_empty()
+            && let Some(stem) = path.file_stem()
+        {
+            self.title = stem.to_string_lossy().to_string();
+        }
         let bytes = self.serialize(false)?;
         write_atomic(path, &bytes).map_err(|e| e.to_string())?;
         self.saved_rev = self.session.doc().rev();
+        self.saved_format = self.format();
         self.discard_autosave();
         self.save_hint = None;
         Ok(())
     }
 
-    /// Writes an EPUB. Unless `reflow_only`, includes the author's layout version too (laid out again only if
-    /// the text changed).
-    fn serialize(&mut self, reflow_only: bool) -> Result<Vec<u8>, String> {
+    fn export_reflow_dialog(&mut self) {
+        let d = self.file_dialog().set_file_name(format!("{}.epub", self.title));
+        let Some(path) = d.save_file() else { return };
+        match self.export_reflow(&path) {
+            Ok(()) => self.notify(t!("file-exported", path = path.display().to_string())),
+            Err(e) => self.notify(t!("file-export-failed", error = e)),
+        }
+    }
+
+    /// Exports an EPUB with only the reflowable version. Does not change the destination, the format or the
+    /// saved state of the current document.
+    pub fn export_reflow(&mut self, path: &Path) -> Result<(), String> {
+        if self.path.as_deref().is_some_and(|p| same_file(p, path)) {
+            return Err(t!("file-export-onto-self"));
+        }
+        let bytes = self.serialize_as(true, false)?;
+        write_atomic(path, &bytes).map_err(|e| e.to_string())
+    }
+
+    /// Writes an EPUB. For `draft` (autosave), or a document set to the reflowable version only, writes only
+    /// the reflowable version. Otherwise includes the author's layout version too (laid out again only if the
+    /// text changed).
+    fn serialize(&mut self, draft: bool) -> Result<Vec<u8>, String> {
+        self.serialize_as(self.reflow_only, draft)
+    }
+
+    fn serialize_as(&mut self, reflow_only: bool, draft: bool) -> Result<Vec<u8>, String> {
         let opts = pw_export::SaveOptions {
             app_version: env!("CARGO_PKG_VERSION").into(),
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
             reflow_only,
+            draft,
+            untitled: crate::lang::untitled_for(&self.session.doc().meta.language),
         };
         let doc = self.session.doc_for_ops();
         if doc.meta.title.is_empty() && self.title != t!("untitled") {
@@ -261,11 +339,12 @@ impl App {
     pub(super) fn autosave(&mut self) {
         let now = self.start.elapsed().as_secs_f64();
         let rev = self.session.doc().rev();
-        if rev == self.autosaved_rev || !self.is_dirty() || now - self.autosaved_at < AUTOSAVE_SECS {
+        if (rev == self.autosaved_rev && self.format() == self.autosaved_format) || !self.is_dirty() || now - self.autosaved_at < AUTOSAVE_SECS {
             return;
         }
         self.autosaved_at = now;
         self.autosaved_rev = rev;
+        self.autosaved_format = self.format();
         self.autosave_now();
     }
 

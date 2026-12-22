@@ -57,7 +57,7 @@ fn main() -> eframe::Result {
             let doc = if sample {
                 sample_document()
             } else {
-                pw_model::Document::new()
+                postword::lang::new_document()
             };
             let font_ok = App::setup_context(&cc.egui_ctx);
             let mut app = App::new(doc, hwnd(cc));

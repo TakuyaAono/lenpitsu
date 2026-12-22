@@ -152,6 +152,7 @@ cmds! {
     EXPORT_DOCX = "file.export_docx", None;
     EXPORT_MD = "file.export_md", None;
     EXPORT_EPUB_FIXED = "file.export_epub_fixed", None;
+    EXPORT_EPUB_REFLOW = "file.export_epub_reflow", None;
     PRINT = "file.print", c('P');
 
     // Home
@@ -202,6 +203,7 @@ cmds! {
     GENKO = "layout.genko", None;
     GRID = "layout.grid", None;
     COLUMNS = "layout.columns", None;
+    DOCUMENT_FORMAT = "layout.document_format", None;
 
     // Review
     ACCEPT = "review.accept", None;

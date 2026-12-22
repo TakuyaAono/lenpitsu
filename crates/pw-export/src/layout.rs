@@ -74,10 +74,11 @@ fn page_font(l: &Loaded, weight: u16, generic: &str) -> pw_page::Font {
     }
 }
 
-/// Lays out a document.
-pub fn layout(doc: &Document) -> Result<pw_page::Document, String> {
+/// Lays out a document. `title` is the title of the pages (PDF information and so on; for a document without
+/// a title, the substitute title used when saving).
+pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> {
     let fonts = fonts()?;
-    let title = if doc.meta.title.is_empty() { "無題".to_string() } else { doc.meta.title.clone() };
+    let title = title.to_string();
     match doc.mode {
         Mode::Yokogaki => Ok(yokogaki(doc, fonts, title)),
         Mode::Genko => Ok(genko(doc, fonts, title)),
@@ -292,7 +293,7 @@ mod tests {
             lines.push((BlockKind::Paragraph, long.as_str()));
         }
         let d = doc(&lines);
-        let p = layout(&d).unwrap();
+        let p = layout(&d, "T").unwrap();
         assert!(p.pages.len() >= 2, "{} ページ", p.pages.len());
         assert_eq!(p.pages[0].block_ids[0], d.blocks()[0].id.to_string());
         // Every block appears on some page
@@ -309,7 +310,7 @@ mod tests {
     fn genko_uses_grid() {
         let mut d = doc(&[(BlockKind::Paragraph, "　吾輩は猫である。名前はまだ無い。")]);
         d.mode = Mode::Genko;
-        let p = layout(&d).unwrap();
+        let p = layout(&d, "T").unwrap();
         assert_eq!(p.pages.len(), 1);
         let cells = p.pages[0].items.iter().filter(|i| matches!(i, pw_page::Item::Cell(_))).count();
         assert_eq!(cells, "　吾輩は猫である。名前はまだ無い。".chars().count());

@@ -5,6 +5,7 @@ pub mod ai;
 pub mod app;
 pub mod clients;
 pub mod lang;
+pub mod save_dialog;
 pub mod settings;
 
 pub use app::{App, sample_document};

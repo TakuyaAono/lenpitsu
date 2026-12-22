@@ -15,6 +15,8 @@ use pw_ui::{CmdState, Ribbon, theme};
 
 pub(crate) mod files;
 pub use files::write_atomic;
+mod format;
+pub use format::DocFormat;
 mod recover;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
@@ -34,6 +36,9 @@ pub struct App {
     show_ai_log: bool,
     show_connect: bool,
     show_language: bool,
+    show_format: bool,
+    /// The language tag being typed in "Document format settings".
+    language_input: String,
     /// The list of clients in "Connecting AI".
     clients: crate::clients::Panel,
     ai: crate::ai::Ai,
@@ -44,11 +49,18 @@ pub struct App {
     /// Document revision when last saved or opened.
     saved_rev: u64,
     autosaved_rev: u64,
+    /// Document format settings when last saved or opened, and when last autosaved (compared separately,
+    /// since they do not show in the revision).
+    saved_format: DocFormat,
+    autosaved_format: DocFormat,
     autosaved_at: f64,
     /// Location of autosave (`%LOCALAPPDATA%\\PostWord\\autosave`; replaced in tests).
     autosave_root: Option<PathBuf>,
     /// The laid-out author's layout version (reused when saving if the text has not changed).
     layout_cache: pw_export::LayoutCache,
+    /// Save this document with the reflowable version only (document format settings. New documents default
+    /// to both versions; opened documents keep the form of the file).
+    reflow_only: bool,
     /// Documents that ended without being saved last time (looked for at startup).
     recoverable: Vec<recover::Recoverable>,
     /// Original location of a recovered document (the initial value of the save dialog).
@@ -127,15 +139,20 @@ impl App {
             show_ai_log: false,
             show_connect: false,
             show_language: false,
+            show_format: false,
+            language_input: String::new(),
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
             ai_seen_rev: 0,
             path: None,
             saved_rev: 0,
             autosaved_rev: 0,
+            saved_format: DocFormat::default(),
+            autosaved_format: DocFormat::default(),
             autosaved_at: 0.0,
             autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
             layout_cache: pw_export::LayoutCache::default(),
+            reflow_only: false,
             recoverable: Vec::new(),
             save_hint: None,
             pending: None,
@@ -152,6 +169,8 @@ impl App {
         app.saved_rev = saved_rev;
         app.autosaved_rev = saved_rev;
         app.ai_seen_rev = saved_rev;
+        app.saved_format = app.format();
+        app.autosaved_format = app.format();
         app
     }
 
@@ -543,6 +562,8 @@ impl App {
             }
         }
 
+        self.format_window(ui.ctx());
+
         // Center: text
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
@@ -703,7 +724,7 @@ impl App {
             ids::VIEW_EDIT => on(true),
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
-            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS => on(false),
+            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS | ids::EXPORT_EPUB_REFLOW => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
                 checked: false,
@@ -735,6 +756,7 @@ impl App {
             ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
             ids::COMMAND_SEARCH => on(false),
             ids::LANGUAGE => on(self.show_language),
+            ids::DOCUMENT_FORMAT => on(self.show_format),
             // Does not work yet in M1
             _ => CmdState {
                 enabled: false,
@@ -834,7 +856,7 @@ impl App {
                 self.show_proposals = !self.show_proposals;
                 return;
             }
-            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS => {
+            ids::NEW | ids::OPEN | ids::SAVE | ids::SAVE_AS | ids::EXPORT_EPUB_REFLOW => {
                 self.file_command(c);
                 return;
             }
@@ -890,6 +912,10 @@ impl App {
                 self.show_language = !self.show_language;
                 return;
             }
+            ids::DOCUMENT_FORMAT => {
+                self.show_format = !self.show_format;
+                return;
+            }
             ids::AI_REVERT => {
                 self.ai_action(crate::ai::PanelAction::Revert(None));
                 return;
@@ -931,7 +957,8 @@ fn language_view(ui: &mut Ui) -> Option<Option<String>> {
     if ui.radio(current.is_none(), follow).clicked() && current.is_some() {
         out = Some(None);
     }
-    for l in crate::lang::languages() {
+    let catalog = crate::lang::catalog();
+    for l in catalog.languages() {
         let mut text = t!("language-item", name = l.name.as_str(), tag = l.tag.as_str());
         if l.from_user {
             text.push_str(&t!("language-from-user"));
@@ -949,6 +976,24 @@ fn language_view(ui: &mut Ui) -> Option<Option<String>> {
                 .size(12.0)
                 .color(theme::INK_SOFT),
         );
+    }
+    // Errors in language files placed by the user (so that translators notice them. The broken parts are
+    // skipped and the rest is used)
+    let mut problems: Vec<String> = catalog
+        .syntax_errors()
+        .into_iter()
+        .filter_map(|(_, src, count)| match src {
+            pw_i18n::Source::User(p) => Some(t!("language-file-syntax", path = p.display().to_string(), count = count)),
+            pw_i18n::Source::Embedded => None,
+        })
+        .collect();
+    problems.extend(catalog.problems.iter().map(|p| t!("language-file-unreadable", problem = p.as_str())));
+    if !problems.is_empty() {
+        ui.add_space(6.0);
+        ui.label(RichText::new(t!("language-file-problems")).size(12.0).color(theme::DELETE_RED));
+        for p in problems {
+            ui.label(RichText::new(p).size(12.0).color(theme::DELETE_RED));
+        }
     }
     out
 }

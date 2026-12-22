@@ -163,3 +163,31 @@ fn system_language_is_a_tag() {
         assert!(s.parse::<LanguageIdentifier>().is_ok(), "{s}");
     }
 }
+
+#[test]
+fn locale_name_becomes_document_language() {
+    for (name, want) in [
+        ("ja-JP", Some("ja")),
+        ("en-US", Some("en")),
+        ("de-DE_phoneb", Some("de")),
+        ("zh-CN", Some("zh-Hans")),
+        ("zh-TW", Some("zh-Hant")),
+        ("zh-Hant-HK", Some("zh-Hant")),
+        ("sr-Latn-RS", Some("sr-Latn")),
+        ("", None),
+        ("C.UTF-8", None),
+    ] {
+        assert_eq!(language_of_locale(name).as_deref(), want, "{name}");
+    }
+    if let Some(s) = system_locale_language() {
+        assert!(s.parse::<LanguageIdentifier>().is_ok(), "{s}");
+    }
+}
+
+#[test]
+fn typed_tag_is_normalized() {
+    assert_eq!(normalize_tag(" JA-jp ").as_deref(), Some("ja-JP"));
+    assert_eq!(normalize_tag("zh-hant").as_deref(), Some("zh-Hant"));
+    assert_eq!(normalize_tag("日本語"), None);
+    assert_eq!(normalize_tag(""), None);
+}

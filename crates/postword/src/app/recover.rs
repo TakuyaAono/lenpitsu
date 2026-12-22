@@ -11,6 +11,7 @@ use egui::RichText;
 use pw_ui::theme;
 
 use super::App;
+use super::files::with_language;
 
 /// One document that can be recovered.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -142,7 +143,10 @@ impl App {
         let r = self.recoverable.get(i).cloned().ok_or_else(|| t!("recover-missing"))?;
         let bytes = std::fs::read(&r.file).map_err(|e| e.to_string())?;
         let loaded = pw_export::load(&bytes)?;
-        self.replace_document(loaded.doc, None);
+        self.replace_document(with_language(loaded.doc), None);
+        // An autosave always has only the reflowable version, but the save format the user chose is kept in
+        // the manifest
+        self.reflow_only = loaded.manifest.as_ref().is_some_and(|m| m.reflow_only);
         if let Some(o) = &r.original {
             self.title = o
                 .file_stem()
@@ -154,6 +158,7 @@ impl App {
         self.saved_rev = u64::MAX;
         // From now on, autosave goes to the folder of this process
         self.autosaved_rev = self.session.doc().rev();
+        self.autosaved_format = self.format();
         self.autosave_now();
         remove(&r);
         self.recoverable.remove(i);

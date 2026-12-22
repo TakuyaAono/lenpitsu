@@ -45,6 +45,10 @@ cmd-file-export_epub_fixed = 固定 EPUB に書き出す
     .icon = E
     .tip = 筆者レイアウト版だけの EPUB を作ります
     .aliases = エクスポート|固定レイアウト
+cmd-file-export_epub_reflow = リフロー版だけの EPUB に書き出す
+    .icon = R
+    .tip = リフロー版だけの EPUB を、別のファイルとして作ります（いまの文書の保存先と保存の形は変わりません）
+    .aliases = エクスポート|リフロー|リフロー版|reflow
 cmd-file-print = 印刷する
     .icon = 印
     .tip = 印刷します
@@ -337,6 +341,7 @@ group-design-styles = スタイル
 group-layout-page = ページ
 group-layout-direction = 組み方向
 group-layout-columns = 段
+group-layout-document = 文書
 group-review-proposals = AI の提案
 group-review-writing = 文章
 group-ai-connect = 接続
@@ -448,6 +453,26 @@ state-stale = 古くなった
     .edit = 古くなった（対象が人の手で変わった）
 state-partial = 一部承認
 state-reverted = 戻した
+# Result column of the activity log (made from the kind of result, not from the English text returned to the
+# AI)
+log-documents = 開いている文書 { $count } 件
+log-outline = 見出しの一覧（{ $count } ブロック）
+log-read = { $count } 字を読んだ
+log-read-more = { $count } 字を読んだ（続きあり）
+log-search = { $count } 件見つかった
+log-search-capped = { $count } 件見つかった（上限で打ち切り）
+log-layout = 書式の情報
+log-proposed-pending = 提案 { $id }（承認待ち）
+log-proposed-applied = 提案 { $id }（自動で反映）
+log-proposed-confirm = 提案 { $id }（削除が大きいので確認待ち）
+log-status = 提案 { $id } の状態: { $state }
+log-failed-not-open = 失敗: その文書は開いていない
+log-failed-no-block = 失敗: 対象のブロックがない
+log-failed-no-proposal = 失敗: その提案はない
+log-failed-bad-request = 失敗: 呼び出しの中身が正しくない
+log-failed-refused = 断った（読むだけの設定、保護されたブロック、読んだ後の変更など）
+# Shown when the pointer is over a failed row. $text is the English text returned to the AI
+log-sent-to-ai = AI に返した文: { $text }
 edit-replace = 置き換え
 edit-insert = 挿入
 edit-delete = 削除
@@ -460,11 +485,18 @@ block-numbered = 番号付き
 ## File
 
 file-filter-epub = EPUB（連筆の文書）
+# "File type" in the save dialog
+file-type-both = EPUB（2 版同梱: 筆者レイアウトとリフロー）
+file-type-reflow = EPUB（リフロー版だけ）
 file-opened = 開きました: { $path }
 file-opened-skipped = （読み込めない要素を飛ばしました: { $elements }）
 file-open-failed = 開けません: { $error }
 file-saved = 保存しました: { $path }{ $pages }
 file-saved-pages = （筆者レイアウト { $count } ページ）
+file-saved-reflow-only = （リフロー版だけ）
+file-exported = 書き出しました: { $path }
+file-export-failed = 書き出せません: { $error }
+file-export-onto-self = いまの文書の保存先には書き出せません。別の名前を付けてください
 file-save-failed = 保存できません: { $error }
 confirm-before-new = 新しく作る前に保存しますか。
 confirm-before-open = ほかのファイルを開く前に保存しますか。
@@ -551,6 +583,10 @@ language-files-note = ほかの言語は、言語ファイル（.ftl）を { $pa
 language-changed = 画面の言語を { $tag } にしました
 language-save-failed = 設定を保存できません（言語は替えました）: { $error }
 language-item = { $name }（{ $tag }）
+language-file-problems = 置いた言語ファイルに問題があります:
+# $count is the number of errors. The broken parts are skipped and the other lines are used
+language-file-syntax = { $path }: 書き方の誤りが { $count } か所あります（その部分は使いません）
+language-file-unreadable = { $problem }
 
 ## Saving and opening (lower layer)
 export-xhtml-unreadable = XHTML を読めません: { $error }
@@ -567,3 +603,23 @@ rendition-reflow = リフロー
 ## Connecting AI (listening failed)
 connect-pipe-in-use = 同じ名前のパイプが既にあります（連筆が 2 つ起動しているかもしれません）
 connect-port-in-use = ポート { $port } はほかのプログラムが使っています
+
+## Document format settings
+
+cmd-layout-document_format = 文書フォーマット
+    .icon = 式
+    .tip = この文書の保存の形（2 版同梱／リフロー版だけ）と、文書の言語を決めます
+    .aliases = 文書フォーマット設定|リフロー|リフロー版だけで保存|固定レイアウト|保存の形式|文書の言語|校正言語の設定|reflow
+document-format-title = 文書フォーマット設定
+document-format-form = 保存の形
+document-format-both = 固定（2 版同梱: 筆者レイアウトとリフロー）
+    .note = ページの体裁を筆者の意図どおりに残します。リフロー版も入ります
+document-format-reflow = リフロー（リフロー版だけ）
+    .note = ページの体裁は入れません。読む側の画面に合わせて文字が流れます
+document-format-language = 文書の言語
+document-format-language-note = 読み上げや字形の選び方など、電子書籍リーダーでの扱いに使われます。画面の言語とは別です。
+document-format-language-item = { $name }（{ $tag }）
+document-format-other = ほかの言語（言語タグ）:
+document-format-use = この言語にする
+document-format-bad-tag = 言語タグとして読めません（例: fr、pt-BR）
+document-format-saved-next = 変更は、次に保存したときにファイルに入ります。
