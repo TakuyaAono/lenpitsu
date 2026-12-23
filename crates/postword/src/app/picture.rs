@@ -12,8 +12,8 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
-use super::ruby::place_near;
-use super::table::{BAR_H, bar_button, bar_button_with, frame, separator};
+use super::popup::{finish, frame, place_near, title_row};
+use super::table::{BAR_H, bar_button, bar_button_with, separator};
 
 /// Extensions shown in the open dialog.
 const EXTENSIONS: &[&str] = &["png", "jpg", "jpeg", "jfif", "gif", "webp", "bmp"];
@@ -362,7 +362,7 @@ impl App {
         };
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.picture_rect(&w.id).map(|r| r.intersect(view)).filter(|r| r.is_positive());
-        let at = place_near(base.unwrap_or(Rect::from_min_size(view.min + vec2(40.0, 40.0), vec2(1.0, 20.0))), view, vec2(NOTE_WIDTH, w.height));
+        let at = place_near(base, view, vec2(NOTE_WIDTH, w.height));
         let title = t!("picture-title");
         let mut done = None;
         let area = egui::Area::new(Id::unique("pw-picture-note")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
@@ -370,15 +370,9 @@ impl App {
             frame(16.0, theme::DIALOG_RADIUS).show(ui, |ui| {
                 ui.set_width(NOTE_WIDTH - 32.0);
                 ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-                ui.horizontal(|ui| {
-                    ui.set_height(28.0);
-                    ui.label(theme::heading(&title));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked() {
-                            done = Some(false);
-                        }
-                    });
-                });
+                if title_row(ui, &title) {
+                    done = Some(false);
+                }
                 ui.add(egui::Label::new(theme::note(t!("picture-note"))).wrap());
                 // While the mark is on, hide the typed text but keep it
                 let mut hidden = String::new();
@@ -413,14 +407,7 @@ impl App {
             });
         });
         let rect = area.response.rect;
-        ctx.accesskit_node_builder(area.response.id, |n| {
-            n.set_role(egui::accesskit::Role::Dialog);
-            n.set_label(title.as_str());
-        });
-        if (rect.height() - w.height).abs() > 0.5 {
-            w.height = rect.height();
-            ctx.request_repaint();
-        }
+        finish(ctx, &area.response, &title, &mut w.height);
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             done = Some(false);
         }

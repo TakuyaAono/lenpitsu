@@ -340,10 +340,6 @@ impl Ribbon {
         &self.tabs
     }
 
-    pub fn active_tab(&self) -> &str {
-        self.tabs[self.active].id
-    }
-
     pub fn set_active_tab(&mut self, id: &str) {
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
             self.active = i;

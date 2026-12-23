@@ -1,6 +1,8 @@
 //! The math window: typing, pressing symbols, confirming, and editing math in the text.
 
-use egui::{Key, Modifiers, Vec2};
+mod common;
+
+use egui::{Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -12,15 +14,7 @@ fn harness<'a>(dt: f32) -> Harness<'a, App> {
     postword::lang::set("ja");
     let mut app = App::new(Document::new(), None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_step_dt(dt)
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (1280.0, 800.0), dt, 4)
 }
 
 fn open(h: &mut Harness<'_, App>) {

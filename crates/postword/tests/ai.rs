@@ -2,10 +2,11 @@
 //! makes proposals, and a person accepts or rejects them in the proposal panel. An in-memory channel (duplex
 //! of tokio) stands in for the named pipe.
 
+mod common;
+
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 
-use egui::Vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::{App, sample_document};
@@ -13,14 +14,7 @@ use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 
 fn harness() -> Harness<'static, App> {
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(sample_document(), None));
-    h.run_steps(2);
-    h
+    common::show(App::new(sample_document(), None), (1280.0, 800.0), 0.25, 2)
 }
 
 fn call(name: &str, args: serde_json::Value) -> CallToolRequestParams {

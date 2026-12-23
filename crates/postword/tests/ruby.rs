@@ -1,6 +1,8 @@
 //! The small furigana window: adding, editing, removing and switching.
 
-use egui::{Key, Modifiers, Vec2, vec2};
+mod common;
+
+use egui::{Key, Modifiers, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -16,15 +18,7 @@ fn harness<'a>(src: &str) -> Harness<'a, App> {
     doc.apply(Transaction { ops: vec![Op::InsertText { block, at: 0, text, marks }], ..Transaction::user() }).unwrap();
     let mut app = App::new(doc, None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (1280.0, 800.0), 1.0 / 60.0, 4)
 }
 
 fn select(h: &mut Harness<'_, App>, a: usize, z: usize) {

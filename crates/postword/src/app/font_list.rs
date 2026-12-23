@@ -165,7 +165,7 @@ impl FontList {
         let mut out = None;
         let area = egui::Area::new(Id::unique(id)).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
             theme::apply_dialog(ui.style_mut());
-            super::table::frame(0.0, 8).show(ui, |ui| {
+            super::popup::frame(0.0, 8).show(ui, |ui| {
                 ui.set_width(WIDTH);
                 ui.spacing_mut().item_spacing = vec2(0.0, 0.0);
                 let list_h = room - 48.0 - if footer.is_some() { 41.0 } else { 0.0 };

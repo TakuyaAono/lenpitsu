@@ -8,6 +8,7 @@ use pw_i18n::t;
 use pw_ui::{theme, widgets};
 
 use super::App;
+use super::popup::frame;
 
 /// Columns and rows of the grid. Larger tables are set with the number boxes.
 const GRID: (usize, usize) = (10, 8);
@@ -214,16 +215,6 @@ const MENU: &[(Option<TableOp>, &str)] = &[
     (None, ""),
     (Some(TableOp::DeleteTable), "table-delete"),
 ];
-
-/// Frame of parts that float above the text.
-pub(super) fn frame(margin: f32, radius: u8) -> egui::Frame {
-    egui::Frame::new()
-        .fill(theme::PAPER)
-        .stroke(Stroke::new(1.0, theme::RULE_STRONG))
-        .corner_radius(CornerRadius::same(radius))
-        .inner_margin(margin)
-        .shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: theme::INK.gamma_multiply(0.22) })
-}
 
 pub(super) fn separator(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());

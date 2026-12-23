@@ -3,9 +3,10 @@
 //! from the other tests.
 #![cfg(windows)]
 
+mod common;
+
 use std::path::PathBuf;
 
-use egui::Vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::{App, font_store, sample_document};
@@ -39,13 +40,7 @@ fn a_font_that_cannot_be_embedded_can_be_got() {
     let mut app = App::new(sample_document(), None);
     app.set_autosave_root(None);
     app.set_font_dir(Some(dir.clone()));
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 900.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
+    let mut h = common::show(app, (1280.0, 900.0), 0.25, 4);
     let ctx = h.ctx.clone();
     h.state_mut().run(ids::USED_FONTS, &ctx);
     h.run_steps(4);

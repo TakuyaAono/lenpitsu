@@ -1,7 +1,9 @@
 //! Fonts: the list of fonts in use and replacing them, base fonts, and fonts not on this PC.
 #![cfg(windows)]
 
-use egui::{Key, Vec2};
+mod common;
+
+use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -14,14 +16,7 @@ fn harness<'a>(doc: Document) -> Harness<'a, App> {
     let mut app = App::new(Document::new(), None);
     app.set_autosave_root(None);
     app.replace_document(doc, None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (1280.0, 800.0), 0.25, 4)
 }
 
 fn run(h: &mut Harness<'_, App>, c: pw_core::CommandId) {

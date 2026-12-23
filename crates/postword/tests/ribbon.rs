@@ -1,6 +1,8 @@
 //! How the ribbon shrinks, and the font box of the "Home" tab.
 
-use egui::{Key, Vec2};
+mod common;
+
+use egui::Key;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::App;
@@ -13,14 +15,7 @@ fn harness<'a>(doc: Document, lang: &str, width: f32) -> Harness<'a, App> {
     std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer(lang)));
     let mut app = App::new(doc, None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(width, 700.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (width, 700.0), 0.25, 4)
 }
 
 /// At any width, the ribbon buttons are inside the window, and all of them can be reached, including through

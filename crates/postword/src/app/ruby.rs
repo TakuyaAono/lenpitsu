@@ -3,15 +3,15 @@
 
 use std::ops::Range;
 
-use egui::{Id, Key, Modifiers, Rect, Sense, pos2, vec2};
+use egui::{Id, Key, Modifiers, Rect, Sense, vec2};
 use pw_canvas::edit;
 use pw_i18n::t;
 use pw_model::{BlockId, Document, MarkKind, OBJECT, Position, Selection, text};
-use pw_ui::widgets::{self, ButtonKind, Icon};
+use pw_ui::widgets::{self, ButtonKind};
 use pw_ui::{fonts, theme};
 
 use super::App;
-use super::table::frame;
+use super::popup::{finish, frame, place_near, title_row};
 
 /// Number of base characters that can be selected at once.
 const MAX: usize = 20;
@@ -268,7 +268,7 @@ impl App {
         }
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.range_rect(self.session.doc(), &w.target.block, w.target.range.clone());
-        let at = place_near(base.unwrap_or(Rect::from_min_size(view.min + vec2(40.0, 40.0), vec2(1.0, 20.0))), view, vec2(WIDTH, w.height));
+        let at = place_near(base, view, vec2(WIDTH, w.height));
         let whole = w.chars.concat();
         let short = text::slice(&whole, 0..8).filter(|s| s.len() < whole.len()).map_or(whole.clone(), |s| format!("{s}…"));
         let title = if w.target.had { t!("ruby-edit-title", text = short) } else { t!("ruby-title", text = short) };
@@ -282,15 +282,9 @@ impl App {
                 frame(16.0, theme::DIALOG_RADIUS).show(ui, |ui| {
                     ui.set_width(WIDTH - 32.0);
                     ui.spacing_mut().item_spacing = vec2(8.0, 12.0);
-                    ui.horizontal(|ui| {
-                        ui.set_height(28.0);
-                        ui.label(theme::heading(&title));
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked() {
-                                done = Some(Done::Cancel);
-                            }
-                        });
-                    });
+                    if title_row(ui, &title) {
+                        done = Some(Done::Cancel);
+                    }
                     if w.can_switch() {
                         let (a, b) = (t!("ruby-whole"), t!("ruby-each"));
                         let width = widgets::segmented_width(ui, &[&a, &b]).min(ui.available_width());
@@ -320,14 +314,7 @@ impl App {
                 });
             });
         let rect = area.response.rect;
-        ctx.accesskit_node_builder(area.response.id, |n| {
-            n.set_role(egui::accesskit::Role::Dialog);
-            n.set_label(title.as_str());
-        });
-        if (rect.height() - w.height).abs() > 0.5 {
-            w.height = rect.height();
-            ctx.request_repaint();
-        }
+        finish(ctx, &area.response, &title, &mut w.height);
         if ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape)) {
             done = Some(Done::Cancel);
         }
@@ -360,27 +347,6 @@ impl App {
         }
         self.canvas.focus();
         ctx.request_repaint();
-    }
-}
-
-/// Where to put the small window: right below the selected text, above it if that does not fit (leaving room
-/// for the furigana), or else beside it. If the window is too small for any of these, below (it may cover the
-/// text).
-pub(super) fn place_near(base: Rect, view: Rect, size: egui::Vec2) -> egui::Pos2 {
-    let (width, height) = (size.x, size.y);
-    let x = (base.left() - 64.0).clamp(view.left() + 4.0, (view.right() - width - 4.0).max(view.left() + 4.0));
-    let below = base.bottom() + 8.0;
-    let above = base.top() - 16.0 - height;
-    if below + height <= view.bottom() {
-        pos2(x, below)
-    } else if above >= 0.0 {
-        pos2(x, above)
-    } else if base.right() + 12.0 + width <= view.right() {
-        pos2(base.right() + 12.0, below)
-    } else if base.left() - 12.0 - width >= 0.0 {
-        pos2(base.left() - 12.0 - width, below)
-    } else {
-        pos2(x, below)
     }
 }
 

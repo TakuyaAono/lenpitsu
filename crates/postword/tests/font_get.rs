@@ -2,9 +2,10 @@
 //! `font_store`).
 #![cfg(windows)]
 
+mod common;
+
 use std::path::PathBuf;
 
-use egui::Vec2;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -32,13 +33,7 @@ fn a_font_file_can_be_added_used_and_removed() {
     let mut app = App::new(Document::new(), None);
     app.set_autosave_root(None);
     app.set_font_dir(Some(dir.clone()));
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 900.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
+    let mut h = common::show(app, (1280.0, 900.0), 0.25, 4);
 
     // Open the window from the bottom of the list of the box
     let ctx = h.ctx.clone();

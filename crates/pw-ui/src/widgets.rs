@@ -178,11 +178,8 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
 
 /// A button for narrow places (no minimum width).
 pub fn small_button(ui: &mut Ui, text: &str) -> Response {
-    let size = vec2(small_button_width(ui, text), theme::CONTROL_HEIGHT);
-    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
-    paint_button(ui, rect, &resp, true, ButtonKind::Normal, text);
-    resp
+    let width = small_button_width(ui, text);
+    button_of(ui, width, true, ButtonKind::Normal, text)
 }
 
 /// Width of [`small_button`].
@@ -253,9 +250,13 @@ pub fn checkbox(ui: &mut Ui, checked: bool, text: &str) -> Response {
 }
 
 pub fn button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) -> Response {
-    let size = vec2(button_width(ui, kind, text), theme::CONTROL_HEIGHT);
+    let width = button_width(ui, kind, text);
+    button_of(ui, width, enabled, kind, text)
+}
+
+fn button_of(ui: &mut Ui, width: f32, enabled: bool, kind: ButtonKind, text: &str) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
-    let (rect, resp) = ui.allocate_exact_size(size, sense);
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), sense);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     paint_button(ui, rect, &resp, enabled, kind, text);
     resp
@@ -263,10 +264,8 @@ pub fn button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) 
 
 /// A full-width button.
 pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
-    paint_button(ui, rect, &resp, true, ButtonKind::Normal, text);
-    resp
+    let width = ui.available_width();
+    button_of(ui, width, true, ButtonKind::Normal, text)
 }
 
 /// Draws a button. Also used for drawing the samples (list of parts) in a given state.
@@ -743,14 +742,17 @@ pub fn segmented_enabled(
 
 /// Width of [`segmented_fit`].
 pub fn segmented_fit_width(ui: &Ui, items: &[&str]) -> f32 {
-    items.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil() + 20.0).sum()
+    segment_widths(ui, items).iter().sum()
+}
+
+fn segment_widths(ui: &Ui, items: &[&str]) -> Vec<f32> {
+    items.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil() + 20.0).collect()
 }
 
 /// [`segmented`] with widths following the length of the text. If `selected` is out of range, it looks as if
 /// nothing is chosen.
 pub fn segmented_fit(ui: &mut Ui, selected: usize, items: &[&str]) -> Option<usize> {
-    let w = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil() + 20.0;
-    let widths: Vec<f32> = items.iter().map(w).collect();
+    let widths = segment_widths(ui, items);
     let items: Vec<_> = items.iter().map(|t| (None, *t)).collect();
     segmented_widths(ui, &widths, selected, &items, |_| true)
 }

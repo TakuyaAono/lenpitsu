@@ -1,6 +1,8 @@
 //! "See as pages": keeping the place, moving between pages, double-click, rebuilding, notices, and the
 //! remembered way of viewing.
 
+mod common;
+
 use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
@@ -26,15 +28,7 @@ fn harness<'a>(doc: Document) -> Harness<'a, App> {
     std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja")));
     let mut app = App::new(doc, None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (1280.0, 800.0), 1.0 / 60.0, 4)
 }
 
 fn run(h: &mut Harness<'_, App>, c: pw_core::CommandId) {

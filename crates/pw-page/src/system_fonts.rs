@@ -159,7 +159,7 @@ impl SystemFonts {
         let info = self.db.face(id)?;
         let path = match &info.source {
             fontdb::Source::File(p) => p.clone(),
-            // The memmap feature is not used, so SharedFile never comes. Binary is loaded data without a file
+            // Those found in files come as File. Binary and SharedFile (loaded data) are not used
             _ => return None,
         };
         Some(SystemFont { path, index: info.index, family: family.to_string(), weight: info.weight.0 })

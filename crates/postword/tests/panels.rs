@@ -1,5 +1,7 @@
 //! Widths of the side panels, and the confirmation when overwriting a file with things that would be lost.
 
+mod common;
+
 use std::path::PathBuf;
 
 use egui::{Pos2, Vec2, pos2};
@@ -10,16 +12,8 @@ use postword::{App, sample_document};
 
 fn harness<'a>(app: App, width: f32) -> Harness<'a, App> {
     postword::lang::set("ja");
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(width, 800.0))
-        // Advance at the speed of the real UI, so that double-clicks can be tested
-        .with_step_dt(1.0 / 60.0)
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(6);
-    h
+    // Advance at the speed of the real UI, so that double-clicks can be tested
+    common::show(app, (width, 800.0), 1.0 / 60.0, 6)
 }
 
 fn temp(name: &str) -> PathBuf {

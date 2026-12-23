@@ -2,7 +2,9 @@
 //! composition for testing.
 #![cfg(windows)]
 
-use egui::{Event, Key, Modifiers, Vec2};
+mod common;
+
+use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -11,13 +13,7 @@ use pw_model::Document;
 fn harness() -> Harness<'static, App> {
     tsf_ime::testing::focus_default_document().unwrap();
     let hwnd = tsf_ime::testing::hidden_window();
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1000.0, 700.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(Document::new(), Some(hwnd)));
-    h.run_steps(2);
+    let h = common::show(App::new(Document::new(), Some(hwnd)), (1000.0, 700.0), 0.25, 2);
     assert!(h.state().ime().is_some(), "TSF が使えない");
     h
 }

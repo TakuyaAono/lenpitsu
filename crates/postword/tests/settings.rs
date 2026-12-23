@@ -1,12 +1,14 @@
 //! The "Settings" window (not shown on screen). Does not touch the settings of this PC or of the AI apps.
 //! Some tests switch the UI language, so they are in a file of their own and run one after another.
 
+mod common;
+
 use std::cell::RefCell;
 use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use egui::accesskit::Role;
-use egui::{Event, Key, Modifiers, Vec2};
+use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::clients::{Panel, Status, def};
@@ -22,13 +24,7 @@ fn harness() -> (MutexGuard<'static, ()>, Harness<'static, App>) {
     let mut app = App::new(Document::new(), None);
     app.set_settings_path(None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(2);
+    let h = common::show(app, (1280.0, 800.0), 0.25, 2);
     (guard, h)
 }
 

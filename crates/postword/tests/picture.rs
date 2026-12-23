@@ -1,9 +1,11 @@
 //! Pictures: inserting, selecting and editing, deleting, descriptions, replacing, dragging, pasting and
 //! exporting.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
-use egui::{Event, Key, Modifiers, PointerButton, Pos2, Vec2, pos2, vec2};
+use egui::{Event, Key, Modifiers, PointerButton, Pos2, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
@@ -42,15 +44,7 @@ fn harness<'a>(doc: Document) -> Harness<'a, App> {
     std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja")));
     let mut app = App::new(doc, None);
     app.set_autosave_root(None);
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1280.0, 800.0))
-        .with_step_dt(1.0 / 60.0)
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
-    h.run_steps(4);
-    h
+    common::show(app, (1280.0, 800.0), 1.0 / 60.0, 4)
 }
 
 fn caret(h: &mut Harness<'_, App>, block: usize, at: usize) {

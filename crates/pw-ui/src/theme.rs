@@ -24,8 +24,6 @@ pub const AI_TINT: Color32 = Color32::from_rgb(0xE6, 0xEB, 0xFA);
 pub const ICON_RULE: Color32 = Color32::from_rgb(0x8A, 0x8D, 0xA6);
 /// Icon and name of an unavailable command.
 pub const ICON_DISABLED: Color32 = Color32::from_rgb(0x8E, 0x8A, 0x80);
-/// Vermilion (logo).
-pub const SHU: Color32 = Color32::from_rgb(0xB3, 0x26, 0x1E);
 /// Insertion (green).
 pub const INSERT_GREEN: Color32 = Color32::from_rgb(0x1F, 0x6B, 0x45);
 /// Deletion (red).

@@ -1,20 +1,15 @@
 //! Sends key input without showing the UI and checks how editing behaves (egui_kittest).
 
-use egui::{Event, Key, Modifiers, Vec2};
+mod common;
+
+use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::{App, Export};
 use pw_model::{BlockKind, Document, MarkKind};
 
 fn harness() -> Harness<'static, App> {
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1000.0, 700.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(Document::new(), None));
-    h.run_steps(2);
-    h
+    common::show(App::new(Document::new(), None), (1000.0, 700.0), 0.25, 2)
 }
 
 fn key(h: &mut Harness<'static, App>, k: Key, m: Modifiers) {
@@ -181,13 +176,7 @@ fn accesskit_wrapped_paragraph_reads_continuously() {
         .iter()
         .map(|b| format!("{}\n", b.text()))
         .collect();
-    let mut h = Harness::builder()
-        .with_size(Vec2::new(1000.0, 2000.0))
-        .with_context_setup(|ctx| {
-            App::setup_context(ctx);
-        })
-        .build_ui_state(|ui, app: &mut App| app.ui(ui), App::new(doc, None));
-    h.run_steps(3);
+    let h = common::show(App::new(doc, None), (1000.0, 2000.0), 0.25, 3);
     let node = h.get_by_role(egui::Role::MultilineTextInput);
     let ak = node.accesskit_node();
     assert_eq!(ak.document_range().text(), expected);

@@ -30,6 +30,7 @@ mod recover;
 mod page_view;
 mod print_window;
 mod picture;
+mod popup;
 mod ruby;
 mod settings_window;
 mod table;
