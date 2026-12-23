@@ -121,3 +121,36 @@ fn language_changes_at_once_and_is_saved() {
     h.get_by_label_contains("設定を保存できません");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Even when "Size" is typed one character at a time, the line spacing follows at the original ratio (it does
+/// not stay shrunk at the "1" partway).
+#[test]
+fn typing_a_text_size_keeps_the_line_pitch_ratio() {
+    let (_g, mut h) = harness();
+    for (typed, size, pitch) in [("12", 120, 210), ("14", 140, 245), ("9", 90, 158), ("10", 100, 175)] {
+        let ctx = h.ctx.clone();
+        h.state_mut().set_body_text(pw_model::BodyText::default());
+        h.state_mut().run(ids::PAPER, &ctx);
+        h.run_steps(3);
+        type_number(&mut h, "大きさ", typed);
+        h.get_by_label("決定").click();
+        h.run_steps(3);
+        let t = h.state().format().body_text.unwrap_or_default();
+        assert_eq!((t.size, t.pitch), (size, pitch), "{typed} と打ったとき");
+    }
+}
+
+/// Presses a number box and types one character at a time.
+fn type_number(h: &mut Harness<'static, App>, label: &str, text: &str) {
+    let at = h.query_all_by_label(label).find(|n| n.accesskit_node().role() == egui::Role::SpinButton).unwrap().rect().center();
+    h.hover_at(at);
+    h.run_steps(1);
+    h.drag_at(at);
+    h.run_steps(1);
+    h.drop_at(at);
+    h.run_steps(2);
+    for c in text.chars() {
+        h.event(Event::Text(c.to_string()));
+        h.run_steps(3);
+    }
+}

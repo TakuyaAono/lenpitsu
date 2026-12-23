@@ -114,6 +114,10 @@ pub fn apply_dialog(style: &mut egui::Style) {
 /// Sets the look of egui for the whole application.
 pub fn apply(ctx: &egui::Context) {
     ctx.set_visuals(egui::Visuals::light());
+    // egui does not count a press longer than 0.8 seconds as a click. A click is also lost when drawing is
+    // slow and leaves a gap between press and release, so make it a click however long the press was, as with
+    // Windows buttons
+    ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
     let mut style = (*ctx.global_style()).clone();
     let v = &mut style.visuals;
     v.panel_fill = KINARI;

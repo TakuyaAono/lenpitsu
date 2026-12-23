@@ -47,6 +47,9 @@ pub(super) struct Draft {
     pub tab: Tab,
     page: PageSetup,
     text: BodyText,
+    /// Ratio of line spacing to character size. Kept when only the size changes (it changes only when the
+    /// line spacing is changed).
+    pitch_ratio: f32,
     reflow_only: bool,
     language: String,
     /// A language not in the list is specified by its language tag.
@@ -137,10 +140,12 @@ impl App {
 
     fn draft(&self, tab: Tab) -> Draft {
         let f = self.format();
+        let text = f.body_text.unwrap_or_default();
         Draft {
             tab,
             page: self.session.doc().page_setup(),
-            text: f.body_text.unwrap_or_default(),
+            text,
+            pitch_ratio: text.ratio(),
             reflow_only: f.reflow_only,
             other_language: !listed(&f.language),
             language: f.language,
@@ -286,12 +291,18 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
             ui.horizontal(|ui| {
                 ui.spacing_mut().item_spacing.x = 24.0;
                 let t = &mut d.text;
-                let (mut size, mut pitch) = (pt(t.size), pt(t.pitch));
+                let mut size = pt(t.size);
                 if widgets::number(ui, col, &text_labels[0], &mut size, 5.0..=40.0, "pt") {
-                    *t = t.with_size(units(size));
+                    // Compute from the remembered ratio, not from the current line spacing (so that the "1"
+                    // while typing "12" does not break the ratio)
+                    *t = BodyText::with_ratio(units(size), d.pitch_ratio);
                 }
+                // Read the value after the size change (the earlier value would be rounded up by the new
+                // lower limit and change the line spacing too)
+                let mut pitch = pt(t.pitch);
                 if widgets::number(ui, col, &text_labels[1], &mut pitch, pt(t.size)..=pt(t.size) * 4.0, "pt") {
                     *t = BodyText { pitch: units(pitch), ..*t }.normalized();
+                    d.pitch_ratio = t.ratio();
                 }
             });
             ui.add_space(8.0);
@@ -306,6 +317,7 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
         if widgets::button(&mut quiet, ButtonKind::Quiet, &reset).clicked() {
             *p = fresh;
             d.text = BodyText::default();
+            d.pitch_ratio = d.text.ratio();
         }
     });
     preview(ui, right, d.page, d.text, mode);

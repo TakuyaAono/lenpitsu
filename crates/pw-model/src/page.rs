@@ -104,11 +104,16 @@ impl BodyText {
         Self { size, pitch: self.pitch.clamp(size, size * 4) }
     }
 
-    /// Changes the size. The line spacing changes in the same proportion.
-    pub fn with_size(self, size: u16) -> Self {
-        let now = self.normalized();
-        let pitch = (f32::from(now.pitch) * f32::from(size) / f32::from(now.size)).round();
-        Self { size, pitch: pitch as u16 }.normalized()
+    /// Ratio of the line spacing to the size.
+    pub fn ratio(self) -> f32 {
+        let t = self.normalized();
+        f32::from(t.pitch) / f32::from(t.size)
+    }
+
+    /// Makes one from the size and the ratio of the line spacing to the size.
+    pub fn with_ratio(size: u16, ratio: f32) -> Self {
+        let size = size.clamp(*Self::SIZES.start(), *Self::SIZES.end());
+        Self { size, pitch: (f32::from(size) * ratio).round() as u16 }.normalized()
     }
 }
 
@@ -130,7 +135,9 @@ mod tests {
     fn body_text_keeps_lines_apart() {
         let t = BodyText::default();
         assert_eq!(t.normalized(), t);
-        assert_eq!(t.with_size(120), BodyText { size: 120, pitch: 210 });
+        assert_eq!(BodyText::with_ratio(120, t.ratio()), BodyText { size: 120, pitch: 210 });
+        // A size that cannot be chosen is brought into range keeping the ratio
+        assert_eq!(BodyText::with_ratio(10, t.ratio()), BodyText { size: 50, pitch: 88 });
         assert_eq!(BodyText { size: 200, pitch: 10 }.normalized(), BodyText { size: 200, pitch: 200 });
         assert_eq!(BodyText { size: 0, pitch: 9999 }.normalized(), BodyText { size: 50, pitch: 200 });
     }
