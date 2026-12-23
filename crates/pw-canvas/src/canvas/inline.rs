@@ -125,7 +125,9 @@ impl Canvas {
     /// Family list of a paragraph (in CSS notation).
     pub(super) fn family(&self, kind: pw_model::BlockKind) -> Cow<'static, str> {
         let st = block_style(kind);
-        let base = if matches!(kind, pw_model::BlockKind::Heading(_)) { &self.fonts.heading } else { &self.fonts.body };
+        // Table headings use the heading font too, as in the layout
+        let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.cell().is_some_and(|c| c.header);
+        let base = if heading { &self.fonts.heading } else { &self.fonts.body };
         match base {
             Some(f) => Cow::Owned(format!("{}, {}", quote(f), st.family)),
             None => Cow::Borrowed(st.family),
@@ -325,7 +327,7 @@ impl Pen<'_> {
             for item in line.items() {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let r = run.run();
-                let synth = Synth::from_parley(r.synthesis());
+                let synth = Synth::of(r);
                 for g in run.positioned_glyphs() {
                     let at = base + vec2(g.x + n * gap, g.y);
                     self.atlas.add_glyph(self.mesh, r.font(), g.id, r.font_size() * self.ppp, synth, at, self.ppp, run.style().brush);
@@ -464,5 +466,31 @@ mod tests {
             .flatten()
             .collect();
         assert!(ids.len() == 3 && !ids.contains(&0), "{ids:?}");
+    }
+
+    /// Bold text looks bold even with a font that has no bold face (BIZ UDMincho of Windows has weight 500).
+    /// Table headings use the heading font, as in the layout.
+    #[test]
+    fn bold_is_bold_in_every_font() {
+        use pw_model::{BlockKind, Mark, MarkKind};
+        if !std::path::Path::new("C:/Windows/Fonts/BIZ-UDMinchoM.ttc").exists() {
+            return;
+        }
+        let mut c = Canvas::new(&pw_model::Document::new());
+        c.set_fonts(CanvasFonts { body: Some("BIZ UDMincho".into()), heading: Some("BIZ UDGothic".into()), ..CanvasFonts::default() });
+        let mut bold = |kind, marks| {
+            let key = LayoutKey { text: "太い字".into(), marks, kind, width: 4000, zoom: 100 };
+            let (l, ..) = c.build_layout(&key, 400.0);
+            let line = l.lines().next().unwrap();
+            let Some(PositionedLayoutItem::GlyphRun(r)) = line.items().next() else { panic!() };
+            let r = *r.run();
+            let font = swash::FontRef::from_index(r.font().data.data(), r.font().index as usize).unwrap();
+            (Synth::of(&r).embolden, font.attributes().weight().0 >= 600)
+        };
+        let head = BlockKind::Cell(pw_model::Cell::new(1, 0, 0, true));
+        assert_eq!(bold(BlockKind::Paragraph, vec![]), (false, false));
+        assert_eq!(bold(BlockKind::Paragraph, vec![Mark::new(MarkKind::Bold, 0..3)]), (true, false));
+        assert_eq!(bold(head, vec![]), (false, true));
+        assert_eq!(bold(BlockKind::Heading(1), vec![]), (false, true));
     }
 }

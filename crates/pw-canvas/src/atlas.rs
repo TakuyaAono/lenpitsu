@@ -36,12 +36,25 @@ pub struct Synth {
 }
 
 impl Synth {
-    pub fn from_parley(s: parley::fontique::Synthesis) -> Self {
+    pub fn of(run: &parley::Run<'_, Color32>) -> Self {
+        let s = run.synthesis();
         Self {
             skew_deg: s.skew().map(|d| d.round() as i8).unwrap_or(0),
-            embolden: s.embolden(),
+            embolden: s.embolden() || thin(run),
         }
     }
+}
+
+/// Whether bold was requested but a face that is not bold was chosen (judged the same way as the layout).
+/// parley considers a face of weight 500 (BIZ UDMincho of Windows) sufficient for bold and does not embolden
+/// it.
+fn thin(run: &parley::Run<'_, Color32>) -> bool {
+    if run.font_attrs().weight.value() < 600.0 {
+        return false;
+    }
+    let font = run.font();
+    FontRef::from_index(font.data.data(), font.index as usize)
+        .is_some_and(|f| f.variations().next().is_none() && f.attributes().weight().0 < 600)
 }
 
 #[derive(Clone, Copy, Debug)]

@@ -383,7 +383,9 @@ fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: 
     // Preview
     let at = Rect::from_min_max(pos2(inner.left() + 192.0, rect.top()), pos2(end, rect.bottom()));
     if let Some(tex) = sample(ui, g, &e.id) {
+        // On rows with long actions on the right, shrink it so that it is not cut off
         let size = tex.resolution_vec2() / 2.0;
+        let size = size * (at.width() / size.x).clamp(0.6, 1.0);
         let sample_y = if error.is_some() { rect.top() + 26.0 } else { y };
         let to = Rect::from_min_size(pos2(at.left(), sample_y - size.y / 2.0), size);
         let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));

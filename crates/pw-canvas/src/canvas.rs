@@ -94,6 +94,7 @@ fn block_style(kind: BlockKind) -> BlockStyle {
         BlockKind::Picture => BlockStyle { space_before: 8.0, space_after: 16.0, ..body },
         // The table layout decides the space before and after
         BlockKind::Cell(c) => BlockStyle {
+            family: if c.header { SANS } else { body.family },
             weight: if c.header { 700.0 } else { 400.0 },
             line_height: 1.5,
             space_after: 0.0,

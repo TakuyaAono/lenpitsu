@@ -142,6 +142,29 @@ fn a_long_outline_scrolls() {
     assert_eq!(doc.index_of(&h.state().canvas().selection().focus.block), Some(79));
 }
 
+/// Pressing a heading shows it near the top of the text (so that the text that follows can be read).
+#[test]
+fn a_heading_is_shown_near_the_top() {
+    use pw_model::BlockKind;
+    let mut ids = pw_model::IdGen::new();
+    let blocks: Vec<_> = (0..200)
+        .map(|i| {
+            let kind = if i % 10 == 0 { BlockKind::Heading(1) } else { BlockKind::Paragraph };
+            pw_model::Block::new(ids.next(kind, |_| false), pw_model::BlockAttrs::new(kind), &format!("段落 {i}"))
+        })
+        .collect();
+    let mut h = harness(App::new(pw_model::Document::from_blocks(blocks, ids).unwrap(), None), 1280.0);
+    let first = h.state().canvas().caret_rect().unwrap().top();
+    for i in [150, 30, 100] {
+        h.get_by_label(&format!("段落 {i}")).click();
+        h.run_steps(10);
+        let doc = h.state().session().doc();
+        assert_eq!(doc.index_of(&h.state().canvas().selection().focus.block), Some(i));
+        let top = h.state().canvas().caret_rect().unwrap().top();
+        assert!((first - 100.0..first + 5.0).contains(&top), "段落 {i}: {top}（文書の先頭は {first}）");
+    }
+}
+
 /// A file with things Lenpitsu cannot handle is overwritten only after asking.
 #[test]
 fn overwriting_a_file_with_unreadable_parts_asks_first() {
