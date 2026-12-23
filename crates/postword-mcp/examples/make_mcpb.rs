@@ -36,6 +36,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "long_description": "Connects Claude Desktop to Lenpitsu (連筆), a word processor on this PC. Start Lenpitsu once before using it, so that the extension knows where Lenpitsu is. Edits arrive as proposals that you accept or reject in Lenpitsu.",
         "author": { "name": "Lenpitsu project" },
         "license": "MIT",
+        "icon": "icon.png",
         "server": {
             "type": "binary",
             "entry_point": "server/lenpitsu-mcp.exe",
@@ -50,6 +51,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", opt)?;
     zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
+    zip.start_file("icon.png", opt)?;
+    zip.write_all(&std::fs::read(root.join("docs/screens/app-icon/lenpitsu-256.png"))?)?;
     zip.start_file("server/lenpitsu-mcp.exe", opt)?;
     zip.write_all(&exe)?;
     zip.finish()?;

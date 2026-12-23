@@ -91,6 +91,7 @@ windows = { version = "0.62.2", features = [
     "Win32_Security_Cryptography",
     "Win32_Storage_FileSystem",
     "Win32_Storage_Xps",
+    "Win32_System_LibraryLoader",
     "Win32_System_Memory",
     "Win32_System_Pipes",
     "Win32_System_Threading",
@@ -99,6 +100,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Variant",
     "Win32_UI_Controls",
     "Win32_UI_Controls_Dialogs",
+    "Win32_UI_HiDpi",
     "Win32_UI_Input_Ime",
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
@@ -123,6 +125,8 @@ toml = "1.2.3"
 # jsonc-parser is MIT)
 toml_edit = "0.25.22"
 jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json", "preserve_order"] }
+# Icon and version information of the exe (used at build time only. MIT)
+winresource = "0.1.31"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
 [profile.dev.package."*"]

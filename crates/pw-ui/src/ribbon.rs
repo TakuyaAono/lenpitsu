@@ -557,18 +557,37 @@ impl Ribbon {
     }
 }
 
-/// Logo (our own): 「連」 in white on a vermilion rounded square.
+/// Logo: the same drawing as the application icon (the shape of `docs/screens/app-icon/lenpitsu-32.svg`, with
+/// the same coordinates).
 fn logo(ui: &mut Ui) {
+    const EDGE: Color32 = Color32::from_rgb(0xB9, 0xB2, 0xA2);
+    const PAPER: Color32 = Color32::from_rgb(0xFB, 0xF8, 0xF1);
+    const LINE: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1A);
+    const BODY: Color32 = Color32::from_rgb(0xC8, 0x37, 0x2D);
+    const TAIL: Color32 = Color32::from_rgb(0xF0, 0xA0, 0x9A);
+    const WOOD: Color32 = Color32::from_rgb(0xEB, 0xC4, 0x8E);
     let (rect, _) = ui.allocate_exact_size(vec2(22.0, 22.0), Sense::hover());
     let p = ui.painter();
-    p.rect_filled(rect, 5.0, theme::SHU);
-    p.text(
-        rect.center(),
-        Align2::CENTER_CENTER,
-        "連",
-        FontId::proportional(14.0),
-        Color32::WHITE,
-    );
+    let k = rect.width() / 256.0;
+    let at = |x: f32, y: f32| rect.min + vec2(x, y) * k;
+    p.rect_filled(rect, 56.0 * k, EDGE);
+    p.rect_filled(rect.shrink(8.0 * k), 48.0 * k, PAPER);
+    // The line continuing from the tip of the pencil
+    let curve = [at(80.0, 178.0), at(66.0, 208.0), at(100.0, 210.0), at(212.0, 206.0)];
+    p.add(egui::epaint::CubicBezierShape::from_points_stroke(curve, false, Color32::TRANSPARENT, egui::Stroke::new(19.0 * k, LINE)));
+    for end in [curve[0], curve[3]] {
+        p.circle_filled(end, 9.5 * k, LINE);
+    }
+    // The pencil (its tip at the origin, rotated 40 degrees)
+    let turn = egui::emath::Rot2::from_angle(40f32.to_radians());
+    let shape = |points: &[(f32, f32)], fill| {
+        let points = points.iter().map(|&(x, y)| at(86.0, 176.0) + turn * vec2(x, y) * k).collect();
+        p.add(egui::Shape::convex_polygon(points, fill, egui::Stroke::NONE));
+    };
+    shape(&[(-24.0, -50.0), (-24.0, -156.0), (24.0, -156.0), (24.0, -50.0)], BODY);
+    shape(&[(-24.0, -142.0), (-24.0, -166.0), (-18.0, -172.0), (18.0, -172.0), (24.0, -166.0), (24.0, -142.0)], TAIL);
+    shape(&[(-24.0, -50.0), (24.0, -50.0), (0.0, 0.0)], WOOD);
+    shape(&[(-9.6, -20.0), (9.6, -20.0), (0.0, 0.0)], LINE);
 }
 
 fn tab_button(ui: &mut Ui, t: &Tab, active: bool) -> egui::Response {

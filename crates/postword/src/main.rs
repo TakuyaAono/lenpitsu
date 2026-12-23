@@ -48,7 +48,9 @@ fn main() -> eframe::Result {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([640.0, 400.0])
-            .with_title(pw_i18n::tr("app-title")),
+            .with_title(pw_i18n::tr("app-title"))
+            // When empty, eframe does nothing. `set_window_icon` sets it, to use the image for each size
+            .with_icon(egui::IconData::default()),
         ..Default::default()
     };
     eframe::run_native(
@@ -61,7 +63,12 @@ fn main() -> eframe::Result {
                 postword::lang::new_document()
             };
             let font_ok = App::setup_context(&cc.egui_ctx);
-            let mut app = App::new(doc, hwnd(cc));
+            let hwnd = hwnd(cc);
+            #[cfg(windows)]
+            if let Some(h) = hwnd {
+                set_window_icon(h);
+            }
+            let mut app = App::new(doc, hwnd);
             app.set_settings_path(postword::settings::Settings::path());
             if !font_ok {
                 app.notify(pw_i18n::tr("ui-font-missing"));
@@ -88,4 +95,30 @@ fn main() -> eframe::Result {
             Ok(Box::new(Main(app)))
         }),
     )
+}
+
+/// Picks the icons of the window and the taskbar from those in the exe. Uses the image that fits the scale of
+/// the display, never shrinking a large one.
+#[cfg(windows)]
+fn set_window_icon(hwnd: isize) {
+    use windows::Win32::Foundation::{HWND, LPARAM, WPARAM};
+    use windows::Win32::System::LibraryLoader::GetModuleHandleW;
+    use windows::Win32::UI::HiDpi::{GetDpiForWindow, GetSystemMetricsForDpi};
+    use windows::Win32::UI::WindowsAndMessaging::{ICON_BIG, ICON_SMALL, IMAGE_ICON, LR_DEFAULTCOLOR, LoadImageW, SM_CXICON, SM_CXSMICON, SendMessageW, WM_SETICON};
+    use windows::core::PCWSTR;
+    /// The number of the icon that `build.rs` put in.
+    const ICON: PCWSTR = PCWSTR(std::ptr::without_provenance(1));
+    let hwnd = HWND(hwnd as *mut _);
+    // SAFETY: only our own window and the icons in our own exe are handled. The icons are used until the end,
+    // so they are not destroyed.
+    unsafe {
+        let Ok(exe) = GetModuleHandleW(None) else { return };
+        let dpi = GetDpiForWindow(hwnd).max(96);
+        for (metric, which) in [(SM_CXICON, ICON_BIG), (SM_CXSMICON, ICON_SMALL)] {
+            let size = GetSystemMetricsForDpi(metric, dpi);
+            if let Ok(icon) = LoadImageW(Some(exe.into()), ICON, IMAGE_ICON, size, size, LR_DEFAULTCOLOR) {
+                SendMessageW(hwnd, WM_SETICON, Some(WPARAM(which as usize)), Some(LPARAM(icon.0 as isize)));
+            }
+        }
+    }
 }
