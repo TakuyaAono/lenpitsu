@@ -126,13 +126,13 @@ fn run(d: &Definition, args: &[String], relay: &Path, env: def::Env<'_>) -> Resu
     Err(text.trim().to_string())
 }
 
-/// The relay of this Lenpitsu (`postword-mcp.exe` in the same folder as `lenpitsu.exe`).
+/// The relay of this Lenpitsu (`lenpitsu-mcp.exe` in the same folder as `lenpitsu.exe`).
 pub fn relay_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     // When run from tests or examples, it is one level up (target\debug)
-    [dir.join("postword-mcp.exe"), dir.parent()?.join("postword-mcp.exe")]
+    [dir.join("lenpitsu-mcp.exe"), dir.parent()?.join("lenpitsu-mcp.exe")]
         .into_iter()
         .find(|p| p.is_file())
-        .or_else(|| Some(dir.join("postword-mcp.exe")))
+        .or_else(|| Some(dir.join("lenpitsu-mcp.exe")))
 }

@@ -20,14 +20,14 @@ fn main() -> std::process::ExitCode {
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
-            eprintln!("postword-mcp: {e}");
+            eprintln!("lenpitsu-mcp: {e}");
             return std::process::ExitCode::FAILURE;
         }
     };
     match rt.block_on(relay::run()) {
         Ok(()) => std::process::ExitCode::SUCCESS,
         Err(e) => {
-            eprintln!("postword-mcp: {e}");
+            eprintln!("lenpitsu-mcp: {e}");
             std::process::ExitCode::FAILURE
         }
     }
@@ -35,7 +35,7 @@ fn main() -> std::process::ExitCode {
 
 #[cfg(not(windows))]
 fn main() {
-    eprintln!("postword-mcp: this OS is not supported yet");
+    eprintln!("lenpitsu-mcp: this OS is not supported yet");
     std::process::exit(1);
 }
 
@@ -137,7 +137,7 @@ mod relay {
                 "Lenpitsu is not running, and its location is unknown. Ask the user to start Lenpitsu once",
             )
         })?;
-        eprintln!("postword-mcp: starting Lenpitsu");
+        eprintln!("lenpitsu-mcp: starting Lenpitsu");
         let mut cmd = std::process::Command::new(&exe);
         cmd.stdin(std::process::Stdio::null())
             .stdout(std::process::Stdio::null())

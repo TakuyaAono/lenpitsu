@@ -54,7 +54,7 @@ pub fn marks_at(doc: &Document, p: &Position) -> Vec<MarkKind> {
         .collect()
 }
 
-/// Text of the selection (line breaks between blocks).
+/// Text of the selection (line breaks between blocks, tabs between cells of the same row).
 pub fn selected_text(doc: &Document, sel: &Selection) -> String {
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
@@ -66,7 +66,9 @@ pub fn selected_text(doc: &Document, sel: &Selection) -> String {
         let from = if i == i0 { s.offset } else { 0 };
         let to = if i == i1 { e.offset } else { b.len() };
         if i > i0 {
-            out.push('\n');
+            let cells = (doc.blocks()[i - 1].kind().cell(), b.kind().cell());
+            let same_row = matches!(cells, (Some(a), Some(c)) if a.table == c.table && a.row == c.row && a.col != c.col);
+            out.push(if same_row { '\t' } else { '\n' });
         }
         out.push_str(text::slice(b.text(), from..to).unwrap_or(""));
     }
@@ -88,6 +90,9 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
     let i0 = doc.index_of(&s.block).ok_or(ModelError::NoBlock(s.block.clone()))?;
     let i1 = doc.index_of(&e.block).ok_or(ModelError::NoBlock(e.block.clone()))?;
     let first = &doc.blocks()[i0];
+    if !joinable(first, &doc.blocks()[i1]) {
+        return Ok((clear_range_ops(doc, &s, &e, i0..i1 + 1)?, s));
+    }
     if s.offset < first.len() {
         ops.push(doc.delete_text_op(&s.block, s.offset..first.len())?);
     }
@@ -112,7 +117,49 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
     Ok((ops, s))
 }
 
-fn commit(
+/// Whether two may be joined into one paragraph (a table cell is not joined with the outside or with another
+/// cell).
+fn joinable(a: &Block, b: &Block) -> bool {
+    match (a.kind().cell(), b.kind().cell()) {
+        (None, None) => true,
+        (Some(a), Some(b)) => a.same_cell(b),
+        _ => false,
+    }
+}
+
+/// Ops that delete a selection with an end in a table cell. Cells remain and only their contents are deleted;
+/// paragraphs are not joined.
+fn clear_range_ops(
+    doc: &Document,
+    s: &Position,
+    e: &Position,
+    blocks: std::ops::Range<usize>,
+) -> Result<Vec<Op>, ModelError> {
+    let mut ops = Vec::new();
+    // A table without either end inside is deleted whole
+    let whole = |i: usize| {
+        pw_model::table_range(doc.blocks(), i).is_some_and(|r| r.start > blocks.start && r.end < blocks.end)
+    };
+    let mut prev = blocks.start.checked_sub(1).map(|j| &doc.blocks()[j]);
+    for i in blocks.clone() {
+        let b = &doc.blocks()[i];
+        let ends = b.id == s.block || b.id == e.block;
+        let extra = prev.is_some_and(|p| p.kind().cell().is_some() && joinable(p, b));
+        if !ends && (b.kind().cell().is_none() || whole(i) || extra) {
+            ops.push(Op::DeleteBlock { after: prev.map(|p| p.id.clone()), block: b.clone() });
+            continue;
+        }
+        let from = if b.id == s.block { s.offset } else { 0 };
+        let to = if b.id == e.block { e.offset } else { b.len() };
+        if from < to {
+            ops.push(doc.delete_text_op(&b.id, from..to)?);
+        }
+        prev = Some(b);
+    }
+    Ok(ops)
+}
+
+pub(crate) fn commit(
     session: &mut Session,
     before: &Selection,
     ops: Vec<Op>,
@@ -242,6 +289,14 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
         ops.push(doc.set_attrs_op(&b.id, a)?);
         return commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms);
     }
+    // At the start of the first cell of a table at the top of the document: add a paragraph before the table
+    // (there is no other way to add one)
+    if ops.is_empty() && at.offset == 0 && b.kind().cell().is_some() && doc.blocks()[0].id == b.id {
+        let nb = session.doc_for_ops().new_block(BlockAttrs::new(BlockKind::Paragraph), "");
+        let caret = Selection::caret(Position::new(nb.id.clone(), 0));
+        ops.push(Op::InsertBlock { after: None, block: nb });
+        return commit(session, sel, ops, caret, Coalesce::Never, now_ms);
+    }
     // The block after the range is deleted
     let after_delete = if ops.is_empty() {
         b
@@ -320,6 +375,16 @@ pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<
         return Ok(sel.clone());
     }
     let prev = doc.blocks()[i - 1].clone();
+    if !joinable(&prev, &b) {
+        if b.kind().cell().is_some() {
+            return Ok(sel.clone());
+        }
+        // At the start of the paragraph right after a table: delete it if empty (keep it at the end of the
+        // document), and move the cursor to the end of the table
+        let ops = if b.is_empty() && i + 1 < doc.blocks().len() { vec![doc.delete_block_op(&b.id)?] } else { Vec::new() };
+        let at = Selection::caret(Position::new(prev.id.clone(), prev.len()));
+        return commit(session, sel, ops, at, Coalesce::Never, now_ms);
+    }
     let ops = merge_ops(doc, &prev, &b)?;
     commit(
         session,
@@ -366,6 +431,14 @@ pub fn delete_forward(
     let Some(next) = doc.blocks().get(i + 1).cloned() else {
         return Ok(sel.clone());
     };
+    if !joinable(&b, &next) {
+        if b.kind().cell().is_some() || !b.is_empty() {
+            return Ok(sel.clone());
+        }
+        // An empty paragraph right before a table can be deleted
+        let ops = vec![doc.delete_block_op(&b.id)?];
+        return commit(session, sel, ops, Selection::caret(Position::new(next.id.clone(), 0)), Coalesce::Never, now_ms);
+    }
     let ops = merge_ops(doc, &b, &next)?;
     commit(session, sel, ops, Selection::caret(p), Coalesce::Never, now_ms)
 }
@@ -433,7 +506,7 @@ pub fn toggle_mark(
     commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
-/// Changes the kind of the blocks in the selection.
+/// Changes the kind of the blocks in the selection (table cells do not change).
 pub fn set_kind(
     session: &mut Session,
     sel: &Selection,
@@ -444,7 +517,7 @@ pub fn set_kind(
     let mut ops = Vec::new();
     for id in selected_blocks(doc, sel) {
         let b = doc.block(&id).expect("選択範囲のブロック");
-        if b.kind() != kind {
+        if b.kind() != kind && b.kind().cell().is_none() {
             let mut a = b.attrs.clone();
             a.kind = kind;
             ops.push(doc.set_attrs_op(&id, a)?);
@@ -485,13 +558,16 @@ pub fn toggle_list(
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
     let doc = session.doc();
-    let all = selected_blocks(doc, sel).iter().all(|id| {
+    let all = selected_blocks(doc, sel).iter().filter(|id| doc.block(id).is_some_and(|b| b.kind().cell().is_none())).all(|id| {
         matches!(doc.block(id).map(|b| b.kind()), Some(BlockKind::ListItem { ordered, .. }) if ordered == ordered_list)
     });
     let doc = session.doc();
     let mut ops = Vec::new();
     for id in selected_blocks(doc, sel) {
         let b = doc.block(&id).expect("選択範囲のブロック");
+        if b.kind().cell().is_some() {
+            continue;
+        }
         let mut a = b.attrs.clone();
         a.kind = if all {
             BlockKind::Paragraph

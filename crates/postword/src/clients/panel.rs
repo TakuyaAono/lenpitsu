@@ -36,7 +36,7 @@ impl Panel {
     pub fn sample(clients: Vec<(Definition, Status)>, changing: Option<&str>) -> (Self, Sender<Result<(), String>>) {
         let (tx, done) = channel();
         let busy = changing.map(|id| Busy { id: id.to_string(), done });
-        let relay = Some(PathBuf::from("postword-mcp.exe"));
+        let relay = Some(PathBuf::from("lenpitsu-mcp.exe"));
         (Self { loaded: true, fixed: true, relay, clients, busy, ..Self::default() }, tx)
     }
 

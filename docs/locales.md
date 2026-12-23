@@ -57,7 +57,7 @@ seconds-ago = { $count ->
 ### 5. 注意
 
 - 画面の漢字は日本語のフォント（Yu Gothic UI など）で描いている。中国語を足すと、同じ漢字でも字形が日本語のものになる。言語ごとに画面のフォントの順番を変える仕組みは、中国語を足すときに作る予定
-- 右から左に書く言語（アラビア語など）の画面は、まだ確かめていない
+- **右から左に書く言語（アラビア語、ヘブライ語など）と、モンゴル語の縦書きには対応していない**（初回リリースには入れない）。言語ファイルを足すと画面の文は替わるが、画面の左右の配置と、本文を書き進める向きは変わらない
 
 ### 開発する人へ
 
@@ -110,7 +110,7 @@ In Lenpitsu, open the "View" tab → "Display language". The files are read agai
 ### 5. Notes
 
 - Kanji on the screen are drawn with Japanese fonts (Yu Gothic UI etc.). Chinese text will show Japanese glyph shapes until per-language screen fonts are added (planned together with Chinese)
-- Right-to-left screens (Arabic etc.) have not been checked yet
+- **Right-to-left languages (Arabic, Hebrew, etc.) and vertical Mongolian are not supported** (not in the first release). Adding a language file changes the words on the screen, but not the left/right layout of the screen or the direction in which the text itself runs
 
 ### For developers
 

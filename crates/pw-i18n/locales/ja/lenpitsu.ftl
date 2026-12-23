@@ -407,6 +407,7 @@ block-paragraph = 段落
 block-heading = 見出し{ $level }
 block-bullet = 箇条書き
 block-numbered = 番号付き
+block-cell = 表のセル
 
 ## File
 
@@ -418,7 +419,7 @@ file-filter-md = Markdown
 file-type-both = EPUB（2 版同梱: 筆者レイアウトとリフロー）
 file-type-reflow = EPUB（リフロー版だけ）
 file-opened = 開きました: { $path }
-file-opened-skipped = （読み込めない要素を飛ばしました: { $elements }）
+file-opened-skipped = （連筆がまだ扱えないため、出していないもの: { $elements }）
 file-open-failed = 開けません: { $error }
 file-saved = 保存しました: { $path }{ $pages }
 file-saved-pages = （筆者レイアウト { $count } ページ）
@@ -488,7 +489,7 @@ client-change-failed = 設定を変えられませんでした: { $error }
 client-others = この PC に見つからないもの: { $clients }
 client-definition-bad = AI アプリの定義ファイル { $file } を読めません: { $error }
 client-backup-failed = 控えを作れません: { $error }
-client-relay-missing = AI アプリとの間をつなぐ postword-mcp.exe が見つかりません。連筆を入れ直してください。
+client-relay-missing = AI アプリとの間をつなぐ lenpitsu-mcp.exe が見つかりません。連筆を入れ直してください。
 client-intro = お使いの AI アプリを選ぶと、必要な設定を連筆が書き足します。
 client-connect = つなぐ
 client-reconnect = こちらにつなぎ直す
@@ -586,6 +587,9 @@ page-right = 右
 page-capacity = 1 行 { $chars } 字 × { $lines } 行
 page-paper-size = 用紙の大きさ
 page-size = { $name } { $side }　{ $width } × { $height } mm
+page-text = 本文の文字
+page-text-size = 大きさ
+page-text-pitch = 行送り
 page-reset = 既定に戻す
 page-now-landscape = 用紙を横長にしました
 page-now-portrait = 用紙を縦長にしました
@@ -610,3 +614,42 @@ log-did-layout = ページの体裁を見た
 log-did-propose = 書き換えを提案した
 log-did-title = 題名を提案した
 log-did-status = 提案の状態を見た
+
+# Panel widths, and confirmation before overwriting
+panel-width-save-failed = 一覧の幅を設定に残せませんでした: { $error }
+outline-edge = 見出しの一覧の幅
+right-panel-edge = 右の一覧の幅
+list-separator = 、
+overwrite-title = 上書き保存すると、消えるものがあります
+overwrite-body = 「{ $file }」には、連筆がまだ扱えないものが入っています。上書き保存すると、次のものがファイルから消えます。
+overwrite-hint = 別の名前で保存すると、元のファイルはそのまま残ります。
+overwrite-other-name = 別の名前で保存
+overwrite-anyway = 上書き保存する
+loss-image = 画像・図
+loss-math = 数式
+loss-ruby = ルビ（読みがな）
+loss-aside = 注・囲み
+loss-rule = 区切りの線
+loss-text = 段落の外に置かれた文字
+loss-format = 改行や引用などの書式（文字は残ります）
+
+# Tables
+
+table-size = { $cols } 列 × { $rows } 行
+table-cols = 列
+table-rows = 行
+table-insert = 入れる
+table-paste-hint = Excel や CSV の表は、本文にそのまま貼り付けられます。
+table-header-row = 1 行目を見出しにする
+table-rows-cols = 行と列
+table-paste-as-text = 文字として貼り直す
+table-row-above = 上に行を足す
+table-row-below = 下に行を足す
+table-col-left = 左に列を足す
+table-col-right = 右に列を足す
+table-delete-row = この行を消す
+table-delete-col = この列を消す
+table-delete = 表を消す
+table-paste-too-big = 表が大きすぎるので、文字として貼り付けました
+table-paste-broken = 表として読めなかったので、文字として貼り付けました
+table-not-in-genko = 表は横書きの文書で使えます。原稿用紙には入れられません。

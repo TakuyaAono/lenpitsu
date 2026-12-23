@@ -722,6 +722,17 @@ fn page_setup_is_kept_in_the_document() {
     let p = h.state().session().doc().page_setup();
     assert_eq!((p.paper_name(), p.is_landscape()), (Some("B5"), true));
     assert!(!h.state().is_dirty());
+    // Character size and line spacing of the body text
+    let t = pw_model::BodyText { size: 120, pitch: 200 };
+    h.state_mut().set_body_text(t);
+    assert!(h.state().is_dirty());
+    h.state_mut().save_to(&path).unwrap();
+    h.state_mut().open_path(&path);
+    assert_eq!(h.state().session().doc().body_text, Some(t));
+    h.state_mut().set_body_text(pw_model::BodyText::default());
+    assert_eq!(h.state().session().doc().body_text, None);
+    h.state_mut().set_body_text(t);
+    assert!(!h.state().is_dirty());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
@@ -968,4 +979,109 @@ fn first_file_names() {
     assert!(h.state_mut().save_as(&dir.join("乙.epub"), false));
     assert_eq!(names(&h), ["乙.pdf", "乙.docx", "乙.md", "乙-fixed.epub", "乙-reflow.epub"]);
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+fn table_cells(h: &Harness<'static, App>) -> Vec<(u16, u16, bool, String)> {
+    let blocks = h.state().session().doc().blocks();
+    blocks.iter().filter_map(|b| b.kind().cell().map(|c| (c.row, c.col, c.header, b.text().to_string()))).collect()
+}
+
+fn size(h: &Harness<'static, App>) -> (u16, u16) {
+    let cells = table_cells(h);
+    (cells.iter().map(|c| c.0 + 1).max().unwrap_or(0), cells.iter().map(|c| c.1 + 1).max().unwrap_or(0))
+}
+
+/// "Insert" → "Add a table" → choose the size with the arrow keys and press Enter. Typing continues in the
+/// cell, Tab moves on, and in the last cell it adds a row.
+#[test]
+fn insert_table_with_the_keyboard() {
+    let mut h = harness();
+    text(&mut h, "前");
+    h.get_by_label("挿入").click();
+    h.run_steps(2);
+    h.get_by_label("表を入れる").click();
+    h.run_steps(3);
+    assert!(h.query_all_by_label("3 列 × 3 行").next().is_some());
+    key(&mut h, Key::ArrowRight, Modifiers::NONE);
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    key(&mut h, Key::Enter, Modifiers::NONE);
+    h.run_steps(3);
+    assert_eq!(size(&h), (2, 4));
+    assert!(table_cells(&h).iter().all(|c| c.2 == (c.0 == 0)));
+    text(&mut h, "月");
+    key(&mut h, Key::Tab, Modifiers::NONE);
+    text(&mut h, "数");
+    assert_eq!(table_cells(&h)[0].3, "月");
+    assert_eq!(table_cells(&h)[1].3, "数");
+    // Up and down arrows go to the neighboring row in the same column
+    key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    text(&mut h, "下");
+    assert_eq!(table_cells(&h)[5].3, "下");
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    text(&mut h, "上");
+    assert!(table_cells(&h)[1].3.contains('上'), "{:?}", table_cells(&h));
+    // It can also leave the table
+    key(&mut h, Key::ArrowUp, Modifiers::NONE);
+    text(&mut h, "文");
+    assert!(h.state().session().doc().blocks()[0].text().contains('文'));
+    for _ in 0..3 {
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    }
+    text(&mut h, "後");
+    assert_eq!(h.state().session().doc().blocks().last().unwrap().text(), "後");
+    // Closing with Esc inserts nothing
+    let before = plain(&h);
+    h.get_by_label("表を入れる").click();
+    h.run_steps(3);
+    key(&mut h, Key::Escape, Modifiers::NONE);
+    h.run_steps(2);
+    assert!(h.query_all_by_label("3 列 × 3 行").next().is_none());
+    assert_eq!(plain(&h), before);
+}
+
+/// Pasting an Excel table makes a table, and "Paste as text" appears only right after.
+#[test]
+fn paste_table_and_paste_again_as_text() {
+    let mut h = harness();
+    let src = "月\t貸出\r\n4 月\t412\r\n";
+    h.event(Event::Paste(src.into()));
+    h.run_steps(3);
+    assert_eq!(size(&h), (2, 2));
+    h.get_by_label("文字として貼り直す").click();
+    h.run_steps(3);
+    assert_eq!(size(&h), (0, 0));
+    assert!(plain(&h).starts_with("月\t貸出\n4 月\t412"), "{:?}", plain(&h));
+    key(&mut h, Key::A, Modifiers::COMMAND);
+    key(&mut h, Key::Delete, Modifiers::NONE);
+    h.event(Event::Paste(src.into()));
+    h.run_steps(3);
+    text(&mut h, "x");
+    h.run_steps(2);
+    assert!(h.query_by_label("文字として貼り直す").is_none());
+    // Operations of the bar
+    h.get_by_label("行と列").click();
+    h.run_steps(3);
+    h.get_by_label("右に列を足す").click();
+    h.run_steps(3);
+    assert_eq!(size(&h), (2, 3));
+    h.get_by_label("1 行目を見出しにする").click();
+    h.run_steps(3);
+    assert!(table_cells(&h).iter().all(|c| !c.2));
+    text(&mut h, "y");
+    assert!(table_cells(&h).iter().any(|c| c.3 == "y"), "操作のあとも続けて打てる");
+    // A table that cannot be read is inserted as text, with a message
+    key(&mut h, Key::End, Modifiers::COMMAND);
+    h.event(Event::Paste("a\tb\nc".into()));
+    h.run_steps(3);
+    assert!(h.query_by_label("表として読めなかったので、文字として貼り付けました").is_some());
+    assert!(plain(&h).ends_with("a\tb\nc"));
+}
+
+/// "Add a table" cannot be pressed on manuscript paper.
+#[test]
+fn no_tables_on_manuscript_paper() {
+    let mut d = Document::new();
+    d.mode = pw_model::Mode::Genko;
+    let app = App::new(d, None);
+    assert!(!app.cmd_state(pw_core::command::ids::INSERT_TABLE).enabled);
 }

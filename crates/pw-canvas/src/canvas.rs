@@ -11,7 +11,7 @@ use parley::{
     LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
 };
 use pw_model::{
-    BlockId, BlockKind, Document, Mark, MarkKind, Position, Selection, Session, text,
+    BlockId, BlockKind, Document, Grid, Mark, MarkKind, Position, Selection, Session, table_range, text,
 };
 
 mod a11y;
@@ -20,7 +20,7 @@ mod suggest;
 pub use suggest::{Suggestion, SuggestionAction};
 
 use crate::atlas::{GlyphAtlas, Synth};
-use crate::edit;
+use crate::{edit, table};
 
 /// Color of the text.
 pub const INK: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1A);
@@ -28,6 +28,12 @@ const LINK: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const SELECTION: Color32 = Color32::from_rgb(0xC8, 0xD3, 0xF5);
 const COMPOSING: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const PAPER: Color32 = Color32::WHITE;
+/// Table rules, and the background of heading cells.
+const TABLE_RULE: Color32 = Color32::from_rgb(0xC9, 0xC5, 0xBB);
+const TABLE_HEAD: Color32 = Color32::from_rgb(0xF4, 0xF2, 0xEE);
+/// Padding inside cells (horizontal, vertical), and the space before and after a table.
+const CELL_PAD: Vec2 = vec2(10.0, 6.0);
+const TABLE_GAP: f32 = 10.0;
 const DESK: Color32 = Color32::from_rgb(0xEE, 0xEC, 0xE7);
 
 const SERIF: &str = "\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", \"MS Mincho\", serif";
@@ -77,6 +83,13 @@ fn block_style(kind: BlockKind) -> BlockStyle {
         BlockKind::ListItem { depth, .. } => BlockStyle {
             indent: 28.0 * (depth as f32 + 1.0),
             space_after: 2.0,
+            ..body
+        },
+        // The table layout decides the space before and after
+        BlockKind::Cell(c) => BlockStyle {
+            weight: if c.header { 700.0 } else { 400.0 },
+            line_height: 1.5,
+            space_after: 0.0,
             ..body
         },
     }
@@ -146,6 +159,15 @@ struct Geom {
     height: f32,
 }
 
+/// Tables laid out in the previous frame (text coordinates).
+#[derive(Clone, Debug)]
+struct TableGeom {
+    rect: Rect,
+    /// Rectangle of the cell, whether it is a heading, and the numbers of the blocks in it (within the
+    /// document).
+    cells: Vec<(Rect, bool, Range<usize>)>,
+}
+
 /// Information within the screen used for showing the composition.
 #[derive(Clone, Debug, Default)]
 pub struct Composition {
@@ -168,6 +190,7 @@ pub struct Canvas {
     atlas: GlyphAtlas,
     cache: HashMap<BlockId, Cached>,
     geom: Vec<Geom>,
+    tables: Vec<TableGeom>,
     /// Origin of the text (screen coordinates).
     origin: Pos2,
     zoom: f32,
@@ -217,6 +240,17 @@ pub struct CanvasOutput {
     pub focused: bool,
     /// Button pressed in a proposal frame in the text.
     pub suggestion: Option<SuggestionAction>,
+    /// How pasted text was treated (made into a table, or inserted as text because it could not be).
+    pub pasted: Option<Pasted>,
+}
+
+/// How pasted text was treated.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Pasted {
+    /// Made into a table (the original text).
+    Table(String),
+    TooBig,
+    Broken,
 }
 
 fn quant(f: f32) -> u32 {
@@ -232,6 +266,7 @@ impl Canvas {
             atlas: GlyphAtlas::new(),
             cache: HashMap::new(),
             geom: Vec::new(),
+            tables: Vec::new(),
             origin: Pos2::ZERO,
             zoom: 1.0,
             sel: Selection::caret(Position::new(first, 0)),
@@ -391,7 +426,7 @@ impl Canvas {
                     self.handle_pointer(ui, &resp, session.doc());
                 }
                 if self.focused && self.composition.block.is_none() {
-                    out.changed |= self.handle_keys(ui, session, now_ms);
+                    out.changed |= self.handle_keys(ui, session, now_ms, &mut out.pasted);
                     if out.changed {
                         // Paragraphs were added or removed, so lay out again before drawing
                         self.sel = edit::clamp_sel(session.doc(), &self.sel);
@@ -426,7 +461,25 @@ impl Canvas {
         self.relayout(doc, text_w);
         let mut y = pad;
         self.geom.clear();
-        for b in doc.blocks() {
+        self.tables.clear();
+        let mut in_table = 0;
+        for (i, b) in doc.blocks().iter().enumerate() {
+            if i < in_table {
+                continue;
+            }
+            if let Some(r) = table_range(doc.blocks(), i) {
+                in_table = r.end;
+                y = self.place_table(doc, r.clone(), side + pad, y + TABLE_GAP * z, text_w) + TABLE_GAP * z;
+                // Proposals for paragraphs in a table are gathered below the table
+                for gh in &mut self.ghosts {
+                    if doc.blocks()[r.clone()].iter().any(|b| self.suggestions[gh.index].block == b.id) {
+                        let h = gh.height();
+                        gh.rect = Rect::from_min_size(pos2(side + pad, y), vec2(text_w, h));
+                        y += h + suggest::GAP;
+                    }
+                }
+                continue;
+            }
             let st = block_style(b.kind());
             let h = self.cache.get(&b.id).map(|c| c.layout.height()).unwrap_or(0.0);
             y += st.space_before * z;
@@ -449,7 +502,75 @@ impl Canvas {
         y
     }
 
+    /// Decides the positions of the cells of one table and the paragraphs in them (equal column widths).
+    /// Returns the bottom of the table.
+    fn place_table(&mut self, doc: &Document, range: Range<usize>, x: f32, top: f32, width: f32) -> f32 {
+        let z = self.zoom;
+        let pad = CELL_PAD * z;
+        let blocks = &doc.blocks()[range.clone()];
+        let grid = Grid::of(blocks);
+        let numeric = grid.numeric_cols(blocks);
+        let col_w = width / f32::from(grid.cols.max(1));
+        let height = |i: usize| {
+            let min = block_style(blocks[i].kind());
+            let h = self.cache.get(&blocks[i].id).map_or(0.0, |c| c.layout.height());
+            h.max(min.size * min.line_height * z)
+        };
+        let content = |r: &Range<usize>| r.clone().map(height).sum::<f32>() + pad.y * 2.0;
+        let mut heights = vec![0.0f32; usize::from(grid.rows)];
+        for c in grid.cells.iter().filter(|c| c.cell.rows == 1) {
+            let h = &mut heights[usize::from(c.cell.row)];
+            *h = h.max(content(&c.blocks));
+        }
+        // If a cell spanning rows does not fit, make the last row taller
+        for c in grid.cells.iter().filter(|c| c.cell.rows > 1) {
+            let rows = usize::from(c.cell.row)..usize::from(c.cell.row + c.cell.rows);
+            let short = content(&c.blocks) - heights[rows.clone()].iter().sum::<f32>();
+            heights[rows.end - 1] += short.max(0.0);
+        }
+        let mut tops = vec![top];
+        for h in &heights {
+            tops.push(tops.last().expect("先頭") + h);
+        }
+        let mut cells = Vec::new();
+        let mut at: Vec<Option<Geom>> = vec![None; blocks.len()];
+        for c in &grid.cells {
+            let rect = Rect::from_min_max(
+                pos2(x + col_w * f32::from(c.cell.col), tops[usize::from(c.cell.row)]),
+                pos2(x + col_w * f32::from(c.cell.col + c.cell.cols), tops[usize::from(c.cell.row + c.cell.rows)]),
+            );
+            let mut y = rect.top() + pad.y;
+            for i in c.blocks.clone() {
+                let mut left = rect.left() + pad.x;
+                if numeric[usize::from(c.cell.col)] && c.cell.cols == 1 {
+                    let w = self.cache.get(&blocks[i].id).map_or(0.0, |c| c.layout.width());
+                    left = left.max(rect.right() - pad.x - w);
+                }
+                at[i] = Some(Geom { id: blocks[i].id.clone(), x: left, top: y, height: height(i) });
+                y += height(i);
+            }
+            cells.push((rect, c.cell.header, range.start + c.blocks.start..range.start + c.blocks.end));
+        }
+        self.geom.extend(at.into_iter().map(|g| g.expect("どの段落もセルの中")));
+        let bottom = *tops.last().expect("先頭");
+        self.tables.push(TableGeom { rect: Rect::from_min_max(pos2(x, top), pos2(x + width, bottom)), cells });
+        bottom
+    }
+
+    /// Rectangle of the table that has the cursor (screen coordinates). `None` if not in a table.
+    pub fn table_rect(&self, doc: &Document) -> Option<Rect> {
+        let i = doc.index_of(&self.sel.focus.block)?;
+        let t = self.tables.iter().find(|t| t.cells.iter().any(|c| c.2.contains(&i)))?;
+        Some(t.rect.translate(self.origin.to_vec2()))
+    }
+
     fn relayout(&mut self, doc: &Document, width: f32) {
+        // Width of the paragraphs in cells
+        let mut cell_w: HashMap<u32, f32> = HashMap::new();
+        for c in doc.blocks().iter().filter_map(|b| b.kind().cell()) {
+            let n = cell_w.entry(c.table).or_default();
+            *n = n.max(f32::from(c.col + c.cols));
+        }
         let z = self.zoom;
         let comp = self.composition.clone();
         let mut alive = std::collections::HashSet::new();
@@ -459,6 +580,10 @@ impl Canvas {
                 (Cow::Owned(comp.text.clone()), shift_marks(b, &comp))
             } else {
                 (Cow::Borrowed(b.text()), b.marks().iter().cloned().collect())
+            };
+            let width = match b.kind().cell() {
+                Some(c) => (width / cell_w[&c.table] * f32::from(c.cols) - CELL_PAD.x * 2.0 * z).max(16.0 * z),
+                None => width,
             };
             let key = LayoutKey {
                 text: txt.to_string(),
@@ -514,7 +639,7 @@ impl Canvas {
             }
         }
         let mut layout = b.build(text);
-        layout.break_all_lines(Some((width - st.indent * z).max(40.0)));
+        layout.break_all_lines(Some((width - st.indent * z).max(if key.kind.cell().is_some() { 8.0 } else { 40.0 })));
         layout
     }
 
@@ -550,11 +675,18 @@ impl Canvas {
 
     /// The position closest to a point in text coordinates.
     fn hit(&self, doc: &Document, p: Pos2) -> Option<Position> {
-        let g = self
-            .geom
-            .iter()
-            .find(|g| p.y < g.top + g.height)
-            .or(self.geom.last())?;
+        let table = self.tables.iter().find(|t| t.rect.y_range().contains(p.y));
+        let g = match table {
+            // Within the height of a table, the closest cell (even on a rule, one is chosen)
+            Some(t) => {
+                let (_, _, blocks) = t.cells.iter().min_by(|a, b| {
+                    a.0.distance_sq_to_pos(p).total_cmp(&b.0.distance_sq_to_pos(p))
+                })?;
+                let inside = &self.geom[blocks.clone()];
+                inside.iter().find(|g| p.y < g.top + g.height).or(inside.last())?
+            }
+            None => self.geom.iter().find(|g| p.y < g.top + g.height).or(self.geom.last())?,
+        };
         let c = self.cache.get(&g.id)?;
         let y = (p.y - g.top).clamp(0.0, (g.height - 1.0).max(0.0));
         let cur = Cursor::from_point(&c.layout, p.x - g.x, y);
@@ -641,7 +773,7 @@ impl Canvas {
     }
 
     /// Editing keys. True if the document changed.
-    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64) -> bool {
+    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64, pasted: &mut Option<Pasted>) -> bool {
         let events = ui.input(|i| i.events.clone());
         let mut changed = false;
         for ev in events {
@@ -657,6 +789,27 @@ impl Canvas {
                     }
                 }
                 egui::Event::Paste(t) => {
+                    // Outside a table, in a horizontal document, tables from Excel and the like become tables
+                    let read = if session.doc().mode == pw_model::Mode::Yokogaki
+                        && table::cell_at(session.doc(), &self.sel).is_none()
+                    {
+                        table::read_pasted(&t)
+                    } else {
+                        table::Pasted::Text
+                    };
+                    match read {
+                        table::Pasted::Table(rows) => {
+                            if let Ok(s) = table::insert_table(session, &self.sel, &rows, true, now_ms) {
+                                self.after_edit(s);
+                                changed = true;
+                                *pasted = Some(Pasted::Table(t));
+                                continue;
+                            }
+                        }
+                        table::Pasted::TooBig => *pasted = Some(Pasted::TooBig),
+                        table::Pasted::Broken => *pasted = Some(Pasted::Broken),
+                        table::Pasted::Text => {}
+                    }
                     let marks = self.typing_marks(session.doc());
                     if let Ok(s) = edit::insert_text(session, &self.sel, &t, &marks, now_ms) {
                         self.after_edit(s);
@@ -713,6 +866,9 @@ impl Canvas {
             K::Backspace => Some(edit::backspace(session, &self.sel, now_ms)),
             K::Delete => Some(edit::delete_forward(session, &self.sel, now_ms)),
             K::Enter if !m.command => Some(edit::split(session, &self.sel, now_ms)),
+            K::Tab if !m.command && !m.alt && table::cell_at(doc, &self.sel).is_some() => {
+                Some(table::next_cell(session, &self.sel, m.shift, now_ms))
+            }
             K::Tab if !m.command && !m.alt => {
                 let in_list = edit::selected_blocks(doc, &self.sel)
                     .iter()
@@ -759,6 +915,14 @@ impl Canvas {
                         None => return false,
                     }
                 };
+                // If it hit the padding of a table or the space between paragraphs and the line did not
+                // change, go to the neighboring paragraph or cell
+                let stuck = self.caret_box(doc, &p).is_some_and(|b| (b.top() - cr.top()).abs() < 1.0);
+                let p = if stuck && matches!(key, K::ArrowUp | K::ArrowDown) {
+                    self.beyond(doc, &p, x, key == K::ArrowDown).unwrap_or(p)
+                } else {
+                    p
+                };
                 let p = if dy > 0.0 && p == self.sel.focus {
                     let last = doc.blocks().last().expect("ブロック");
                     Position::new(last.id.clone(), last.len())
@@ -794,6 +958,39 @@ impl Canvas {
             }
             _ => false,
         }
+    }
+
+    /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to
+    /// horizontal position `x`.
+    fn beyond(&self, doc: &Document, p: &Position, x: f32, down: bool) -> Option<Position> {
+        let i = doc.index_of(&p.block)?;
+        let table = self.tables.iter().find(|t| t.cells.iter().any(|c| c.2.contains(&i)));
+        let edge = match table {
+            Some(t) => {
+                let (rect, _, blocks) = t.cells.iter().find(|c| c.2.contains(&i))?;
+                // If the cell has a next paragraph, go there
+                let inner = if down { i + 1 < blocks.end } else { i > blocks.start };
+                match (inner, down) {
+                    (true, _) => None,
+                    (false, true) if rect.bottom() + 1.0 < t.rect.bottom() => {
+                        return self.hit(doc, pos2(x, rect.bottom() + CELL_PAD.y * self.zoom + 1.0));
+                    }
+                    (false, false) if rect.top() - 1.0 > t.rect.top() => {
+                        return self.hit(doc, pos2(x, rect.top() - CELL_PAD.y * self.zoom - 1.0));
+                    }
+                    _ => Some(if down { t.cells.iter().map(|c| c.2.end).max()? } else { t.cells.iter().map(|c| c.2.start).min()? }),
+                }
+            }
+            None => None,
+        };
+        let j = match (edge, down) {
+            (Some(end), true) => end,
+            (None, true) => i + 1,
+            (Some(start), false) => start.checked_sub(1)?,
+            (None, false) => i.checked_sub(1)?,
+        };
+        let g = self.geom.get(j)?;
+        self.hit(doc, pos2(x, if down { g.top + 1.0 } else { g.top + g.height - 1.0 }))
     }
 
     fn move_to(&mut self, p: Position, extend: bool) {
@@ -844,6 +1041,19 @@ impl Canvas {
         let mut mesh = Mesh::default();
         if let Some(t) = atlas.texture_id() {
             mesh.texture_id = t;
+        }
+        // Background and rules of tables
+        for t in &self.tables {
+            if t.rect.bottom() < vp.top() || t.rect.top() > vp.bottom() {
+                continue;
+            }
+            for (r, header, _) in &t.cells {
+                let r = r.translate(o);
+                if *header {
+                    painter.rect_filled(r, 0.0, TABLE_HEAD);
+                }
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0, TABLE_RULE), egui::StrokeKind::Middle);
+            }
         }
         let mut numbering: Vec<u32> = Vec::new();
         for (bi, g) in self.geom.iter().enumerate() {

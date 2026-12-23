@@ -1,8 +1,9 @@
 //! Layout of the author's layout version: lays out the text (a `pw-model` document) into pages of the common
 //! page format (`pw-page`).
 //!
-//! - Horizontal: `yokogumi`. Body text 10pt. Headings in Gothic, body in Mincho. Paper and margins follow the
-//!   document settings (default A5)
+//! - Horizontal: `yokogumi`. Character size and line spacing of the body text follow the document settings
+//!   (default 10pt, 17.5pt). Headings in Gothic, body in Mincho. Paper and margins follow the document
+//!   settings (default A5)
 //! - Manuscript paper: `genko-grid`. 400 characters per sheet (20 characters × 20 lines). The paper follows
 //!   the document settings (default B4 landscape)
 //!
@@ -14,7 +15,7 @@ use std::sync::{Arc, OnceLock};
 
 use genko_grid::geometry::{Geometry, Paper};
 use genko_grid::{GridSpec, SlotPosition, UnitKind};
-use pw_model::{Block, BlockKind, Document, MarkKind, Mode, PageSetup};
+use pw_model::{Block, BlockKind, BodyText, Document, Grid, MarkKind, Mode, PageSetup, table_range};
 use pw_page::system_fonts::{SystemFont, SystemFonts};
 use yokogumi as yk;
 
@@ -105,19 +106,21 @@ pub fn pdf(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
 }
 
 /// Character size and line spacing of the body text (pt).
-const BODY_SIZE: f32 = 10.0;
-const BODY_LINE: f32 = 17.5;
+fn body_pt(t: BodyText) -> (f32, f32) {
+    (f32::from(t.size) / 10.0, f32::from(t.pitch) / 10.0)
+}
 
 /// Characters per line and lines per page for horizontal writing (body text only).
-pub fn yokogaki_capacity(p: PageSetup) -> (u32, u32) {
+pub fn yokogaki_capacity(p: PageSetup, t: BodyText) -> (u32, u32) {
+    let (size, line) = body_pt(t);
     let w = dmm(p.width) - dmm(p.left) - dmm(p.right);
     let h = dmm(p.height) - dmm(p.top) - dmm(p.bottom);
-    (((w + 0.01) / BODY_SIZE) as u32, ((h + 0.01) / BODY_LINE) as u32)
+    ((((w + 0.01) / size) as u32).max(1), (((h + 0.01) / line) as u32).max(1))
 }
 
 /// Line spacing of horizontal body text (mm). Used for the paper preview.
-pub fn yokogaki_pitch_mm() -> f32 {
-    BODY_LINE * 25.4 / 72.0
+pub fn yokogaki_pitch_mm(t: BodyText) -> f32 {
+    body_pt(t).1 * 25.4 / 72.0
 }
 
 /// The grid of the manuscript paper (400 characters), and its placement decided by paper and margins.
@@ -144,9 +147,9 @@ pub fn genko_columns_mm(p: PageSetup) -> Vec<[f32; 4]> {
 
 /// Text area. Makes the width a whole multiple of the character advance and adds half of the rest to the left
 /// and right margins.
-fn page_spec(p: PageSetup) -> yk::PageSpec {
+fn page_spec(p: PageSetup, t: BodyText) -> yk::PageSpec {
     let (left, right) = (dmm(p.left), dmm(p.right));
-    let rest = dmm(p.width) - left - right - yokogaki_capacity(p).0 as f32 * BODY_SIZE;
+    let rest = dmm(p.width) - left - right - yokogaki_capacity(p, t).0 as f32 * body_pt(t).0;
     yk::PageSpec {
         width: dmm(p.width),
         height: dmm(p.height),
@@ -303,6 +306,49 @@ fn markers(blocks: &[Block]) -> Vec<Option<String>> {
         .collect()
 }
 
+/// Table rules, and the background of heading cells.
+const TABLE_RULE: pw_page::Color = pw_page::Color(0x8a, 0x86, 0x7c);
+const TABLE_HEAD: pw_page::Color = pw_page::Color(0xf0, 0xee, 0xe8);
+
+/// Gathers the table cells in a sequence of paragraphs into tables.
+fn flow(blocks: &[Block], paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
+    let mut paras = paras.into_iter();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < blocks.len() {
+        let Some(r) = table_range(blocks, i) else {
+            out.extend(paras.next().map(yk::Flow::Paragraph));
+            i += 1;
+            continue;
+        };
+        let part = &blocks[r.clone()];
+        let grid = Grid::of(part);
+        let numeric = grid.numeric_cols(part);
+        let mut inner: Vec<Option<yk::Paragraph>> = paras.by_ref().take(r.len()).map(Some).collect();
+        let cells = grid
+            .cells
+            .iter()
+            .map(|c| yk::TableCell {
+                row: c.cell.row.into(),
+                col: c.cell.col.into(),
+                rows: c.cell.rows.into(),
+                cols: c.cell.cols.into(),
+                header: c.cell.header,
+                align_right: c.cell.cols == 1 && numeric[usize::from(c.cell.col)],
+                paragraphs: inner[c.blocks.clone()].iter_mut().filter_map(Option::take).collect(),
+            })
+            .collect();
+        out.push(yk::Flow::Table(yk::Table {
+            cells,
+            padding: (5.0 * k, 3.0 * k),
+            space_before: 4.0 * k,
+            space_after: 8.0 * k,
+        }));
+        i = r.end;
+    }
+    out
+}
+
 fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     // Register fonts in the same order as in the pw-page document (so that the numbers match)
     let mut set = yk::FontSet::default();
@@ -317,27 +363,32 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let gothic = add(&f.gothic, 700, "sans-serif");
     let gothic_p = f.gothic_p.as_ref().map_or(gothic, |l| add(l, 700, "sans-serif"));
 
+    let body_text = doc.body_text.unwrap_or_default();
+    let (body_size, body_line) = body_pt(body_text);
+    // Heading sizes and the space between paragraphs are proportional to the size of the body text (the
+    // values below are for 10pt body text)
+    let k = body_size / 10.0;
     let body = yk::ParaStyle {
-        text: yk::TextStyle { cjk_font: mincho, latin_font: mincho_p, size: BODY_SIZE },
-        line_height: BODY_LINE,
+        text: yk::TextStyle { cjk_font: mincho, latin_font: mincho_p, size: body_size },
+        line_height: body_line,
         space_before: 0.0,
-        space_after: 4.0,
+        space_after: 4.0 * k,
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
     };
     let heading = |size: f32, line: f32, before: f32, after: f32| yk::ParaStyle {
-        text: yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, size },
-        line_height: line,
-        space_before: before,
-        space_after: after,
+        text: yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, size: size * k },
+        line_height: line * k,
+        space_before: before * k,
+        space_after: after * k,
         justify: false,
         keep_with_next: true,
         ..body.clone()
     };
     let marks = markers(doc.blocks());
     let mut decos = Vec::new();
-    let paras: Vec<yk::Paragraph> = doc
+    let paras = doc
         .blocks()
         .iter()
         .zip(marks)
@@ -347,9 +398,17 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 BlockKind::Heading(2) => heading(13.0, 20.0, 10.0, 6.0),
                 BlockKind::Heading(_) => heading(11.0, 17.5, 8.0, 4.0),
                 BlockKind::ListItem { depth, .. } => {
-                    yk::ParaStyle { left_indent: 15.0 * f32::from(depth + 1), space_after: 2.0, ..body.clone() }
+                    yk::ParaStyle { left_indent: 15.0 * k * f32::from(depth + 1), space_after: 2.0 * k, ..body.clone() }
                 }
                 BlockKind::Paragraph => body.clone(),
+                // Heading cells are bold (Gothic). Lines are closer together than in body text
+                BlockKind::Cell(c) => yk::ParaStyle {
+                    text: if c.header { yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, ..body.text } } else { body.text },
+                    line_height: body_line.min(body_size * 1.5),
+                    space_after: 0.0,
+                    justify: false,
+                    ..body.clone()
+                },
             };
             yk::Paragraph {
                 id: Some(b.id.to_string()),
@@ -363,13 +422,25 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
             }
         })
         .collect();
-    let spec = page_spec(doc.page_setup());
+    let flow = flow(doc.blocks(), paras, k);
+    let spec = page_spec(doc.page_setup(), body_text);
     let opts = yk::Options::default();
-    let pages = yk::layout(&set, &paras, &spec, &opts);
-    let nombre = yk::ParaStyle { line_height: 10.0, justify: false, ..body.clone() };
+    let pages = yk::layout_flow(&set, &flow, &spec, &opts);
+    // Page numbers are 10pt whatever the size of the body text
+    let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
     let mut out = pw_page::Document { title, fonts: page_fonts, ..Default::default() };
     for (i, p) in pages.into_iter().enumerate() {
         let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
+        for c in p.cells {
+            pg.items.push(pw_page::Item::Rect {
+                x: c.x,
+                y: c.y,
+                w: c.width,
+                h: c.height,
+                stroke: Some((TABLE_RULE, 0.5)),
+                fill: c.header.then_some(TABLE_HEAD),
+            });
+        }
         place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
         // Page number (bottom center)
         let np = yk::Paragraph { id: None, text: (i + 1).to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: nombre.clone() };
@@ -479,6 +550,39 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn tables_run_over_pages() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let mut rows = vec![vec!["月".to_string(), "数".into()]];
+        // One cell in the middle is too long to fit on one page
+        rows.extend((0..40).map(|i| vec![if i == 20 { "長い文。".repeat(300) } else { format!("{i} 番") }, "7".into()]));
+        let blocks = pw_model::table_blocks(&mut m, 1, &rows, 2, true);
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let p = layout(&d, "T").unwrap();
+        assert!(p.pages.len() >= 4, "{} ページ", p.pages.len());
+        let head = d.blocks()[0].id.to_string();
+        let bottom = p.pages[0].height - page_spec(d.page_setup(), BodyText::default()).margin_bottom;
+        let mut long = String::new();
+        for pg in &p.pages {
+            assert_eq!(pg.block_ids[0], head, "どのページも見出しの行から始まる");
+            for i in &pg.items {
+                match i {
+                    pw_page::Item::Rect { y, h, .. } => assert!(y + h < bottom + 0.1, "{y} {h}"),
+                    pw_page::Item::Glyphs(r) => long.extend(r.glyphs.iter().map(|g| g.text.as_str())),
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(long.matches("長い文。").count(), 300, "切れ目で行が落ちたり重なったりしない");
+        // Columns of numbers are right-aligned
+        let right = p.pages[0].items.iter().find_map(|i| match i {
+            pw_page::Item::Glyphs(r) if r.glyphs[0].text == "7" => r.glyphs.last().map(|g| g.x),
+            _ => None,
+        });
+        assert!(right.unwrap() > p.pages[0].width * 0.8, "{right:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn genko_uses_grid() {
         let mut d = doc(&[(BlockKind::Paragraph, "　吾輩は猫である。名前はまだ無い。")]);
         d.mode = Mode::Genko;
@@ -536,10 +640,33 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn body_text_changes_size_and_pitch() {
+        let mut d = doc(&[(BlockKind::Heading(1), "見出し"), (BlockKind::Paragraph, &"本文".repeat(40))]);
+        let runs = |d: &Document| -> Vec<(f32, f32)> {
+            let p = layout(d, "T").unwrap();
+            let glyphs = p.pages[0].items.iter().filter_map(|i| match i {
+                pw_page::Item::Glyphs(r) => Some((r.size, r.baseline)),
+                _ => None,
+            });
+            glyphs.collect()
+        };
+        let before = runs(&d);
+        assert_eq!((before[0].0, before[1].0), (16.0, 10.0));
+        d.body_text = Some(BodyText { size: 150, pitch: 300 });
+        let after = runs(&d);
+        assert_eq!((after[0].0, after[1].0), (24.0, 15.0));
+        assert!((after[2].1 - after[1].1 - 30.0).abs() < 0.01, "{after:?}");
+        // The size of page numbers does not change
+        assert_eq!(after.last().unwrap().0, 10.0);
+        assert_eq!(yokogaki_capacity(d.page_setup(), d.body_text.unwrap()).0, 22);
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn page_setup_changes_paper() {
         let mut d = doc(&[(BlockKind::Paragraph, "本文")]);
         // The default is A5, 33 characters
-        assert_eq!(yokogaki_capacity(d.page_setup()).0, 33);
+        assert_eq!(yokogaki_capacity(d.page_setup(), BodyText::default()).0, 33);
         let size = |d: &Document| {
             let p = layout(d, "T").unwrap();
             ((p.pages[0].width / 72.0 * 25.4).round(), (p.pages[0].height / 72.0 * 25.4).round())

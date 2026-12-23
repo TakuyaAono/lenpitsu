@@ -61,6 +61,7 @@ fn main() -> eframe::Result {
             };
             let font_ok = App::setup_context(&cc.egui_ctx);
             let mut app = App::new(doc, hwnd(cc));
+            app.set_settings_path(postword::settings::Settings::path());
             if !font_ok {
                 app.notify(pw_i18n::tr("ui-font-missing"));
             }

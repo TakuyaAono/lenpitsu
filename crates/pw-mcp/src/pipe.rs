@@ -1,7 +1,7 @@
 //! Named pipe. Only the same user can connect, and connections from other PCs are not accepted.
 //!
 //! The name of the pipe is `\\.\pipe\postword-<SID of the user>`. The application listens, and the stdio
-//! relay `postword-mcp.exe` connects.
+//! relay `lenpitsu-mcp.exe` connects.
 //! - Access rights: granted only to the SID of the user (DACL)
 //! - From other PCs: refused with `PIPE_REJECT_REMOTE_CLIENTS` (the default of tokio)
 //! - Impersonation: the relay checks that the process it connected to belongs to the same user

@@ -2,7 +2,7 @@ use super::def::{Format, expand, load, parse};
 use super::*;
 use serde_json::Value;
 
-const RELAY: &str = r"C:\Program Files\Lenpitsu\postword-mcp.exe";
+const RELAY: &str = r"C:\Program Files\Lenpitsu\lenpitsu-mcp.exe";
 
 struct Tmp(PathBuf);
 
@@ -99,7 +99,7 @@ fn every_file_client_connects_and_disconnects() {
         assert_eq!(status_in(&d, relay, &env), Status::NotRegistered, "{}", d.id);
         register_in(&d, relay, &env).unwrap();
         assert_eq!(status_in(&d, relay, &env), Status::Registered, "{}", d.id);
-        let moved = status_in(&d, Path::new(r"D:\new\postword-mcp.exe"), &env);
+        let moved = status_in(&d, Path::new(r"D:\new\lenpitsu-mcp.exe"), &env);
         assert_eq!(moved, Status::Elsewhere(RELAY.into()));
         unregister_in(&d, relay, &env).unwrap();
         assert_eq!(status_in(&d, relay, &env), Status::NotRegistered, "{}", d.id);

@@ -11,6 +11,7 @@ use pw_model::{
     Block, BlockAttrs, BlockKind, Document, Mark, MarkKind, Op, Position, Selection, Session,
     Transaction,
 };
+use pw_ui::side_panel::{Side, SidePanel};
 use pw_ui::{CmdState, Ribbon, theme};
 
 pub(crate) mod files;
@@ -19,10 +20,16 @@ mod doc_settings;
 pub use doc_settings::DocFormat;
 mod recover;
 mod settings_window;
+mod table;
 pub use settings_window::Tab as SettingsTab;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
 const TYPING_HOLD_MS: u64 = 3000;
+
+/// Width left for the text even when the side panels are widened.
+const BODY_RESERVE: f32 = 280.0;
+/// Upper limit on the outline width computed from its contents.
+const OUTLINE_MAX: f32 = 220.0;
 
 /// State of the application.
 pub struct App {
@@ -39,8 +46,18 @@ pub struct App {
     doc_settings: Option<doc_settings::Draft>,
     /// The "Settings" window (only while open).
     settings: Option<settings_window::State>,
-    /// Location of the settings file (replaced in tests).
+    /// Location of the settings file (without one, settings are not kept).
     settings_path: Option<PathBuf>,
+    /// Widths of the side panels as dragged.
+    panels: crate::settings::PanelWidths,
+    /// Things in the opened file that overwriting would lose.
+    losses: Option<files::Losses>,
+    /// Asking about an overwrite that would lose something.
+    overwrite: Option<files::Overwrite>,
+    /// The small table size picker.
+    table_picker: Option<table::TablePicker>,
+    /// The table just pasted.
+    pasted_table: Option<table::PastedTable>,
     /// The list of clients in "Connecting AI".
     clients: crate::clients::Panel,
     ai: crate::ai::Ai,
@@ -144,7 +161,12 @@ impl App {
             show_proposals: false,
             doc_settings: None,
             settings: None,
-            settings_path: crate::settings::Settings::path(),
+            settings_path: None,
+            panels: Default::default(),
+            losses: None,
+            overwrite: None,
+            table_picker: None,
+            pasted_table: None,
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
             ai_seen_rev: 0,
@@ -382,7 +404,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -461,10 +483,6 @@ impl App {
                     ui.label(small(t!("status-mode-yokogaki")));
                     ui.separator();
                     ui.label(small(self.ime_status.text()));
-                    if let Some(m) = msg {
-                        ui.separator();
-                        ui.label(RichText::new(m).size(12.0).color(theme::AI_BLUE));
-                    }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         ui.label(small(format!("{:.0}%", zoom * 100.0)));
                         ui.separator();
@@ -474,6 +492,14 @@ impl App {
                             (None, _) => t!("status-never-saved"),
                         };
                         ui.label(small(saved));
+                        // Show the message in the remaining width (if long, end it with "…" and do not cover
+                        // what is on the right)
+                        if let Some(m) = msg {
+                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                                ui.separator();
+                                ui.add(egui::Label::new(RichText::new(m).size(12.0).color(theme::AI_BLUE)).truncate());
+                            });
+                        }
                     });
                 });
             });
@@ -481,12 +507,18 @@ impl App {
         // Left: outline (moves the caret to the clicked heading; unrelated to switching ribbon tabs)
         if self.show_outline {
             let mut jump = None;
-            // The width shrinks to fit the contents, so remember it per UI language (so that it does not stay
-            // narrow when the language is switched back)
-            egui::Panel::left(format!("pw-outline-{}", pw_i18n::language()))
-                .default_size(220.0)
-                .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
-                .show(ui, |ui| {
+            let edge = t!("outline-edge");
+            let panel = SidePanel {
+                id: "pw-outline",
+                side: Side::Left,
+                edge_name: &edge,
+                auto: self.outline_width(ui),
+                min: 110.0,
+                // If the right panel is open too, leave room for it
+                reserve: BODY_RESERVE + if self.show_proposals { 200.0 } else { 0.0 },
+            };
+            let mut width = self.panels.outline;
+            let resized = panel.show(ui, &mut width, |ui| {
                     ui.label(RichText::new(t!("outline-title")).strong().size(13.0));
                     ui.add_space(4.0);
                     let mut any = false;
@@ -516,6 +548,11 @@ impl App {
                         );
                     }
                 });
+            self.panels.outline = width;
+            if resized {
+                self.save_panel_widths();
+                self.canvas.focus();
+            }
             if let Some(id) = jump {
                 let doc = self.session.doc();
                 self.canvas
@@ -525,20 +562,32 @@ impl App {
         }
         if self.show_proposals {
             let mut action = None;
-            egui::Panel::right("pw-proposals")
-                .default_size(320.0)
-                .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
-                .show(ui, |ui| {
-                    action = self.ai.panel(ui);
-                });
+            let edge = t!("right-panel-edge");
+            let panel = SidePanel {
+                id: "pw-proposals",
+                side: Side::Right,
+                edge_name: &edge,
+                auto: 320.0,
+                min: 200.0,
+                reserve: BODY_RESERVE,
+            };
+            let mut width = self.panels.right;
+            let resized = panel.show(ui, &mut width, |ui| action = self.ai.panel(ui));
+            self.panels.right = width;
+            if resized {
+                self.save_panel_widths();
+                self.canvas.focus();
+            }
             if let Some(a) = action {
                 self.ai_action(a);
             }
         }
         // Center: text
+        let mut view = egui::Rect::NOTHING;
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
             .show(ui, |ui| {
+                view = ui.max_rect();
                 let now = self.now_ms();
                 let busy = self.busy_block(now);
                 let doc = self.session.doc();
@@ -549,8 +598,11 @@ impl App {
                 }
                 self.canvas.set_suggestions(sug);
                 let rev = self.session.doc().rev();
-                self.canvas.set_suspended(self.dialog_open());
+                self.canvas.set_suspended(self.dialog_open() || self.table_picker.is_some());
                 let out = self.canvas.show(ui, &mut self.session, now);
+                if let Some(p) = out.pasted {
+                    self.table_pasted(p);
+                }
                 if self.session.doc().rev() != rev {
                     self.typed = Some((self.canvas.selection().focus.block.clone(), now));
                 }
@@ -564,20 +616,23 @@ impl App {
                     self.ai_action(a);
                 }
             });
+        self.table_bar(ui.ctx(), view);
 
         if let Some(c) = clicked {
             self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
-            if !matches!(c, ids::COMMAND_SEARCH) {
+            if !matches!(c, ids::COMMAND_SEARCH) && self.table_picker.is_none() {
                 self.canvas.focus();
             }
         }
 
+        self.table_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
+        self.overwrite_window(ui.ctx());
         self.recover_window(ui.ctx());
         #[cfg(windows)]
         if let Some(ime) = &mut self.ime {
@@ -599,6 +654,30 @@ impl App {
         self.write_log(ui.ctx());
     }
 
+    /// Computes the outline width from its contents (the longest line; lines beyond [`OUTLINE_MAX`] wrap).
+    fn outline_width(&self, ui: &egui::Ui) -> f32 {
+        let measure = |text: String, size: f32| {
+            let font = egui::FontId::proportional(size);
+            ui.painter().layout_no_wrap(text, font, theme::INK).size().x
+        };
+        let mut w = measure(t!("outline-title"), 13.0);
+        let mut any = false;
+        for b in self.session.doc().blocks() {
+            let BlockKind::Heading(l) = b.kind() else { continue };
+            any = true;
+            let text = if b.is_empty() { t!("outline-empty-heading") } else { b.text().to_string() };
+            w = w.max(f32::from(l.saturating_sub(1)) * 12.0 + measure(text, if l == 1 { 13.5 } else { 12.5 }));
+            if w >= OUTLINE_MAX {
+                break;
+            }
+        }
+        if !any {
+            w = w.max(measure(t!("outline-none"), 12.0));
+        }
+        // Left and right margins, plus rounding
+        (w + 22.0).ceil().min(OUTLINE_MAX)
+    }
+
     /// If composing, commits the text into the document.
     fn commit_ime(&mut self) {
         #[cfg(windows)]
@@ -613,7 +692,7 @@ impl App {
     /// Shortcuts (as listed in pw-core). Taken only when the text has the focus, or when no input box other
     /// than the text has it. Not taken while a window is open.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.dialog_open() {
+        if self.dialog_open() || self.table_picker.is_some() {
             return;
         }
         // For Alt+letter keys, the letter also arrives as text input (Windows). Drop text input while only
@@ -750,6 +829,8 @@ impl App {
             ids::COMMAND_SEARCH => on(false),
             ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS | ids::AI_CONNECT | ids::AI_LOG | ids::LANGUAGE => on(false),
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
+            // Tables cannot be inserted on manuscript paper
+            ids::INSERT_TABLE => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: self.table_picker.is_some() },
             // Does not work yet
             _ => CmdState {
                 enabled: false,
@@ -839,6 +920,10 @@ impl App {
             }
             ids::ZOOM_100 => {
                 self.canvas.set_zoom(1.0);
+                return;
+            }
+            ids::INSERT_TABLE => {
+                self.toggle_table_picker(ctx);
                 return;
             }
             ids::VIEW_OUTLINE => {

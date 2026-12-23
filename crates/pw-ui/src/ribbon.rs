@@ -479,6 +479,7 @@ impl Ribbon {
         ui: &mut Ui,
         state: &dyn Fn(CommandId) -> CmdState,
     ) -> Option<CommandId> {
+        take_clicked_rect(ui.ctx());
         let id = ui.scope_id().with("pw-command-search");
         // Take Up and Down for the candidates before the text box does
         let hits = command::search(&self.search);
@@ -682,7 +683,27 @@ fn button_back(p: &egui::Painter, rect: Rect, radius: u8, hovered: bool, st: Cmd
     if st.enabled { theme::INK } else { theme::ICON_DISABLED }
 }
 
-fn tooltip(info: &command::CommandInfo) -> String {
+/// Takes the place of the ribbon button pressed last (used by commands that show a small window below it;
+/// `None` when chosen from the search).
+pub fn take_clicked_rect(ctx: &egui::Context) -> Option<Rect> {
+    ctx.data_mut(|d| std::mem::take(d.get_temp_mut_or_default::<Option<Rect>>(clicked_rect_id())))
+}
+
+fn clicked_rect_id() -> egui::Id {
+    egui::Id::unique("pw-clicked-command")
+}
+
+fn remember_click(ui: &Ui, resp: &egui::Response) {
+    if resp.clicked() {
+        ui.data_mut(|d| d.insert_temp(clicked_rect_id(), Some(resp.rect)));
+    }
+}
+
+fn tooltip(info: &command::CommandInfo, st: CmdState) -> String {
+    // Those with a reason for being unavailable
+    if !st.enabled && info.id == command::ids::INSERT_TABLE {
+        return t!("table-not-in-genko");
+    }
     let name = match info.shortcut {
         Some(sc) => t!("command-with-shortcut", label = info.label(), shortcut = sc.to_string()),
         None => info.label(),
@@ -699,13 +720,14 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let w = (galley.size().x + 10.0).max(56.0);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, LARGE_H), Sense::click());
     command_info(&resp, info, st);
-    let resp = resp.on_hover_text(tooltip(info));
+    let resp = resp.on_hover_text(tooltip(info, st));
     let p = ui.painter();
     let color = button_back(p, rect, 6, resp.hovered(), st);
     let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), Vec2::splat(28.0));
     icons::paint(p, ir, cmd, st.enabled);
     let pos = pos2(rect.center().x - galley.size().x / 2.0, rect.top() + 38.0);
     p.galley(pos, galley, color);
+    remember_click(ui, &resp);
     (resp.clicked() && st.enabled).then_some(cmd)
 }
 
@@ -741,7 +763,7 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let w = galley.size().x + SMALL_H + 12.0;
     let (rect, resp) = ui.allocate_exact_size(vec2(w, SMALL_H), Sense::click());
     command_info(&resp, info, st);
-    let resp = resp.on_hover_text(tooltip(info));
+    let resp = resp.on_hover_text(tooltip(info, st));
     let p = ui.painter();
     let color = button_back(p, rect, 4, resp.hovered(), st);
     let ir = Rect::from_min_size(rect.min + vec2(2.0, 2.0), Vec2::splat(SMALL_H - 4.0));
@@ -751,6 +773,7 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
         galley,
         color,
     );
+    remember_click(ui, &resp);
     (resp.clicked() && st.enabled).then_some(cmd)
 }
 

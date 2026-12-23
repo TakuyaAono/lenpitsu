@@ -15,7 +15,7 @@ use epub_multi::{
     Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
     nav_xhtml, resolve_href,
 };
-use pw_model::{Document, IdGen, Mode, PageSetup};
+use pw_model::{BodyText, Document, IdGen, Mode, PageSetup};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -60,6 +60,9 @@ pub struct AppManifest {
     /// Paper and margins of the author's layout version (only when specified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageRecord>,
+    /// Character size and line spacing of the body text in the author's layout version (only when specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body_text: Option<BodyTextRecord>,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
@@ -74,6 +77,13 @@ pub struct PageRecord {
     pub bottom: u16,
     pub left: u16,
     pub right: u16,
+}
+
+/// Record of the character size and line spacing of the body text, both in units of 0.1pt.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct BodyTextRecord {
+    pub size: u16,
+    pub pitch: u16,
 }
 
 impl From<PageSetup> for PageRecord {
@@ -318,7 +328,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     let rtl = doc.mode == Mode::Genko;
 
     let chapters = flow::chapters(doc, &title);
-    let css = theme_css(doc.mode);
+    let css = theme_css(doc);
     let mut pkg = Package::new(&doc.meta.identifier, &title, &lang, &modified);
     if !doc.meta.author.is_empty() {
         pkg.creators.push(doc.meta.author.clone());
@@ -348,6 +358,9 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
     if let Some(p) = doc.page {
         hash.update(format!("\n{p:?}").as_bytes());
+    }
+    if let Some(t) = doc.body_text {
+        hash.update(format!("\n{t:?}").as_bytes());
     }
     // The author also goes into the package document of the author's layout version (without one, keep the
     // same value as in earlier files)
@@ -398,6 +411,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         reflow_only: opts.reflow_only,
         title_from_file: Some(opts.title_from_file),
         page: doc.page.map(PageRecord::from),
+        body_text: doc.body_text.map(|t| BodyTextRecord { size: t.size, pitch: t.pitch }),
         protected_ids: doc
             .blocks()
             .iter()
@@ -477,16 +491,28 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         _ => Mode::Yokogaki,
     };
     doc.page = manifest.as_ref().and_then(|m| m.page).map(PageSetup::from);
+    doc.body_text = manifest
+        .as_ref()
+        .and_then(|m| m.body_text)
+        .map(|t| BodyText { size: t.size, pitch: t.pitch }.normalized());
     Ok(Loaded { doc, manifest, notes, layout, has_fixed })
 }
 
-fn theme_css(mode: Mode) -> String {
-    let mut s = String::from(
-        "body { font-family: \"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: 1.8; }\n\
+fn theme_css(doc: &Document) -> String {
+    // The reader chooses the character size, so do not write it. Only the line spacing ratio follows the
+    // document settings
+    let line = doc.body_text.map_or(1.8, |t| f32::from(t.pitch) / f32::from(t.size));
+    let line = (line * 100.0).round() / 100.0;
+    let mut s = format!("body {{ font-family: \"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: {line}; }}\n");
+    s.push_str("\
 h1, h2, h3, h4, h5, h6 { font-family: \"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", sans-serif; }\n\
-li.pw-wrap { list-style: none; }\n",
+li.pw-wrap { list-style: none; }\n\
+table { width: 100%; border-collapse: collapse; margin: 1em 0; }\n\
+th, td { border: 1px solid #8a867c; padding: 0.3em 0.5em; text-align: left; vertical-align: top; }\n\
+th { background: #f0eee8; font-weight: bold; }\n\
+td p, th p { margin: 0; }\n",
     );
-    if mode == Mode::Genko {
+    if doc.mode == Mode::Genko {
         s.push_str("html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }\n");
     }
     s
@@ -689,10 +715,19 @@ mod tests {
         let l = load(&bytes).unwrap();
         assert_eq!(l.doc.page, Some(p));
         assert_eq!(l.manifest.unwrap().title_from_file, Some(true));
+        // The character size of the body text is the same. Only the line spacing ratio goes into the
+        // reflowable version
+        assert_eq!(l.doc.body_text, None);
+        d.body_text = Some(BodyText { size: 120, pitch: 240 });
+        let bytes = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 3, "文字の大きさが変われば組み直す");
+        assert_eq!(load(&bytes).unwrap().doc.body_text, d.body_text);
+        let css = EpubReader::new(Cursor::new(&bytes[..])).unwrap().read_string("flow/css/theme.css").unwrap();
+        assert!(css.contains("line-height: 2;") && !css.contains("font-size"), "{css}");
         // A file with a different layout version is laid out again even if the text is the same
         cache.built.as_mut().unwrap().engine = "yokogumi 0.0.1".into();
         save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
-        assert_eq!(cache.builds(), 3);
+        assert_eq!(cache.builds(), 4);
     }
 
     #[test]

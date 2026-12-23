@@ -4,7 +4,7 @@
 //! are also used where symbols such as those for bold would not be read as marks because of the neighboring
 //! characters (such as next to punctuation).
 
-use pw_model::{Block, BlockKind, Document, MarkKind};
+use pw_model::{Block, BlockKind, Document, Grid, MarkKind, table_range};
 
 use crate::flow::{Segment, segments};
 
@@ -14,7 +14,21 @@ pub fn write(doc: &Document) -> String {
     // Open lists (indent width of the contents, number), per depth
     let mut lists: Vec<(usize, u32, bool)> = Vec::new();
     let mut in_list = false;
-    for b in doc.blocks() {
+    let mut in_table = 0;
+    for (i, b) in doc.blocks().iter().enumerate() {
+        if i < in_table {
+            continue;
+        }
+        if let Some(r) = table_range(doc.blocks(), i) {
+            in_table = r.end;
+            lists.clear();
+            in_list = false;
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            table(&mut out, &doc.blocks()[r]);
+            continue;
+        }
         if let BlockKind::ListItem { ordered, depth } = b.kind() {
             // If the depth skips levels, put it one level inside the current one (too much indentation would
             // be read as code)
@@ -56,6 +70,28 @@ pub fn write(doc: &Document) -> String {
         out.push('\n');
     }
     out
+}
+
+/// A table. In Markdown the 1st row of a table is always a heading, so a table without one gets an empty
+/// heading. Merged cells cannot be expressed, so the contents go into the top left square and the rest is
+/// empty.
+fn table(out: &mut String, blocks: &[Block]) {
+    let grid = Grid::of(blocks);
+    let cols = usize::from(grid.cols);
+    let mut rows = vec![vec![String::new(); cols]; usize::from(grid.rows)];
+    for c in &grid.cells {
+        let text: Vec<String> = blocks[c.blocks.clone()].iter().map(line).collect();
+        rows[usize::from(c.cell.row)][usize::from(c.cell.col)] = text.join("<br>");
+    }
+    if !grid.has_header() {
+        rows.insert(0, vec![String::new(); cols]);
+    }
+    let numeric = grid.numeric_cols(blocks);
+    let rule = numeric.iter().map(|n| if *n { "---:" } else { "---" }.to_string()).collect();
+    rows.insert(1, rule);
+    for r in rows {
+        out.push_str(&format!("| {} |\n", r.join(" | ")));
+    }
 }
 
 /// Text of a block.
@@ -152,6 +188,19 @@ mod tests {
         let mut m = Document::with_id_gen(IdGen::fixed(1));
         let blocks = items.into_iter().map(|(k, t, marks)| m.new_block(BlockAttrs::new(k), t).with_marks(marks)).collect();
         Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+    }
+
+    #[test]
+    fn tables() {
+        let mut m = Document::new();
+        let rows = |v: &[[&str; 2]]| v.iter().map(|r| r.map(String::from).to_vec()).collect::<Vec<_>>();
+        let mut blocks = pw_model::table_blocks(&mut m, 1, &rows(&[["月", "数"], ["a|b\nc", "12"]]), 2, true);
+        blocks.extend(pw_model::table_blocks(&mut m, 2, &rows(&[["あ", ""]]), 2, false));
+        let d = Document::from_blocks(blocks, pw_model::IdGen::fixed(1)).unwrap();
+        assert_eq!(
+            write(&d),
+            "| 月 | 数 |\n| --- | ---: |\n| a\\|b<br>c | 12 |\n\n|  |  |\n| --- | --- |\n| あ |  |\n"
+        );
     }
 
     #[test]

@@ -2,6 +2,7 @@
 //! the IME).
 //!
 //! - [`edit`] — editing on a selection (independent of the UI)
+//! - [`table`] — editing tables, and reading pasted text as a table (independent of the UI)
 //! - [`Canvas`] — the canvas widget (horizontal writing. Vertical manuscript paper will be added later with
 //!   `genko-grid`)
 //! - [`ImeBridge`] — connection with TSF of Windows (`tsf-ime`)
@@ -11,7 +12,8 @@ mod canvas;
 pub mod edit;
 #[cfg(windows)]
 mod ime;
+pub mod table;
 
-pub use canvas::{Canvas, CanvasOutput, Composition, Suggestion, SuggestionAction};
+pub use canvas::{Canvas, CanvasOutput, Composition, Pasted, Suggestion, SuggestionAction};
 #[cfg(windows)]
 pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};

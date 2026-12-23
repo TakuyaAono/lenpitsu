@@ -26,6 +26,50 @@ pub enum Pending {
     Close,
 }
 
+/// Things in the opened file that Lenpitsu cannot read and that overwriting would lose.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Losses {
+    file: PathBuf,
+    /// Kinds shown on screen (numbers in [`LOSS_KEYS`]; ascending, no duplicates).
+    kinds: Vec<usize>,
+}
+
+/// Names of the kinds of things that would be lost.
+const LOSS_KEYS: [&str; 7] =
+    ["loss-image", "loss-math", "loss-ruby", "loss-aside", "loss-rule", "loss-text", "loss-format"];
+
+impl Losses {
+    pub(super) fn new(file: &Path, notes: &pw_export::ReadNotes) -> Option<Self> {
+        let skipped = notes.skipped.iter().filter_map(|n| match n.as_str() {
+            "figure" | "img" | "svg" => Some(0),
+            "math" => Some(1),
+            "ruby" => Some(2),
+            "aside" => Some(3),
+            "hr" => Some(4),
+            // Things Lenpitsu does not use (they do not affect how the document looks)
+            "script" | "style" => None,
+            _ => Some(5),
+        });
+        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(6)).collect();
+        kinds.sort_unstable();
+        kinds.dedup();
+        (!kinds.is_empty()).then(|| Self { file: file.to_path_buf(), kinds })
+    }
+
+    fn names(&self) -> Vec<String> {
+        self.kinds.iter().map(|&k| pw_i18n::tr(LOSS_KEYS[k])).collect()
+    }
+}
+
+/// An overwrite being confirmed.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Overwrite {
+    path: PathBuf,
+    reflow_only: bool,
+    /// The operation to continue with once saved.
+    then: Option<Pending>,
+}
+
 /// The window that is the parent of dialogs.
 #[cfg(windows)]
 struct Parent(isize);
@@ -208,6 +252,8 @@ impl App {
         self.session = Session::new(doc);
         self.layout_cache = pw_export::LayoutCache::default();
         self.reflow_only = false;
+        self.losses = None;
+        self.overwrite = None;
         self.saved_format = self.format();
         self.autosaved_format = self.format();
         self.doc_settings = None;
@@ -232,12 +278,8 @@ impl App {
                     self.do_pending(p);
                 }
             }
-            ids::SAVE => {
-                self.save(false);
-            }
-            ids::SAVE_AS => {
-                self.save(true);
-            }
+            ids::SAVE => self.save(false, None),
+            ids::SAVE_AS => self.save(true, None),
             ids::EXPORT_PDF => self.export_dialog(Export::Pdf),
             ids::EXPORT_DOCX => self.export_dialog(Export::Docx),
             ids::EXPORT_MD => self.export_dialog(Export::Markdown),
@@ -288,6 +330,7 @@ impl App {
                 let from_file = title_is_from_file(&l.doc.meta.title, l.manifest.as_ref(), Some(path));
                 self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
                 self.session.doc_for_ops().meta.title_from_file = from_file;
+                self.losses = Losses::new(path, &notes);
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
@@ -301,8 +344,11 @@ impl App {
                     self.ai.policy = p;
                 }
                 let mut msg = t!("file-opened", path = path.display().to_string());
-                if !notes.skipped.is_empty() {
-                    msg.push_str(&t!("file-opened-skipped", elements = notes.skipped.join(", ")));
+                if let Some(l) = &self.losses {
+                    // Use only the file name, so that the names of what would be lost fit in the bar
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    msg = t!("file-opened", path = name);
+                    msg.push_str(&t!("file-opened-skipped", elements = l.names().join(&t!("list-separator"))));
                 }
                 self.notify(msg);
             }
@@ -310,8 +356,9 @@ impl App {
         }
     }
 
-    /// Saves. Asks for the destination if `ask` is set or there is none yet. True if saved.
-    pub(super) fn save(&mut self, ask: bool) -> bool {
+    /// Saves. Asks for the destination if `ask` is set or there is none yet. Continues with `then` if saved.
+    /// If overwriting would lose something from the original file, asks first.
+    pub(super) fn save(&mut self, ask: bool, then: Option<Pending>) {
         let (path, reflow_only) = match (&self.path, ask) {
             (Some(p), false) => (p.clone(), self.reflow_only),
             _ => {
@@ -323,15 +370,78 @@ impl App {
                 };
                 match crate::save_dialog::ask(&request) {
                     Ok(Some(c)) => (c.path, c.reflow_only),
-                    Ok(None) => return false,
+                    Ok(None) => return,
                     Err(e) => {
                         self.notify(t!("file-save-failed", error = e));
-                        return false;
+                        return;
                     }
                 }
             }
         };
-        self.save_as(&path, reflow_only)
+        self.save_checked(path, reflow_only, then);
+    }
+
+    /// Saves to the known destination. If that overwrites a file with things that would be lost, opens the
+    /// confirmation window instead of saving.
+    pub fn save_checked(&mut self, path: PathBuf, reflow_only: bool, then: Option<Pending>) {
+        if self.losses.as_ref().is_some_and(|l| same_file(&l.file, &path)) {
+            self.overwrite = Some(Overwrite { path, reflow_only, then });
+        } else if self.save_as(&path, reflow_only)
+            && let Some(p) = then
+        {
+            self.do_pending(p);
+        }
+    }
+
+    /// Window that tells the user overwriting would lose something.
+    pub(super) fn overwrite_window(&mut self, ctx: &egui::Context) {
+        use pw_ui::dialog::{Dialog, FooterButton, Header, show};
+        use pw_ui::widgets::ButtonKind;
+        let (Some(o), Some(l)) = (self.overwrite.clone(), &self.losses) else { return };
+        let names = l.names();
+        let name = l.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let title = t!("overwrite-title");
+        let (other, over, cancel) = (t!("overwrite-other-name"), t!("overwrite-anyway"), t!("confirm-cancel"));
+        let b = |kind, text| FooterButton { kind, text, enabled: true };
+        let buttons =
+            [b(ButtonKind::Primary, &other), b(ButtonKind::Danger, &over), b(ButtonKind::Normal, &cancel)];
+        let d = Dialog {
+            id: egui::Id::unique("pw-overwrite"),
+            title: &title,
+            header: Header::Plain,
+            body: None,
+            width: 500.0,
+            note: "",
+            buttons: &buttons,
+            focus_button: Some(0),
+        };
+        let out = show(ctx, &d, |ui, _| {
+            ui.add(egui::Label::new(theme::body(t!("overwrite-body", file = name))).wrap());
+            ui.add_space(4.0);
+            for n in &names {
+                ui.label(theme::body(format!("・ {n}")));
+            }
+            ui.add_space(4.0);
+            ui.add(egui::Label::new(theme::body(t!("overwrite-hint")).color(theme::INK_SOFT)).wrap());
+        });
+        match out.button {
+            Some(0) => {
+                self.overwrite = None;
+                self.save(true, o.then);
+            }
+            Some(1) => {
+                self.overwrite = None;
+                if self.save_as(&o.path, o.reflow_only) {
+                    // The original contents are gone
+                    self.losses = None;
+                    if let Some(p) = o.then {
+                        self.do_pending(p);
+                    }
+                }
+            }
+            _ if out.cancelled || out.button.is_some() => self.overwrite = None,
+            _ => {}
+        }
     }
 
     /// Saves to the destination and in the format chosen in the save dialog. The format also goes into the
@@ -556,6 +666,7 @@ impl App {
         }
         self.doc_settings = None;
         self.settings = None;
+        self.overwrite = None;
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
         self.commit_ime();
         if self.needs_confirm() {
@@ -619,9 +730,7 @@ impl App {
         match choice {
             Some(0) => {
                 self.pending = None;
-                if self.save(false) {
-                    self.do_pending(p);
-                }
+                self.save(false, Some(p));
             }
             Some(1) => {
                 self.pending = None;

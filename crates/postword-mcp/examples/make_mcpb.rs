@@ -38,8 +38,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         "license": "MIT",
         "server": {
             "type": "binary",
-            "entry_point": "server/postword-mcp.exe",
-            "mcp_config": { "command": "${__dirname}/server/postword-mcp.exe", "args": [] }
+            "entry_point": "server/lenpitsu-mcp.exe",
+            "mcp_config": { "command": "${__dirname}/server/lenpitsu-mcp.exe", "args": [] }
         },
         "compatibility": { "platforms": ["win32"] }
     });
@@ -50,7 +50,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     zip.start_file("manifest.json", opt)?;
     zip.write_all(serde_json::to_string_pretty(&manifest)?.as_bytes())?;
-    zip.start_file("server/postword-mcp.exe", opt)?;
+    zip.start_file("server/lenpitsu-mcp.exe", opt)?;
     zip.write_all(&exe)?;
     zip.finish()?;
     println!("{}（{:.1} MB）", out.display(), std::fs::metadata(&out)?.len() as f64 / 1e6);
@@ -75,5 +75,5 @@ fn build_relay(root: &Path) -> Result<PathBuf, String> {
     }
     // Also follow environments that move the build directory (CARGO_TARGET_DIR)
     let target = std::env::var_os("CARGO_TARGET_DIR").map_or_else(|| root.join("target"), |d| root.join(d));
-    Ok(target.join("release").join("postword-mcp.exe"))
+    Ok(target.join("release").join("lenpitsu-mcp.exe"))
 }

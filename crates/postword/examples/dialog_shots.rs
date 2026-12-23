@@ -158,7 +158,7 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     };
     let usual = |id: &str| match id {
         "claude-desktop" => Status::Registered,
-        "claude-code" => Status::Elsewhere("D:\\old\\postword-mcp.exe".into()),
+        "claude-code" => Status::Elsewhere("D:\\old\\lenpitsu-mcp.exe".into()),
         "lm-studio" | "vscode" | "cursor" => Status::NotRegistered,
         _ => Status::NotInstalled,
     };
@@ -282,6 +282,65 @@ fn proposal_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// Adds a table and other things to the end of the chapter, to pass for a file made by other software.
+fn with_foreign_parts(epub: &[u8]) -> Vec<u8> {
+    use std::io::{Cursor, Read, Write};
+    let mut from = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+    let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..from.len() {
+        let mut f = from.by_index(i).unwrap();
+        let name = f.name().unwrap().to_string();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).unwrap();
+        if name.ends_with("ch-001.xhtml") {
+            let s = String::from_utf8(data).unwrap();
+            let add = "<table><tr><td>甲</td></tr></table><p><img src='a.png' alt=''/></p><blockquote><p><ruby>漢<rt>かん</rt></ruby></p></blockquote></body>";
+            data = s.replace("</body>", add).into_bytes();
+        }
+        let o = zip::write::SimpleFileOptions::default().compression_method(f.compression());
+        to.start_file(name, o).unwrap();
+        to.write_all(&data).unwrap();
+    }
+    to.finish().unwrap().into_inner()
+}
+
+/// The window shown when overwriting would lose something.
+fn overwrite_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let file = std::env::temp_dir().join(format!("pw-overwrite-{}", std::process::id())).join("book.epub");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let bytes = pw_export::save(&mut sample_document(), &pw_export::SaveOptions::default()).unwrap();
+    std::fs::write(&file, with_foreign_parts(&bytes)).unwrap();
+    let mut a = App::new(sample_document(), None);
+    a.set_autosave_root(None);
+    a.open_path(&file);
+    a.save_checked(file.clone(), true, None);
+    let mut h = harness(a, scale);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-overwrite{suffix}.png"));
+    let _ = std::fs::remove_dir_all(file.parent().unwrap());
+}
+
+/// Tables: the small size picker, the bar right after pasting, and the "Rows and columns" menu.
+fn table_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let mut h = harness(App::new(sample_document(), None), scale);
+    h.run_steps(2);
+    h.get_by_label(&pw_i18n::tr("tab-insert")).click();
+    h.run_steps(2);
+    h.get_by_label(&pw_i18n::tr("cmd-insert-table")).click();
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-table-insert{suffix}.png"));
+    let mut h = harness(App::new(pw_model::Document::new(), None), scale);
+    h.run_steps(2);
+    for t in ["\n", "月\t貸出\t返却\t貸出中\n4 月\t412\t388\t146\n5 月\t437\t421\t162\n6 月\t398\t405\t155\n"] {
+        h.event(egui::Event::Paste(t.into()));
+        h.run_steps(3);
+    }
+    save(&mut h, dir, &format!("{lang}-table-paste{suffix}.png"));
+    h.get_by_label(&pw_i18n::tr("table-rows-cols")).click();
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-table-menu{suffix}.png"));
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -308,7 +367,17 @@ fn main() {
             if only.as_deref() == Some("proposals") {
                 continue;
             }
+            if only.is_none() || only.as_deref() == Some("tables") {
+                table_shots(&dir, lang, scale, suffix);
+            }
+            if only.as_deref() == Some("overwrite") {
+                overwrite_shot(&dir, lang, scale, suffix);
+            }
+            if matches!(only.as_deref(), Some("tables" | "overwrite")) {
+                continue;
+            }
             settings_shots(&dir, lang, scale, suffix);
+            overwrite_shot(&dir, lang, scale, suffix);
             if only_settings {
                 continue;
             }

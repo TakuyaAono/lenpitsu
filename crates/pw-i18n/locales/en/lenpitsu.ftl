@@ -434,6 +434,7 @@ block-paragraph = paragraph
 block-heading = heading { $level }
 block-bullet = bullet item
 block-numbered = numbered item
+block-cell = table cell
 
 ## Files
 
@@ -445,7 +446,7 @@ file-filter-md = Markdown
 file-type-both = EPUB (both: author layout and reflowable)
 file-type-reflow = EPUB (reflowable only)
 file-opened = Opened: { $path }
-file-opened-skipped = { " " }(skipped elements that cannot be read: { $elements })
+file-opened-skipped = { " " }(not shown, because Lenpitsu cannot handle them yet: { $elements })
 file-open-failed = Cannot open: { $error }
 file-saved = Saved: { $path }{ $pages }
 file-saved-pages = { " " }({ $count ->
@@ -530,7 +531,7 @@ client-change-failed = Could not change the settings: { $error }
 client-others = Not found on this PC: { $clients }
 client-definition-bad = Cannot read the AI app definition file { $file }: { $error }
 client-backup-failed = Cannot make a backup copy: { $error }
-client-relay-missing = Cannot find postword-mcp.exe, which connects AI apps to Lenpitsu. Please reinstall Lenpitsu.
+client-relay-missing = Cannot find lenpitsu-mcp.exe, which connects AI apps to Lenpitsu. Please reinstall Lenpitsu.
 client-intro = Choose the AI app you use, and Lenpitsu adds the settings it needs.
 client-connect = Connect
 client-reconnect = Connect here instead
@@ -631,6 +632,9 @@ page-right = Right
 page-capacity = { $chars } characters × { $lines } lines
 page-paper-size = Paper size
 page-size = { $name } { $side }, { $width } × { $height } mm
+page-text = Body text
+page-text-size = Size
+page-text-pitch = Line pitch
 page-reset = Back to default
 page-now-landscape = The paper is now landscape
 page-now-portrait = The paper is now portrait
@@ -655,3 +659,42 @@ log-did-layout = Checked the page layout
 log-did-propose = Proposed a rewrite
 log-did-title = Proposed a title
 log-did-status = Checked a proposal
+
+# Panel widths, and the check before saving over a file
+panel-width-save-failed = Could not save the panel width to settings: { $error }
+outline-edge = Headings panel width
+right-panel-edge = Right panel width
+list-separator = {", "}
+overwrite-title = Saving over this file will remove some content
+overwrite-body = “{ $file }” contains things Lenpitsu cannot handle yet. If you save over it, the following will be removed from the file.
+overwrite-hint = If you save under another name, the original file stays as it is.
+overwrite-other-name = Save under another name
+overwrite-anyway = Save over it
+loss-image = Images and figures
+loss-math = Equations
+loss-ruby = Ruby (reading aids)
+loss-aside = Notes and side boxes
+loss-rule = Divider lines
+loss-text = Text outside paragraphs
+loss-format = Formatting such as line breaks and quotations (the text stays)
+
+# Tables
+
+table-size = { $cols } × { $rows } (columns × rows)
+table-cols = Columns
+table-rows = Rows
+table-insert = Insert
+table-paste-hint = You can paste tables from Excel or CSV straight into the text.
+table-header-row = First row is a heading
+table-rows-cols = Rows and columns
+table-paste-as-text = Paste as text
+table-row-above = Add a row above
+table-row-below = Add a row below
+table-col-left = Add a column to the left
+table-col-right = Add a column to the right
+table-delete-row = Delete this row
+table-delete-col = Delete this column
+table-delete = Delete the table
+table-paste-too-big = The table is too large, so it was pasted as text
+table-paste-broken = This could not be read as a table, so it was pasted as text
+table-not-in-genko = Tables work in horizontal documents. They cannot go on manuscript paper.

@@ -1,4 +1,4 @@
-//! Starts the relay `postword-mcp.exe` as a child process and speaks MCP on standard input and output
+//! Starts the relay `lenpitsu-mcp.exe` as a child process and speaks MCP on standard input and output
 //! (connected the way Claude Desktop does). This test listens on this user's pipe in place of Lenpitsu. If
 //! Lenpitsu is running, the pipe name is taken, so the test is skipped.
 #![cfg(windows)]
@@ -49,7 +49,7 @@ fn relay_carries_mcp_over_stdio() {
             return;
         }
     }
-    let exe = env!("CARGO_BIN_EXE_postword-mcp");
+    let exe = env!("CARGO_BIN_EXE_lenpitsu-mcp");
     // Have the relay write its log to a place for tests
     let log_dir = std::env::temp_dir().join(format!("pw-relay-log-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&log_dir);

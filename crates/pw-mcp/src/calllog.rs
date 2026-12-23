@@ -1,4 +1,4 @@
-//! Log of the tool calls of the relay (`postword-mcp.exe`).
+//! Log of the tool calls of the relay (`lenpitsu-mcp.exe`).
 //!
 //! Some MCP clients do not log tool calls from a chat (Claude Desktop does not record
 //! the traffic of its 2nd connection). So that calls can be checked whatever route they came by,

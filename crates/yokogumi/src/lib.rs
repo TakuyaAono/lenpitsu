@@ -21,6 +21,7 @@
 //! ([`Page`]). It does not draw or make PDF (the caller does that).
 
 mod class;
+mod table;
 
 use std::ops::Range;
 use std::sync::Arc;
@@ -31,6 +32,7 @@ use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
 use unicode_segmentation::UnicodeSegmentation;
 
 pub use class::{Class, OBJECT, classify};
+pub use table::{CellBox, Table, TableCell};
 
 // ---------------------------------------------------------------------------
 // Fonts
@@ -249,6 +251,8 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub runs: Vec<GlyphRun>,
+    /// Frames of table cells (drawn below the characters).
+    pub cells: Vec<CellBox>,
     /// IDs of the paragraphs on this page.
     pub block_ids: Vec<String>,
 }
@@ -1000,26 +1004,68 @@ pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
     layout_paragraph(fonts, &para, f32::MAX / 4.0, &Options::default())[0].width
 }
 
-/// Lays out a sequence of paragraphs and divides it into pages (a simple version for documents with
-/// paragraphs only; the caller lays out tables and so on).
+/// Something stacked vertically.
+#[derive(Debug, Clone, PartialEq)]
+pub enum Flow {
+    Paragraph(Paragraph),
+    Table(Table),
+}
+
+/// Something laid out.
+enum Built<'a> {
+    Lines(&'a Paragraph, Vec<Line>),
+    Table(&'a Table, table::Sheet<'a>),
+}
+
+/// Lays out a sequence of paragraphs and divides it into pages.
 pub fn layout(fonts: &FontSet, paras: &[Paragraph], page: &PageSpec, opts: &Options) -> Vec<Page> {
-    let blocks: Vec<Vec<Line>> =
-        paras.iter().map(|p| layout_paragraph(fonts, p, page.measure() - p.style.left_indent, opts)).collect();
+    let flow: Vec<Flow> = paras.iter().cloned().map(Flow::Paragraph).collect();
+    layout_flow(fonts, &flow, page, opts)
+}
+
+/// Lays out a sequence of paragraphs and tables and divides it into pages.
+pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Options) -> Vec<Page> {
+    let blocks: Vec<Built> = flow
+        .iter()
+        .map(|f| match f {
+            Flow::Paragraph(p) => {
+                Built::Lines(p, layout_paragraph(fonts, p, page.measure() - p.style.left_indent, opts))
+            }
+            Flow::Table(t) => Built::Table(t, t.sheet(fonts, page.measure(), opts)),
+        })
+        .collect();
     let bottom = page.height - page.margin_bottom;
     let new_page = || Page { width: page.width, height: page.height, ..Page::default() };
     let mut pages = vec![new_page()];
     let mut y = page.margin_top;
     let mut at_top = true;
-    for (bi, (p, lines)) in paras.iter().zip(&blocks).enumerate() {
+    for (bi, built) in blocks.iter().enumerate() {
+        let (p, lines) = match built {
+            Built::Lines(p, lines) => (*p, lines),
+            Built::Table(t, sheet) => {
+                if !at_top {
+                    y += t.space_before;
+                }
+                let area = (page.margin_top, bottom);
+                y = sheet.paginate(fonts, opts, page.margin_left, y, area, at_top, &mut pages, new_page);
+                y += t.space_after;
+                at_top = false;
+                continue;
+            }
+        };
         let st = &p.style;
         if !at_top {
             y += st.space_before;
             // A heading goes on the same page as the next paragraph up to its 2nd line
             if st.keep_with_next {
                 let mut h = lines.len() as f32 * st.line_height;
-                if let (Some(np), Some(nl)) = (paras.get(bi + 1), blocks.get(bi + 1)) {
-                    h += st.space_after + np.style.space_before + np.style.line_height * nl.len().min(2) as f32;
-                }
+                h += match blocks.get(bi + 1) {
+                    Some(Built::Lines(np, nl)) => {
+                        st.space_after + np.style.space_before + np.style.line_height * nl.len().min(2) as f32
+                    }
+                    Some(Built::Table(t, s)) => st.space_after + t.space_before + s.first_height(),
+                    None => 0.0,
+                };
                 if y + h > bottom {
                     pages.push(new_page());
                     y = page.margin_top;

@@ -41,6 +41,8 @@ pub enum BlockKind {
     Heading(u8),
     /// List item. `depth` is the nesting depth (0 is the outermost).
     ListItem { ordered: bool, depth: u8 },
+    /// A paragraph in a table cell.
+    Cell(crate::Cell),
 }
 
 impl BlockKind {
@@ -51,6 +53,7 @@ impl BlockKind {
             BlockKind::Paragraph => "p",
             BlockKind::Heading(_) => "h",
             BlockKind::ListItem { .. } => "li",
+            BlockKind::Cell(_) => "c",
         }
     }
 
@@ -58,6 +61,7 @@ impl BlockKind {
         match self {
             BlockKind::Heading(l) => (1..=6).contains(&l),
             BlockKind::ListItem { depth, .. } => depth < 9,
+            BlockKind::Cell(c) => c.rows > 0 && c.cols > 0,
             BlockKind::Paragraph => true,
         }
     }

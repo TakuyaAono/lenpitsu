@@ -8,7 +8,7 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 
 use epub_multi::escape;
-use pw_model::{Block, BlockKind, Document, MarkKind, Mode};
+use pw_model::{Block, BlockKind, Document, Grid, GridCell, MarkKind, Mode, table_range};
 use zip::write::SimpleFileOptions;
 
 use crate::flow::segments;
@@ -40,7 +40,23 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     // The ordered list now running (definition number per depth)
     let mut open: Vec<Option<usize>> = Vec::new();
     let mut lists = BULLETS;
-    for b in doc.blocks() {
+    let mut in_table = 0;
+    for (i, b) in doc.blocks().iter().enumerate() {
+        if i < in_table {
+            continue;
+        }
+        if let Some(r) = table_range(doc.blocks(), i) {
+            // Word joins adjacent tables into one and does not accept a document that ends with a table, so
+            // put an empty paragraph between them and at the end
+            let next = doc.blocks().get(r.end);
+            open.clear();
+            table(&mut body, &doc.blocks()[r.clone()], doc, &mut links);
+            if next.is_none_or(|b| b.kind().cell().is_some()) {
+                body.push_str("<w:p/>");
+            }
+            in_table = r.end;
+            continue;
+        }
         body.push_str("<w:p>");
         match b.kind() {
             BlockKind::Heading(l) => {
@@ -65,12 +81,12 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
                     "<w:pPr><w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>"
                 );
             }
-            BlockKind::Paragraph => {}
+            BlockKind::Paragraph | BlockKind::Cell(_) => {}
         }
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
         }
-        inline(&mut body, b, &mut links);
+        inline(&mut body, b, &mut links, false);
         body.push_str("</w:p>");
     }
 
@@ -130,6 +146,80 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
+/// A table. Column widths are equal.
+fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Vec<&'a str>) {
+    let grid = Grid::of(blocks);
+    let numeric = grid.numeric_cols(blocks);
+    let p = doc.page_setup();
+    let measure = twip(p.width) - twip(p.left) - twip(p.right);
+    let col = measure / i32::from(grid.cols.max(1));
+    s.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>");
+    for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
+        let _ = write!(s, "<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"8A867C\"/>");
+    }
+    s.push_str("</w:tblBorders><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>");
+    for _ in 0..grid.cols {
+        let _ = write!(s, "<w:gridCol w:w=\"{col}\"/>");
+    }
+    s.push_str("</w:tblGrid>");
+    let mut header_rows = true;
+    let mut cells = grid.cells.iter().peekable();
+    // Cells continuing from the row above (starting column → remaining rows, columns taken, whether a
+    // heading)
+    let mut below: std::collections::BTreeMap<u16, (u16, u16, bool)> = Default::default();
+    for r in 0..grid.rows {
+        let mut row: Vec<(u16, Option<&GridCell>)> = below.keys().map(|c| (*c, None)).collect();
+        while let Some(c) = cells.next_if(|c| c.cell.row == r) {
+            row.push((c.cell.col, Some(c)));
+        }
+        row.sort_by_key(|x| x.0);
+        header_rows &= row.iter().all(|(_, c)| c.is_some_and(|c| c.cell.header));
+        s.push_str("<w:tr>");
+        if header_rows {
+            s.push_str("<w:trPr><w:tblHeader/></w:trPr>");
+        }
+        for (at, c) in row {
+            let (cols, header, merge) = match c {
+                Some(c) => (c.cell.cols, c.cell.header, if c.cell.rows > 1 { "<w:vMerge w:val=\"restart\"/>" } else { "" }),
+                None => {
+                    let b = &below[&at];
+                    (b.1, b.2, "<w:vMerge/>")
+                }
+            };
+            let _ = write!(s, "<w:tc><w:tcPr><w:tcW w:w=\"{}\" w:type=\"dxa\"/>", col * i32::from(cols));
+            if cols > 1 {
+                let _ = write!(s, "<w:gridSpan w:val=\"{cols}\"/>");
+            }
+            s.push_str(merge);
+            if header {
+                s.push_str("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F0EEE8\"/>");
+            }
+            s.push_str("</w:tcPr>");
+            for b in c.map_or(&[][..], |c| &blocks[c.blocks.clone()]) {
+                s.push_str("<w:p>");
+                if cols == 1 && numeric[usize::from(at)] {
+                    s.push_str("<w:pPr><w:jc w:val=\"right\"/></w:pPr>");
+                }
+                inline(s, b, links, header);
+                s.push_str("</w:p>");
+            }
+            if c.is_none() {
+                s.push_str("<w:p/>");
+            }
+            s.push_str("</w:tc>");
+            if let Some(c) = c.filter(|c| c.cell.rows > 1) {
+                below.insert(at, (c.cell.rows, cols, header));
+            }
+        }
+        below.retain(|_, b| {
+            b.0 -= 1;
+            b.0 > 0
+        });
+        s.push_str("</w:tr>");
+    }
+    s.push_str("</w:tbl>");
+}
+
 /// Paper, margins and text direction.
 fn section(doc: &Document) -> String {
     let p = doc.page_setup();
@@ -159,15 +249,22 @@ fn styles(doc: &Document) -> String {
         "" | "ja" => "ja-JP".to_string(),
         l => escape(l),
     };
-    // Sizes are in half points (body text 10pt)
+    // Sizes are in half points, line spacing in 1/20 points. For documents that do not specify it, line
+    // spacing is left to the default of the word processor
+    let body = doc.body_text.unwrap_or_default();
+    let half = |v: u32| (v * u32::from(body.size) / 100).max(2);
+    let size = half(20);
+    let spacing = doc.body_text.map_or_else(String::new, |t| {
+        format!("<w:pPr><w:spacing w:line=\"{}\" w:lineRule=\"atLeast\"/></w:pPr>", u32::from(t.pitch) * 2)
+    });
     let mut s = format!(
-        "{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val=\"20\"/><w:szCs w:val=\"20\"/>\
-<w:lang w:val=\"{lang}\" w:eastAsia=\"ja-JP\"/></w:rPr></w:rPrDefault><w:pPrDefault/></w:docDefaults>\
+        "{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>\
+<w:lang w:val=\"{lang}\" w:eastAsia=\"ja-JP\"/></w:rPr></w:rPrDefault><w:pPrDefault>{spacing}</w:pPrDefault></w:docDefaults>\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>",
         fonts("Yu Mincho")
     );
     for (i, size) in [32, 26, 22, 22, 22, 22].into_iter().enumerate() {
-        let l = i + 1;
+        let (l, size) = (i + 1, half(size));
         let _ = write!(
             s,
             "<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/>\
@@ -207,8 +304,8 @@ fn numbering(last: usize) -> String {
     s
 }
 
-/// Text and marks.
-fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>) {
+/// Text and marks. With `bold`, all of it is bold (table headings).
+fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool) {
     for seg in segments(b) {
         if seg.text.is_empty() {
             continue;
@@ -219,7 +316,7 @@ fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>) {
             _ => None,
         });
         let mut props = String::new();
-        if has(MarkKind::Bold) {
+        if bold || has(MarkKind::Bold) {
             props.push_str("<w:b/><w:bCs/>");
         }
         if has(MarkKind::Italic) {
@@ -282,6 +379,30 @@ mod tests {
     use super::*;
     use pw_model::{BlockAttrs, IdGen, Mark};
     use std::io::Read;
+
+    #[test]
+    fn tables() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let rows = [["月", "数"], ["4 月", "12"], ["5 月", "3"]].map(|r| r.map(String::from).to_vec());
+        let mut blocks = pw_model::table_blocks(&mut m, 1, &rows, 2, true);
+        // Merge the 2nd and 3rd rows of the left column
+        blocks.remove(4);
+        if let BlockKind::Cell(c) = &mut blocks[2].attrs.kind {
+            c.rows = 2;
+        }
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let bytes = write(&d, "表").unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(bytes)).unwrap();
+        let mut x = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut x).unwrap();
+        let mut r = quick_xml::Reader::from_str(&x);
+        while !matches!(r.read_event().unwrap(), quick_xml::events::Event::Eof) {}
+        let count = |s: &str| x.matches(s).count();
+        assert_eq!((count("<w:tr>"), count("<w:tc>"), count("<w:tblHeader/>")), (3, 6, 1), "{x}");
+        assert_eq!((count("<w:vMerge w:val=\"restart\"/>"), count("<w:vMerge/>")), (1, 1), "{x}");
+        assert_eq!((count("<w:b/>"), count("w:val=\"right\"")), (2, 3), "{x}");
+        assert!(x.contains("</w:tbl><w:p/><w:sectPr>"), "{x}");
+    }
 
     #[test]
     fn structure_marks_and_properties() {

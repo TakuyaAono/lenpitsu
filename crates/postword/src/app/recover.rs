@@ -159,6 +159,12 @@ impl App {
                 .unwrap_or_else(|| self.title.clone());
         }
         self.save_hint = r.original.clone();
+        // An autosave has only what Lenpitsu could read. Check the original file again for things that
+        // overwriting it would lose
+        self.losses = r.original.as_ref().and_then(|o| {
+            let old = pw_export::load(&std::fs::read(o).ok()?).ok()?;
+            super::files::Losses::new(o, &old.notes)
+        });
         // Keep it marked as having unsaved changes until it is saved
         self.saved_rev = u64::MAX;
         // From now on, autosave goes to the folder of this process

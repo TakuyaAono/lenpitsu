@@ -13,6 +13,7 @@ mod id;
 mod marks;
 mod op;
 mod page;
+mod table;
 pub mod text;
 
 pub use block::{Block, BlockAttrs, BlockId, BlockKind};
@@ -21,4 +22,5 @@ pub use history::{COALESCE_MS, Coalesce, Restored, RevertError, Session};
 pub use id::IdGen;
 pub use marks::{Mark, MarkKind, MarkSet};
 pub use op::{Op, Origin, Position, Selection, Transaction};
-pub use page::{PAPERS, PageSetup};
+pub use page::{BodyText, PAPERS, PageSetup};
+pub use table::{Cell, Grid, GridCell, table_blocks, table_range};

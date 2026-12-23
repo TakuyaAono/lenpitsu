@@ -78,6 +78,40 @@ impl PageSetup {
     }
 }
 
+/// Character size and line spacing of the body text in the author's layout version, both in units of 0.1pt.
+/// The sizes of headings and so on are proportional to the body text.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct BodyText {
+    pub size: u16,
+    /// From the top of one line to the top of the next.
+    pub pitch: u16,
+}
+
+impl Default for BodyText {
+    fn default() -> Self {
+        Self { size: 100, pitch: 175 }
+    }
+}
+
+impl BodyText {
+    /// Sizes that can be chosen.
+    pub const SIZES: std::ops::RangeInclusive<u16> = 50..=400;
+
+    /// Brings it within the range that can be laid out. The line spacing is at least large enough that
+    /// characters do not overlap.
+    pub fn normalized(self) -> Self {
+        let size = self.size.clamp(*Self::SIZES.start(), *Self::SIZES.end());
+        Self { size, pitch: self.pitch.clamp(size, size * 4) }
+    }
+
+    /// Changes the size. The line spacing changes in the same proportion.
+    pub fn with_size(self, size: u16) -> Self {
+        let now = self.normalized();
+        let pitch = (f32::from(now.pitch) * f32::from(size) / f32::from(now.size)).round();
+        Self { size, pitch: pitch as u16 }.normalized()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -90,6 +124,15 @@ mod tests {
         assert_eq!((p.width, p.height), (2970, 2100));
         assert_eq!(p.paper_name(), Some("A4"));
         assert_eq!(p.with_paper("ない"), p);
+    }
+
+    #[test]
+    fn body_text_keeps_lines_apart() {
+        let t = BodyText::default();
+        assert_eq!(t.normalized(), t);
+        assert_eq!(t.with_size(120), BodyText { size: 120, pitch: 210 });
+        assert_eq!(BodyText { size: 200, pitch: 10 }.normalized(), BodyText { size: 200, pitch: 200 });
+        assert_eq!(BodyText { size: 0, pitch: 9999 }.normalized(), BodyText { size: 50, pitch: 200 });
     }
 
     #[test]

@@ -141,6 +141,40 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
     button_enabled(ui, true, kind, text)
 }
 
+/// A button for narrow places (no minimum width).
+pub fn small_button(ui: &mut Ui, text: &str) -> Response {
+    let size = vec2(small_button_width(ui, text), theme::CONTROL_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    paint_button(ui, rect, &resp, true, ButtonKind::Normal, text);
+    resp
+}
+
+/// Width of [`small_button`].
+pub fn small_button_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, 14.0) + 24.0
+}
+
+/// Check box. `clicked` becomes true when pressed (the caller changes the value).
+pub fn checkbox(ui: &mut Ui, checked: bool, text: &str) -> Response {
+    let w = 18.0 + 8.0 + text_width(ui, text, 14.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
+    let r = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(18.0));
+    let (fill, line) = if checked { (theme::AI_BLUE, theme::AI_BLUE) } else { (theme::PAPER, theme::ICON_RULE) };
+    let p = ui.painter();
+    p.rect(r, CornerRadius::same(3), fill, Stroke::new(1.0, line), StrokeKind::Inside);
+    if checked {
+        let c = r.center();
+        p.line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.5)], Stroke::new(2.0, Color32::WHITE));
+    }
+    p.text(pos2(r.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::INK);
+    if resp.has_focus() {
+        focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
+    }
+    resp
+}
+
 pub fn button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) -> Response {
     let size = vec2(button_width(ui, kind, text), theme::CONTROL_HEIGHT);
     let sense = if enabled { Sense::click() } else { Sense::hover() };

@@ -1,11 +1,11 @@
-//! For checking: starts the relay `postword-mcp.exe` as a child process (connected the way Claude Desktop
+//! For checking: starts the relay `lenpitsu-mcp.exe` as a child process (connected the way Claude Desktop
 //! does), calls one tool and prints the result.
 //!
 //! ```text
 //! cargo run -p postword-mcp --example call -- [--relay <path of the relay>] <tool name> [arguments as JSON]
 //! ```
 //!
-//! Without a relay it uses `%LOCALAPPDATA%\PostWord\test-install\postword-mcp.exe`. The client name is
+//! Without a relay it uses `%LOCALAPPDATA%\PostWord\test-install\lenpitsu-mcp.exe`. The client name is
 //! `lenpitsu-check`.
 
 use rmcp::ServiceExt;
@@ -20,7 +20,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         None => {
             let base = std::env::var("LOCALAPPDATA")?;
-            format!("{base}\\PostWord\\test-install\\postword-mcp.exe")
+            format!("{base}\\PostWord\\test-install\\lenpitsu-mcp.exe")
         }
     };
     let tool = args.first().cloned().ok_or("ツール名を指定してください")?;

@@ -111,14 +111,18 @@ pub struct Applied {
 
 /// A document. Holds the sequence of blocks and the revision `rev`, which grows with every transaction.
 ///
-/// In M1, blocks are held in a flat sequence (each list item is a block, and nesting is expressed by the
-/// depth attribute). Nested blocks such as tables will be added in M3.
+/// Blocks are held in a flat sequence (each list item is a block, and nesting is expressed by the depth
+/// attribute). Table cells are blocks in the flat sequence too, with their position held in the kind
+/// ([`crate::Cell`]).
 #[derive(Clone, Debug)]
 pub struct Document {
     pub meta: Metadata,
     pub mode: Mode,
     /// Paper and margins of the author's layout version. `None` is the default for each layout mode.
     pub page: Option<crate::PageSetup>,
+    /// Character size and line spacing of the body text in the author's layout version. `None` is the default
+    /// (10pt, 17.5pt). Used only for horizontal writing.
+    pub body_text: Option<crate::BodyText>,
     blocks: Vec<Block>,
     rev: u64,
     ids: IdGen,
@@ -143,6 +147,7 @@ impl Document {
             },
             mode: Mode::default(),
             page: None,
+            body_text: None,
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
             ids,
@@ -200,6 +205,11 @@ impl Document {
     /// Op that changes the title.
     pub fn set_title_op(&self, title: &str) -> Op {
         Op::SetTitle { before: self.meta.title_state(), after: TitleState::authored(title) }
+    }
+
+    /// A table number not in use yet.
+    pub fn next_table(&self) -> u32 {
+        self.blocks.iter().filter_map(|b| b.kind().cell()).map(|c| c.table + 1).max().unwrap_or(1)
     }
 
     /// A new block ID (unique within the document).

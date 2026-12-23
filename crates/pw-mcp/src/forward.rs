@@ -126,7 +126,7 @@ impl Forwarder {
                 Ok(r) => return Ok(r),
                 Err(e) if attempt == 0 => {
                     eprintln!(
-                        "postword-mcp: the connection to Lenpitsu was lost; reconnecting ({e})"
+                        "lenpitsu-mcp: the connection to Lenpitsu was lost; reconnecting ({e})"
                     );
                     if let Some(log) = &self.log {
                         log.reconnected();

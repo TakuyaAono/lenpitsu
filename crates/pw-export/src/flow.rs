@@ -1,14 +1,14 @@
 //! Converts between the XHTML of the reflowable version (manuscript) and the document model.
 //!
 //! Writing: splits into chapter files at each level 1 heading. A block is one element (`h1` to `h6`, `p`,
-//! `li` of `ul`/`ol`), with the block ID as `id` and the style name as `class`. Marks are `strong`, `em`,
-//! `u`, `s`, `sup`, `sub` and `a`. Reading: reads the elements above, and keeps only the text inside unknown
-//! elements (tables, figures and math will be added in M3).
+//! `li` of `ul`/`ol`, `td`/`th` of tables), with the block ID as `id` and the style name as `class`. Marks
+//! are `strong`, `em`, `u`, `s`, `sup`, `sub` and `a`. Reading: reads the elements above, and keeps only the
+//! text inside unknown elements (figures and math will be added in M3).
 
 use std::collections::HashSet;
 
 use epub_multi::escape;
-use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Document, IdGen, Mark, MarkKind, Mode, text};
+use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, Mark, MarkKind, Mode, text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -74,7 +74,11 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block]) -> String {
             s.push_str(if ordered { "</ol>\n" } else { "</ul>\n" });
         }
     };
-    for b in blocks {
+    let mut in_table = 0;
+    for (i, b) in blocks.iter().enumerate() {
+        if i < in_table {
+            continue;
+        }
         let attrs = block_attrs(b);
         match b.kind() {
             BlockKind::ListItem { ordered, depth } => {
@@ -114,6 +118,13 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block]) -> String {
                 lists.last_mut().expect("開いた").1 = true;
                 // Close it at the next item or at the end of the list (so that nested lists go inside)
             }
+            BlockKind::Cell(c) => {
+                close_all(&mut s, &mut lists);
+                let same = |b: &&Block| b.kind().cell().is_some_and(|x| x.table == c.table);
+                let part: Vec<Block> = blocks[i..].iter().copied().take_while(same).cloned().collect();
+                in_table = i + part.len();
+                table(&mut s, &part);
+            }
             BlockKind::Heading(l) => {
                 close_all(&mut s, &mut lists);
                 s.push_str(&format!("<h{l}{attrs}>"));
@@ -131,6 +142,60 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block]) -> String {
     close_all(&mut s, &mut lists);
     s.push_str("</body>\n</html>\n");
     s
+}
+
+/// One table. A cell with one paragraph is written directly in `td` or `th`; with 2 or more, `p` elements go
+/// inside.
+fn table(s: &mut String, blocks: &[Block]) {
+    let grid = Grid::of(blocks);
+    let numeric = grid.numeric_cols(blocks);
+    let plain_row = |r: u16| grid.cells.iter().any(|c| c.cell.row == r && !c.cell.header);
+    // Make the leading rows that contain only headings the thead (if a cell continues into a lower row, do
+    // not extend it that far)
+    let mut head = (0..grid.rows).take_while(|r| !plain_row(*r)).count() as u16;
+    while grid.cells.iter().any(|c| c.cell.row < head && c.cell.row + c.cell.rows > head) {
+        head -= 1;
+    }
+    s.push_str("<table>\n");
+    let mut cells = grid.cells.iter().peekable();
+    for r in 0..grid.rows {
+        if r == 0 {
+            s.push_str(if head > 0 { "<thead>\n" } else { "<tbody>\n" });
+        } else if r == head {
+            s.push_str("</thead>\n<tbody>\n");
+        }
+        s.push_str("<tr>");
+        while let Some(c) = cells.next_if(|c| c.cell.row == r) {
+            let part = &blocks[c.blocks.clone()];
+            let tag = if c.cell.header { "th" } else { "td" };
+            s.push_str(&format!("<{tag}"));
+            if let [b] = part {
+                s.push_str(&block_attrs(b));
+            }
+            if c.cell.cols > 1 {
+                s.push_str(&format!(" colspan=\"{}\"", c.cell.cols));
+            }
+            if c.cell.rows > 1 {
+                s.push_str(&format!(" rowspan=\"{}\"", c.cell.rows));
+            }
+            if c.cell.cols == 1 && numeric[usize::from(c.cell.col)] {
+                s.push_str(" style=\"text-align: right\"");
+            }
+            s.push('>');
+            for b in part {
+                if part.len() > 1 {
+                    s.push_str(&format!("<p{}>", block_attrs(b)));
+                }
+                inline(s, b);
+                if part.len() > 1 {
+                    s.push_str("</p>");
+                }
+            }
+            s.push_str(&format!("</{tag}>"));
+        }
+        s.push_str("</tr>\n");
+    }
+    s.push_str(if head == grid.rows { "</thead>\n</table>\n" } else { "</tbody>\n</table>\n" });
 }
 
 fn block_attrs(b: &Block) -> String {
@@ -232,6 +297,91 @@ pub struct ReadNotes {
     pub skipped: Vec<String>,
 }
 
+/// The table being read.
+struct TableRead {
+    number: u32,
+    /// Number of its first cell in the output.
+    start: usize,
+    /// The current row (`None` if there has been no `tr` yet).
+    row: Option<u16>,
+    /// How many more rows the cells continuing from the row above take up (per column).
+    below: Vec<u16>,
+    /// Columns already placed in the current row.
+    used: Vec<bool>,
+    /// The open cell (position, `id`, `class`, number of paragraphs in the output).
+    cell: Option<(Cell, Option<String>, Option<String>, usize)>,
+    in_head: bool,
+}
+
+impl TableRead {
+    fn new(out: &[Block]) -> Self {
+        let number = out.iter().filter_map(|b| b.kind().cell()).map(|c| c.table + 1).max().unwrap_or(1);
+        Self { number, start: out.len(), row: None, below: Vec::new(), used: Vec::new(), cell: None, in_head: false }
+    }
+
+    fn next_row(&mut self) {
+        self.row = Some(self.row.map_or(0, |r| r.saturating_add(1)));
+        self.used = self.below.iter().map(|n| *n > 0).collect();
+        for n in &mut self.below {
+            *n = n.saturating_sub(1);
+        }
+    }
+
+    /// Places a cell in the next free column.
+    fn place(&mut self, header: bool, cols: u16, rows: u16) -> Cell {
+        if self.row.is_none() {
+            self.next_row();
+        }
+        let col = self.used.iter().position(|u| !u).unwrap_or(self.used.len());
+        // If a cell continuing from above is within the columns to be taken, only up to just before it
+        let free = self.used[col..].iter().position(|u| *u).unwrap_or(usize::MAX);
+        let cols = usize::from(cols.clamp(1, MAX_SPAN)).min(free);
+        let end = col + cols;
+        if self.used.len() < end {
+            self.used.resize(end, false);
+            self.below.resize(end, 0);
+        }
+        self.used[col..end].fill(true);
+        self.below[col..end].fill(rows.max(1) - 1);
+        let mut c = Cell::new(self.number, self.row.unwrap_or(0), col as u16, header);
+        (c.cols, c.rows) = (cols as u16, rows.max(1));
+        c
+    }
+
+    /// End of the table. Shrinks merges that stick out of the rows, fills missing squares with empty cells,
+    /// and puts them in the order row, then column.
+    fn close(self, out: &mut Vec<Block>, ids: &mut IdGen, taken: &mut HashSet<BlockId>) {
+        let mut blocks = out.split_off(self.start);
+        let rows = self.row.map_or(0, |r| usize::from(r) + 1);
+        let cols = self.below.len();
+        let fill = rows * cols <= MAX_FILL;
+        let mut used = vec![false; if fill { rows * cols } else { 0 }];
+        for b in &mut blocks {
+            let BlockKind::Cell(c) = &mut b.attrs.kind else { continue };
+            c.rows = c.rows.min((rows - usize::from(c.row)) as u16);
+            if fill {
+                for r in c.row..c.row + c.rows {
+                    let at = usize::from(r) * cols + usize::from(c.col);
+                    used[at..at + usize::from(c.cols)].fill(true);
+                }
+            }
+        }
+        for i in (0..used.len()).filter(|i| !used[*i]) {
+            let kind = BlockKind::Cell(Cell::new(self.number, (i / cols) as u16, (i % cols) as u16, false));
+            let id = ids.next(kind, |id| taken.contains(id));
+            taken.insert(id.clone());
+            blocks.push(Block::new(id, BlockAttrs::new(kind), ""));
+        }
+        blocks.sort_by_key(|b| b.kind().cell().map(|c| (c.row, c.col)));
+        out.append(&mut blocks);
+    }
+}
+
+/// Upper limit on merged columns (the same as the HTML rule), and on the size of a table filled with empty
+/// cells.
+const MAX_SPAN: u16 = 1000;
+const MAX_FILL: usize = 200_000;
+
 struct Building {
     id: Option<String>,
     class: Option<String>,
@@ -249,6 +399,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     // Nesting of lists (whether numbered)
     let mut lists: Vec<bool> = Vec::new();
     let mut cur: Option<Building> = None;
+    let mut taken: HashSet<BlockId> = out.iter().map(|b| b.id.clone()).collect();
+    let mut table: Option<TableRead> = None;
+    // Depth of tables within a table (their text becomes paragraphs of the outer cell)
+    let mut nested = 0usize;
     // Depth of the element being skipped
     let mut skip = 0usize;
     let mut in_body = false;
@@ -271,8 +425,13 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 }
                 match name.as_str() {
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => {
-                        finish(&mut cur, out, ids);
+                        finish(&mut cur, out, ids, &mut taken);
+                        let cell = table.as_ref().and_then(|t| t.cell.as_ref()).map(|c| c.0);
+                        if cell.is_some() && name != "p" {
+                            push_unique(&mut notes.flattened, &name);
+                        }
                         let kind = match name.as_str() {
+                            _ if cell.is_some() => BlockKind::Cell(cell.expect("確かめた")),
                             "p" => BlockKind::Paragraph,
                             "li" => BlockKind::ListItem {
                                 ordered: lists.last().copied().unwrap_or(false),
@@ -284,28 +443,58 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         if class.as_deref() == Some("pw-wrap") {
                             continue;
                         }
-                        cur = Some(Building {
-                            id: attr(&e, "id"),
-                            class,
-                            kind,
-                            text: String::new(),
-                            marks: Vec::new(),
-                            open: Vec::new(),
-                        });
+                        cur = Some(Building::new(attr(&e, "id"), class, kind));
                     }
                     "ul" | "ol" => {
-                        finish(&mut cur, out, ids);
+                        finish(&mut cur, out, ids, &mut taken);
                         lists.push(name == "ol");
                     }
-                    "table" | "figure" | "math" | "svg" | "img" | "script" | "style" | "aside" | "rt" | "rp" => {
+                    "table" if table.is_some() => {
+                        push_unique(&mut notes.flattened, "table");
+                        nested += 1;
+                    }
+                    "table" => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        table = Some(TableRead::new(out));
+                    }
+                    "thead" | "tbody" | "tfoot" | "colgroup" | "caption" | "tr" if nested > 0 => {}
+                    "thead" | "tbody" | "tfoot" | "colgroup" | "caption" | "tr" if table.is_some() => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        let t = table.as_mut().expect("確かめた");
+                        match name.as_str() {
+                            "tr" => t.next_row(),
+                            "caption" => {
+                                // A table caption becomes a paragraph before the table
+                                push_unique(&mut notes.flattened, "caption");
+                                cur = Some(Building::new(attr(&e, "id"), None, BlockKind::Paragraph));
+                            }
+                            _ => t.in_head = name == "thead",
+                        }
+                    }
+                    "td" | "th" if table.is_some() => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        let t = table.as_mut().expect("確かめた");
+                        if nested == 0 {
+                            let span = |k| attr(&e, k).and_then(|v| v.trim().parse::<u16>().ok()).unwrap_or(1);
+                            let c = t.place(name == "th" || t.in_head, span("colspan"), span("rowspan"));
+                            t.cell = Some((c, attr(&e, "id"), attr(&e, "class"), out.len()));
+                        }
+                    }
+                    "figure" | "math" | "svg" | "img" | "script" | "style" | "aside" | "rt" | "rp" => {
                         // rt and rp are ruby readings (only the base characters are kept until ruby is added
                         // in M3)
-                        if !matches!(name.as_str(), "rt" | "rp") {
-                            push_unique(&mut notes.skipped, &name);
+                        match name.as_str() {
+                            "rp" => {}
+                            "rt" => push_unique(&mut notes.skipped, "ruby"),
+                            _ => push_unique(&mut notes.skipped, &name),
                         }
                         skip = 1;
                     }
                     _ => {
+                        // Marks written directly in a cell
+                        if cur.is_none() && !is_container(&name) {
+                            cur = cell_paragraph(&mut table);
+                        }
                         if let Some(b) = &mut cur {
                             let kind = match name.as_str() {
                                 "strong" | "b" => Some(MarkKind::Bold),
@@ -323,7 +512,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             };
                             let at = text::grapheme_len(&b.text);
                             b.open.push((kind, at));
-                        } else if !matches!(name.as_str(), "section" | "div" | "article" | "main" | "header" | "footer" | "nav") {
+                        } else if !is_container(&name) {
                             push_unique(&mut notes.flattened, &name);
                         }
                     }
@@ -337,12 +526,51 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 }
                 match name.as_str() {
                     "body" => {
-                        finish(&mut cur, out, ids);
+                        finish(&mut cur, out, ids, &mut taken);
                         in_body = false;
                     }
-                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => finish(&mut cur, out, ids),
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => finish(&mut cur, out, ids, &mut taken),
+                    "table" | "td" | "th" | "tr" if nested > 0 => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        if name == "table" {
+                            nested -= 1;
+                        }
+                    }
+                    "td" | "th" if table.is_some() => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        let t = table.as_mut().expect("確かめた");
+                        // Put one paragraph in an empty cell too
+                        if t.cell.as_ref().is_some_and(|c| c.3 == out.len()) {
+                            cur = cell_paragraph(&mut table);
+                            finish(&mut cur, out, ids, &mut taken);
+                        }
+                        if let Some(t) = &mut table {
+                            t.cell = None;
+                        }
+                    }
+                    "caption" if table.is_some() => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        if let Some(t) = &mut table
+                            && t.row.is_none()
+                        {
+                            t.start = out.len();
+                        }
+                    }
+                    "table" => {
+                        finish(&mut cur, out, ids, &mut taken);
+                        if let Some(t) = table.take() {
+                            t.close(out, ids, &mut taken);
+                        }
+                    }
+                    "thead" | "tbody" | "tfoot" | "colgroup" | "tr" if table.is_some() => {
+                        if let Some(t) = &mut table
+                            && name == "thead"
+                        {
+                            t.in_head = false;
+                        }
+                    }
                     "ul" | "ol" => {
-                        finish(&mut cur, out, ids);
+                        finish(&mut cur, out, ids, &mut taken);
                         lists.pop();
                     }
                     _ => {
@@ -360,10 +588,27 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
             }
             Event::Empty(e) => {
                 let name = local(&e);
+                if skip == 0 && matches!(name.as_str(), "td" | "th") && nested == 0 && let Some(t) = &mut table {
+                    let c = t.place(name == "th" || t.in_head, 1, 1);
+                    t.cell = Some((c, attr(&e, "id"), attr(&e, "class"), out.len()));
+                    cur = cell_paragraph(&mut table);
+                    finish(&mut cur, out, ids, &mut taken);
+                    if let Some(t) = &mut table {
+                        t.cell = None;
+                    }
+                }
+                if skip == 0 && name == "tr" && nested == 0 && let Some(t) = &mut table {
+                    t.next_row();
+                }
+                // Do not read column widths (columns are always equal)
+                if skip == 0 && name == "col" && (attr(&e, "width").is_some() || attr(&e, "style").is_some()) {
+                    push_unique(&mut notes.flattened, "col");
+                }
                 if skip == 0 && name == "br" && let Some(b) = &mut cur {
                     b.text.push(' ');
+                    push_unique(&mut notes.flattened, "br");
                 }
-                if skip == 0 && in_body && matches!(name.as_str(), "img" | "math" | "hr") {
+                if skip == 0 && in_body && matches!(name.as_str(), "img" | "math" | "hr" | "svg") {
                     push_unique(&mut notes.skipped, &name);
                 }
             }
@@ -371,13 +616,23 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 if skip > 0 {
                     continue;
                 }
+                if cur.is_none() && !t.xml10_content().trim().is_empty() {
+                    cur = cell_paragraph(&mut table);
+                }
                 if let Some(b) = &mut cur {
                     push_text(&mut b.text, &t.xml10_content());
+                } else if in_body && !t.xml10_content().trim().is_empty() {
+                    // Text written directly outside paragraphs and the like has nowhere to go, so it is
+                    // dropped
+                    push_unique(&mut notes.skipped, "text");
                 }
             }
             Event::GeneralRef(g) => {
                 if skip > 0 {
                     continue;
+                }
+                if cur.is_none() {
+                    cur = cell_paragraph(&mut table);
                 }
                 if let Some(b) = &mut cur {
                     let s = match g.resolve_char_ref() {
@@ -403,7 +658,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
             _ => {}
         }
     }
-    finish(&mut cur, out, ids);
+    finish(&mut cur, out, ids, &mut taken);
     Ok(())
 }
 
@@ -430,7 +685,25 @@ fn push_text(dst: &mut String, s: &str) {
     }
 }
 
-fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen) {
+impl Building {
+    fn new(id: Option<String>, class: Option<String>, kind: BlockKind) -> Self {
+        Self { id, class, kind, text: String::new(), marks: Vec::new(), open: Vec::new() }
+    }
+}
+
+/// Starts a paragraph for text written directly in the open cell (the first paragraph takes over the `id` and
+/// `class` of the cell).
+fn cell_paragraph(table: &mut Option<TableRead>) -> Option<Building> {
+    let (cell, id, class, _) = table.as_mut()?.cell.as_mut()?;
+    Some(Building::new(id.take(), class.take(), BlockKind::Cell(*cell)))
+}
+
+/// Elements that only contain paragraphs and the like.
+fn is_container(name: &str) -> bool {
+    matches!(name, "section" | "div" | "article" | "main" | "header" | "footer" | "nav")
+}
+
+fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, taken: &mut HashSet<BlockId>) {
     let Some(mut b) = cur.take() else { return };
     // Remove spaces at the start and end that came from formatting (shifting the positions of marks too)
     let lead = b.text.len() - b.text.trim_start().len();
@@ -446,12 +719,12 @@ fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen) {
             (e > s).then(|| Mark::new(m.kind, s..e))
         })
         .collect();
-    let taken: HashSet<BlockId> = out.iter().map(|b| b.id.clone()).collect();
     let id = b
         .id
         .and_then(BlockId::new)
         .filter(|id| !taken.contains(id))
         .unwrap_or_else(|| ids.next(b.kind, |id| taken.contains(id)));
+    taken.insert(id.clone());
     let mut attrs = BlockAttrs::new(b.kind);
     attrs.style = b.class.filter(|c| !c.is_empty());
     out.push(Block::new(id, attrs, &txt).with_marks(marks));
@@ -545,6 +818,70 @@ mod tests {
         }
     }
 
+    /// Turns a table into a sequence of "row|column+rows x columns=text" (headings are prefixed with #).
+    fn cells(blocks: &[Block]) -> Vec<String> {
+        blocks
+            .iter()
+            .map(|b| match b.kind().cell() {
+                Some(c) => {
+                    let h = if c.header { "#" } else { "" };
+                    format!("{}:{h}{}|{}+{}x{}={}", c.table, c.row, c.col, c.rows, c.cols, b.text())
+                }
+                None => b.text().to_string(),
+            })
+            .collect()
+    }
+
+    #[test]
+    fn tables_round_trip() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let rows = |v: &[&[&str]]| -> Vec<Vec<String>> { v.iter().map(|r| r.iter().map(|s| s.to_string()).collect()).collect() };
+        let mut blocks = vec![m.new_block(BlockAttrs::new(BlockKind::Paragraph), "前")];
+        blocks.extend(pw_model::table_blocks(&mut m, 1, &rows(&[&["月", "数"], &["4 月\n（春）", "1,200"], &["5 月", ""]]), 2, true));
+        // A table without a heading right next to it
+        blocks.extend(pw_model::table_blocks(&mut m, 2, &rows(&[&["あ & い", "う"]]), 2, false));
+        blocks[1] = blocks[1].clone().with_marks([Mark::new(MarkKind::Italic, 0..1)]);
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let chs = chapters(&d, "T");
+        let x = &chs[0].xhtml;
+        assert!(x.contains("<thead>") && x.contains("text-align: right"), "{x}");
+        let (back, notes) = read_all(&chs);
+        assert_eq!(notes, ReadNotes::default());
+        assert_eq!(back, d.blocks());
+    }
+
+    #[test]
+    fn reads_foreign_tables() {
+        let x = r##"<html xmlns="http://www.w3.org/1999/xhtml"><body>
+<table>
+  <caption>表 1</caption>
+  <colgroup><col/><col/></colgroup>
+  <thead><tr><td colspan="2">題</td><th>数</th></tr></thead>
+  <tbody>
+    <tr><td rowspan="2">甲<br/>乙</td><td><p>一</p><ul><li>二</li></ul></td></tr>
+    <tr><td><b>太</b>字</td><td/><td>余り</td></tr>
+    <tr><td rowspan="9">終<table><tr><td>中</td></tr></table></td></tr>
+  </tbody>
+</table><p>後</p></body></html>"##;
+        let mut out = Vec::new();
+        let mut notes = ReadNotes::default();
+        read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes).unwrap();
+        assert_eq!(
+            cells(&out),
+            [
+                "表 1", "1:#0|0+1x2=題", "1:#0|2+1x1=数", "1:0|3+1x1=", "1:1|0+2x1=甲 乙", "1:1|1+1x1=一", "1:1|1+1x1=二",
+                "1:1|2+1x1=", "1:1|3+1x1=", "1:2|1+1x1=太字", "1:2|2+1x1=", "1:2|3+1x1=余り", "1:3|0+1x1=終", "1:3|0+1x1=中",
+                "1:3|1+1x1=", "1:3|2+1x1=", "1:3|3+1x1=", "後",
+            ]
+        );
+        assert_eq!(notes.flattened, ["caption", "br", "li", "table"]);
+        // Merged cells are also unchanged after writing and reading back
+        let d = Document::from_blocks(out, IdGen::fixed(4)).unwrap();
+        let (back, notes) = read_all(&chapters(&d, "T"));
+        assert_eq!(back, d.blocks());
+        assert_eq!(notes, ReadNotes::default());
+    }
+
     #[test]
     fn nested_list_is_valid_nesting() {
         let x = &chapters(&doc(), "T")[0].xhtml;
@@ -574,12 +911,12 @@ mod tests {
         let mut notes = ReadNotes::default();
         read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes).unwrap();
         let texts: Vec<&str> = out.iter().map(|b| b.text()).collect();
-        assert_eq!(texts, ["見出し", "改行を含む 段落と太字&スパン", "一", "二", "漢字と印"]);
+        assert_eq!(texts, ["見出し", "改行を含む 段落と太字&スパン", "一", "二", "表", "漢字と印"]);
         assert_eq!(out[0].kind(), BlockKind::Heading(2));
         assert_eq!(out[1].marks().ranges_of(&MarkKind::Bold), vec![9..11]);
         assert_eq!(out[2].id.as_str(), "dup");
         assert_ne!(out[3].id.as_str(), "dup");
-        assert_eq!(notes.skipped, ["table"]);
+        assert_eq!(notes.skipped, ["ruby"]);
         assert_eq!(notes.flattened, ["mark"]);
     }
 }

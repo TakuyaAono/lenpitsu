@@ -38,7 +38,7 @@ fn key(h: &mut Harness<'static, App>, k: Key) {
 fn sample(changing: Option<&str>) -> (Panel, std::sync::mpsc::Sender<Result<(), String>>) {
     let state = |id: &str| match id {
         "claude-desktop" => Status::Registered,
-        "claude-code" => Status::Elsewhere("D:\\old\\postword-mcp.exe".into()),
+        "claude-code" => Status::Elsewhere("D:\\old\\lenpitsu-mcp.exe".into()),
         "lm-studio" => Status::NotRegistered,
         _ => Status::NotInstalled,
     };

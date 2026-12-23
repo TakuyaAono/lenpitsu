@@ -1,5 +1,5 @@
-//! Document settings window: paper and margins, save format and language, title and author (all per
-//! document).
+//! Document settings window: paper, margins and body text, save format and language, title and author (all
+//! per document).
 //!
 //! The window changes a copy, and "OK" puts it into the document. This is not text, so it is not covered by
 //! undo, but a change counts as an unsaved change. The save format is the same value as "File type" in the
@@ -7,7 +7,7 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
-use pw_model::{Mode, PAPERS, PageSetup};
+use pw_model::{BodyText, Mode, PAPERS, PageSetup};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
@@ -23,6 +23,8 @@ pub struct DocFormat {
     pub language: String,
     /// Paper and margins. `None` is the default.
     pub page: Option<PageSetup>,
+    /// Character size and line spacing of the body text. `None` is the default.
+    pub body_text: Option<BodyText>,
     /// Title set by the author. `None` follows the file name.
     pub title: Option<String>,
     /// Author.
@@ -44,6 +46,7 @@ const TABS: [Tab; 3] = [Tab::Page, Tab::Form, Tab::Meta];
 pub(super) struct Draft {
     pub tab: Tab,
     page: PageSetup,
+    text: BodyText,
     reflow_only: bool,
     language: String,
     /// A language not in the list is specified by its language tag.
@@ -64,6 +67,7 @@ impl App {
             reflow_only: self.reflow_only,
             language: doc.meta.language.clone(),
             page: doc.page,
+            body_text: doc.body_text,
             title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
         }
@@ -93,6 +97,13 @@ impl App {
         let doc = self.session.doc_for_ops();
         let p = p.normalized();
         doc.page = (p != PageSetup::default_for(doc.mode)).then_some(p);
+    }
+
+    /// Changes the character size and line spacing of the body text. If equal to the default, goes back to
+    /// "not specified".
+    pub fn set_body_text(&mut self, t: BodyText) {
+        let t = t.normalized();
+        self.session.doc_for_ops().body_text = (t != BodyText::default()).then_some(t);
     }
 
     /// Changes the title set by the author. A title that was set does not change when saving under another
@@ -129,6 +140,7 @@ impl App {
         Draft {
             tab,
             page: self.session.doc().page_setup(),
+            text: f.body_text.unwrap_or_default(),
             reflow_only: f.reflow_only,
             other_language: !listed(&f.language),
             language: f.language,
@@ -149,6 +161,7 @@ impl App {
 
     fn apply_doc_settings(&mut self, d: &Draft) {
         self.set_page_setup(d.page);
+        self.set_body_text(d.text);
         self.reflow_only = d.reflow_only;
         self.set_document_language(&d.language);
         // Leave an untouched title as it is, including spaces around it
@@ -218,8 +231,9 @@ impl App {
 
 fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
     let labels = [t!("page-top"), t!("page-bottom"), t!("page-left"), t!("page-right")];
+    let text_labels = [t!("page-text-size"), t!("page-text-pitch")];
     // Margins in 2 columns. Widen for languages with long labels
-    let need = labels.iter().map(|l| widgets::number_width(ui, l, "mm")).fold(0.0, f32::max);
+    let need = labels.iter().chain(&text_labels).map(|l| widgets::number_width(ui, l, "mm")).fold(0.0, f32::max);
     let col = need.max(124.0);
     let inner = col * 2.0 + 24.0;
     let full = ui.max_rect();
@@ -262,6 +276,26 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
             let [top, bottom, left, right] = v.map(|v| (v * 10.0).round() as u16);
             *p = PageSetup { top, bottom, left, right, ..*p }.normalized();
         }
+        // On manuscript paper the grid decides the character size
+        if mode == Mode::Yokogaki {
+            ui.add_space(12.0);
+            ui.label(theme::heading(t!("page-text")));
+            ui.add_space(10.0);
+            let pt = |v: u16| f32::from(v) / 10.0;
+            let units = |v: f32| (v * 10.0).round() as u16;
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 24.0;
+                let t = &mut d.text;
+                let (mut size, mut pitch) = (pt(t.size), pt(t.pitch));
+                if widgets::number(ui, col, &text_labels[0], &mut size, 5.0..=40.0, "pt") {
+                    *t = t.with_size(units(size));
+                }
+                if widgets::number(ui, col, &text_labels[1], &mut pitch, pt(t.size)..=pt(t.size) * 4.0, "pt") {
+                    *t = BodyText { pitch: units(pitch), ..*t }.normalized();
+                }
+            });
+            ui.add_space(8.0);
+        }
         ui.add_space(12.0);
         // This button has no frame, so align the left edge of its text with the heading
         let reset = t!("page-reset");
@@ -271,13 +305,14 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
         let fresh = PageSetup::default_for(mode);
         if widgets::button(&mut quiet, ButtonKind::Quiet, &reset).clicked() {
             *p = fresh;
+            d.text = BodyText::default();
         }
     });
-    preview(ui, right, d.page, mode);
+    preview(ui, right, d.page, d.text, mode);
 }
 
 /// Paper preview.
-fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, mode: Mode) {
+fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, t: BodyText, mode: Mode) {
     if area.width() < 140.0 {
         return;
     }
@@ -285,7 +320,7 @@ fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, mode: Mode) {
     paint.rect_filled(area, 0, theme::KINARI);
     paint.vline(area.left(), area.y_range(), Stroke::new(1.0, theme::RULE));
     let (chars, lines) = match mode {
-        Mode::Yokogaki => pw_export::layout::yokogaki_capacity(p),
+        Mode::Yokogaki => pw_export::layout::yokogaki_capacity(p, t),
         Mode::Genko => (20, 20),
     };
     let mm = |v: u16| f32::from(v) / 10.0;
@@ -306,12 +341,12 @@ fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, mode: Mode) {
     paint.rect_filled(sheet, 0, theme::PAPER);
     match mode {
         Mode::Yokogaki => {
-            let pitch = pw_export::layout::yokogaki_pitch_mm() * k;
+            let pitch = pw_export::layout::yokogaki_pitch_mm(t) * k;
             let x = sheet.x_range().shrink(0.0);
             let x = egui::Rangef::new(x.min + mm(p.left) * k, x.max - mm(p.right) * k);
             for i in 0..lines {
                 let y = sheet.top() + mm(p.top) * k + pitch * i as f32;
-                let bar = Rect::from_x_y_ranges(x, egui::Rangef::new(y, y + pitch * 0.42));
+                let bar = Rect::from_x_y_ranges(x, egui::Rangef::new(y, y + pitch * 0.735 * f32::from(t.size) / f32::from(t.pitch)));
                 paint.rect_filled(bar, 0, Color32::from_rgb(0xB9, 0xB5, 0xAA));
             }
         }

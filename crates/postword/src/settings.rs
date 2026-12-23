@@ -1,4 +1,4 @@
-//! Settings file `%APPDATA%\PostWord\settings.toml`. For now it holds only the language.
+//! Settings file `%APPDATA%\PostWord\settings.toml`. Holds the language and the widths of the side panels.
 //!
 //! If it cannot be read or is broken, the defaults are used (startup is not stopped). Unknown entries are
 //! kept when saving again.
@@ -6,10 +6,20 @@
 use std::path::{Path, PathBuf};
 
 /// Settings.
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Settings {
     /// Tag of the UI language (`ja`, `en` and so on). `None` follows the display language of Windows.
     pub language: Option<String>,
+    pub panels: PanelWidths,
+}
+
+/// Panel widths dragged by the user (logical pixels). `None` computes them from the contents.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct PanelWidths {
+    /// The outline.
+    pub outline: Option<f32>,
+    /// The right panel (proposals and so on).
+    pub right: Option<f32>,
 }
 
 impl Settings {
@@ -28,6 +38,7 @@ impl Settings {
         let Ok(table) = text.parse::<toml::Table>() else { return Self::default() };
         Self {
             language: table.get("language").and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty()),
+            panels: PanelWidths { outline: width(&table, "outline"), right: width(&table, "right") },
         }
     }
 
@@ -51,12 +62,29 @@ impl Settings {
                 table.remove("language");
             }
         }
+        let mut panels = table.remove("panels").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
+        for (key, w) in [("outline", self.panels.outline), ("right", self.panels.right)] {
+            match w {
+                Some(w) => panels.insert(key.into(), toml::Value::Float(f64::from(w.round()))),
+                None => panels.remove(key),
+            };
+        }
+        if !panels.is_empty() {
+            table.insert("panels".into(), toml::Value::Table(panels));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let text = toml::to_string(&table).map_err(std::io::Error::other)?;
         crate::app::files::write_atomic(path, text.as_bytes())
     }
+}
+
+/// Remembered widths. Strange values count as none.
+fn width(table: &toml::Table, key: &str) -> Option<f32> {
+    let v = table.get("panels")?.get(key)?;
+    let w = v.as_float().or_else(|| v.as_integer().map(|i| i as f64))? as f32;
+    (w.is_finite() && (50.0..=4000.0).contains(&w)).then_some(w)
 }
 
 #[cfg(test)]
@@ -71,11 +99,17 @@ mod tests {
         assert_eq!(Settings::load_from(&p), Settings::default());
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(&p, "theme = \"kinari\"\n").unwrap();
-        Settings { language: Some("en".into()) }.save_to(&p).unwrap();
+        Settings { language: Some("en".into()), ..Settings::default() }.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p).language.as_deref(), Some("en"));
         assert!(std::fs::read_to_string(&p).unwrap().contains("theme = \"kinari\""));
-        Settings { language: None }.save_to(&p).unwrap();
-        assert_eq!(Settings::load_from(&p).language, None);
+        let panels = PanelWidths { outline: Some(260.0), right: None };
+        Settings { language: None, panels }.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), Settings { language: None, panels });
+        Settings::default().save_to(&p).unwrap();
+        assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "theme = \"kinari\"");
+        // Strange widths are not used
+        std::fs::write(&p, "[panels]\noutline = -3\nright = \"x\"\n").unwrap();
+        assert_eq!(Settings::load_from(&p).panels, PanelWidths::default());
         // A broken file gives the defaults
         std::fs::write(&p, "language = [").unwrap();
         assert_eq!(Settings::load_from(&p), Settings::default());

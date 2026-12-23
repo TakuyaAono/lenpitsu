@@ -79,8 +79,10 @@ impl App {
         self.settings = Some(State { tab, manual: false, languages: None, error: None });
     }
 
-    /// Replaces the location of the settings file (for tests).
+    /// Sets the location of the settings file (the application passes the usual location at startup; without
+    /// it, settings are neither read nor kept). The remembered panel widths are read here too.
     pub fn set_settings_path(&mut self, path: Option<PathBuf>) {
+        self.panels = path.as_deref().map(Settings::load_from).unwrap_or_default().panels;
         self.settings_path = path;
     }
 
@@ -90,15 +92,29 @@ impl App {
         self.clients = clients;
     }
 
+    /// Changes one setting and keeps it (the others stay as they are in the file).
+    fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+        let path = self.settings_path.as_deref().ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+        let mut s = Settings::load_from(path);
+        change(&mut s);
+        s.save_to(path)
+    }
+
+    /// Keeps the dragged panel widths.
+    pub(super) fn save_panel_widths(&mut self) {
+        let panels = self.panels;
+        if self.settings_path.is_some()
+            && let Err(e) = self.update_settings(|s| s.panels = panels)
+        {
+            self.notify(t!("panel-width-save-failed", error = e.to_string()));
+        }
+    }
+
     /// Changes the UI language (`None` follows the display language of Windows). It is kept in the settings
     /// and takes effect from the next frame. If it cannot be kept in the settings, returns the reason (the
     /// language still changes).
     pub fn set_language(&mut self, tag: Option<String>) -> Result<(), String> {
-        let settings = Settings { language: tag.clone() };
-        let saved = match &self.settings_path {
-            Some(p) => settings.save_to(p),
-            None => Err(std::io::Error::other("APPDATA is not set")),
-        };
+        let saved = self.update_settings(|s| s.language = tag.clone());
         let wanted = tag.or_else(pw_i18n::system_language).unwrap_or_else(|| "en".into());
         crate::lang::set(&wanted);
         // Match the order of the UI fonts to the language too
@@ -222,8 +238,8 @@ fn manual_view(ui: &mut egui::Ui, ai: &mut crate::ai::Ai) {
     use pw_mcp::ListenState;
     let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
     let relay = crate::clients::relay_path()
-        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join("postword-mcp.exe")))
-        .map_or_else(|| "postword-mcp.exe".into(), |p| p.display().to_string());
+        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join("lenpitsu-mcp.exe")))
+        .map_or_else(|| "lenpitsu-mcp.exe".into(), |p| p.display().to_string());
     let json = format!(
         "{{\n  \"mcpServers\": {{\n    \"lenpitsu\": {{\n      \"command\": {}\n    }}\n  }}\n}}",
         json_string(&relay)

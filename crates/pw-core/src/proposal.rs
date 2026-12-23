@@ -8,8 +8,8 @@
 use std::fmt;
 
 use pw_model::{
-    BlockAttrs, BlockId, BlockKind, Coalesce, Document, ModelError, Op, Origin, Session,
-    Transaction, text,
+    BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mode, ModelError, Op, Origin, Session,
+    Transaction, table_blocks, table_range, text,
 };
 
 /// Result of taking a proposal.
@@ -660,7 +660,7 @@ impl ProposalQueue {
             .map(|e| match e.edit.kind {
                 EditKind::Delete => text::grapheme_len(&e.base_text),
                 EditKind::Replace => {
-                    let (_, first, _) = split_replace(&e.edit.text);
+                    let (_, first, _) = split_replace(e.base_kind, &e.edit.text);
                     text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
                 }
                 EditKind::InsertAfter | EditKind::Title => 0,
@@ -672,10 +672,13 @@ impl ProposalQueue {
 
 /// Splits the text of a replace into the 1st line that goes into the target block (kind and text) and the
 /// remaining lines added after it as new blocks. The kind of the 1st line is decided by its line mark, just
-/// like the rest (in line with the tool description, and with read_range returning headings with `# `).
-pub fn split_replace(text: &str) -> (BlockKind, &str, std::str::Split<'_, char>) {
+/// like the rest (in line with the tool description, and with read_range returning headings with `# `). If
+/// the target (kind `base`) is a table cell, marks are not read, and the text becomes characters and
+/// paragraphs in the cell.
+pub fn split_replace(base: BlockKind, text: &str) -> (BlockKind, &str, std::str::Split<'_, char>) {
     let mut lines = text.split('\n');
-    let (kind, first) = parse_line(lines.next().unwrap_or(""));
+    let line = lines.next().unwrap_or("");
+    let (kind, first) = if base.cell().is_some() { (base, line) } else { parse_line(line) };
     (kind, first, lines)
 }
 
@@ -698,7 +701,7 @@ pub fn parse_line(line: &str) -> (BlockKind, &str) {
 /// Whether the text of a paragraph, written as one line, would be read as something else (a heading or list
 /// item) or as an escaping `\`.
 pub fn needs_escape(text: &str) -> bool {
-    parse_marks(text).0 != BlockKind::Paragraph || text.strip_prefix('\\').is_some_and(needs_escape)
+    parse_marks(text).0 != BlockKind::Paragraph || table_rule(text).is_some() || text.strip_prefix('\\').is_some_and(needs_escape)
 }
 
 /// Turns a block into one line shown to the AI (line mark + text). `parse_line` gives back the same kind and
@@ -708,11 +711,103 @@ pub fn format_line(kind: BlockKind, text: &str) -> String {
     match kind {
         BlockKind::Paragraph if needs_escape(text) => format!("\\{text}"),
         BlockKind::Paragraph => text.to_string(),
+        BlockKind::Cell(_) => text.to_string(),
         BlockKind::Heading(l) => format!("{} {text}", "#".repeat(l as usize)),
         BlockKind::ListItem { ordered, depth } => {
             format!("{}{}{text}", "  ".repeat(depth as usize), if ordered { "1. " } else { "- " })
         }
     }
+}
+
+/// Turns a sequence of lines into Ops that insert paragraph, heading, list and table blocks after `after`.
+fn insert_lines(doc: &mut Document, mut after: BlockId, lines: &[&str], ops: &mut Vec<Op>) {
+    let mut rest = lines;
+    while let Some((line, tail)) = rest.split_first() {
+        let table = if doc.mode == Mode::Yokogaki { read_table(rest) } else { None };
+        let blocks = match table {
+            Some((rows, header, used)) => {
+                rest = &rest[used..];
+                // Avoid clashing table numbers with tables not yet inserted in the same transaction too
+                let pending = ops.iter().filter_map(|o| match o {
+                    Op::InsertBlock { block, .. } => block.kind().cell().map(|c| c.table + 1),
+                    _ => None,
+                });
+                let number = pending.max().unwrap_or(1).max(doc.next_table());
+                let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
+                table_blocks(doc, number, &rows, cols, header)
+            }
+            None => {
+                rest = tail;
+                let (kind, t) = parse_line(line);
+                vec![doc.new_block(BlockAttrs::new(kind), t)]
+            }
+        };
+        for block in blocks {
+            let id = block.id.clone();
+            ops.push(Op::InsertBlock { after: Some(after), block });
+            after = id;
+        }
+    }
+}
+
+/// Upper limit on the size of a table the AI inserts (the same as pasting from the UI).
+const TABLE_MAX: (usize, usize) = (1000, 20);
+
+/// Reads a GFM table starting at the first line (rows, whether the 1st row is a heading, number of lines
+/// used). If the separator line (`|---|---|`) is the 2nd line, the 1st row is a heading; if it is the 1st
+/// line, the table has no heading. Without a separator line, or if too large, it is not made into a table.
+pub fn read_table(lines: &[&str]) -> Option<(Vec<Vec<String>>, bool, usize)> {
+    let row = |l: &str| l.trim().starts_with('|').then(|| table_cells(l));
+    let header = table_rule(lines.first()?).is_none();
+    let head = if header { Some(row(lines[0])?) } else { None };
+    let cols = table_rule(lines.get(usize::from(header))?)?;
+    if head.as_ref().is_some_and(|h| h.len() != cols) {
+        return None;
+    }
+    let start = usize::from(header) + 1;
+    let mut rows: Vec<Vec<String>> = head.into_iter().collect();
+    rows.extend(lines[start..].iter().map_while(|l| row(l)));
+    if rows.is_empty() || rows.len() > TABLE_MAX.0 || rows.iter().any(|r| r.len() > TABLE_MAX.1) {
+        return None;
+    }
+    let used = start + rows.len() - usize::from(header);
+    Some((rows, header, used))
+}
+
+/// The number of columns, if the line is a table separator.
+fn table_rule(line: &str) -> Option<usize> {
+    let line = line.trim();
+    if !line.starts_with('|') {
+        return None;
+    }
+    let cells = table_cells(line);
+    let rule = |c: &String| {
+        let c = c.trim_start_matches(':');
+        let c = c.strip_suffix(':').unwrap_or(c);
+        !c.is_empty() && c.chars().all(|c| c == '-')
+    };
+    cells.iter().all(rule).then_some(cells.len())
+}
+
+/// Splits one table line into cells. `\|` is the character `|`, `<br>` separates paragraphs within a cell.
+fn table_cells(line: &str) -> Vec<String> {
+    let line = line.trim();
+    let line = line.strip_prefix('|').unwrap_or(line);
+    let mut out = vec![String::new()];
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'|') => {
+                chars.next();
+                out.last_mut().expect("1 つ以上").push('|');
+            }
+            // There is no cell after the | at the end of a line
+            '|' if chars.peek().is_some() => out.push(String::new()),
+            '|' => {}
+            c => out.last_mut().expect("1 つ以上").push(c),
+        }
+    }
+    out.iter().map(|c| c.replace("<br/>", "<br>").split("<br>").map(str::trim).collect::<Vec<_>>().join("\n")).collect()
 }
 
 /// Reads only the line mark (does not look at the escaping `\`).
@@ -761,9 +856,21 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
         .clone();
     match e.kind {
         EditKind::Title => {}
-        EditKind::Delete => ops.push(doc.delete_block_op(target)?),
+        EditKind::Delete => {
+            // For the first paragraph of a cell, delete only its contents to keep the shape of the table
+            let i = doc.index_of(target).expect("上で確かめた");
+            let first = b.kind().cell().is_some_and(|c| {
+                let prev = i.checked_sub(1).and_then(|j| doc.blocks()[j].kind().cell());
+                prev.is_none_or(|p| !p.same_cell(c))
+            });
+            if !first {
+                ops.push(doc.delete_block_op(target)?);
+            } else if !b.is_empty() {
+                ops.push(doc.delete_text_op(target, 0..b.len())?);
+            }
+        }
         EditKind::Replace => {
-            let (kind, first, lines) = split_replace(&e.text);
+            let (kind, first, lines) = split_replace(b.attrs.kind, &e.text);
             if kind != b.attrs.kind {
                 ops.push(doc.set_attrs_op(target, BlockAttrs { kind, ..b.attrs.clone() })?);
             }
@@ -790,29 +897,24 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
                 ops.push(doc.insert_text_op(target, pre, &ins, &[]));
             }
             let mut after = target.clone();
-            for line in lines {
-                let (kind, t) = parse_line(line);
-                let nb = doc.new_block(BlockAttrs::new(kind), t);
-                let id = nb.id.clone();
-                ops.push(Op::InsertBlock {
-                    after: Some(after),
-                    block: nb,
-                });
-                after = id;
+            if let BlockKind::Cell(_) = kind {
+                // A new paragraph in the cell
+                for line in lines {
+                    let nb = doc.new_block(BlockAttrs::new(kind), line);
+                    let id = nb.id.clone();
+                    ops.push(Op::InsertBlock { after: Some(after), block: nb });
+                    after = id;
+                }
+            } else {
+                insert_lines(doc, after, &lines.collect::<Vec<_>>(), ops);
             }
         }
         EditKind::InsertAfter => {
-            let mut after = target.clone();
-            for line in e.text.split('\n') {
-                let (kind, t) = parse_line(line);
-                let nb = doc.new_block(BlockAttrs::new(kind), t);
-                let id = nb.id.clone();
-                ops.push(Op::InsertBlock {
-                    after: Some(after),
-                    block: nb,
-                });
-                after = id;
-            }
+            // Do not insert after a table cell; insert after its table
+            let i = doc.index_of(target).expect("上で確かめた");
+            let last = table_range(doc.blocks(), i).map_or(i, |r| r.end - 1);
+            let after = doc.blocks()[last].id.clone();
+            insert_lines(doc, after, &e.text.split('\n').collect::<Vec<_>>(), ops);
         }
     }
     Ok(())
@@ -1314,5 +1416,53 @@ mod tests {
             .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 1), EditKind::Delete, "")], "", "")
             .unwrap();
         assert!(q.needs_confirmation(&d, &big, DeleteGuard::default()));
+    }
+
+    #[test]
+    fn tables_from_text() {
+        let mut d = Document::with_id_gen(IdGen::fixed(1));
+        let a = d.blocks()[0].id.clone();
+        let mut q = ProposalQueue::default();
+        let go = |q: &mut ProposalQueue, d: &mut Document, edits: Vec<Edit>| {
+            let id = q.submit(d, AiPolicy::Approval, "c", d.rev(), edits, "", "").unwrap();
+            let (tx, _) = q.accept_tx(d, &id, None).unwrap();
+            d.apply(tx).unwrap();
+        };
+        let text = "前\n| 月 | 数 |\n|---|--:|\n| 4 月<br>（春） | a\\|b |\n| 5 月 |\n間\n|---|\n| 見出しなし |\n後";
+        // Two changes in one proposal do not clash in table numbers
+        go(&mut q, &mut d, vec![
+            edit(a.clone(), EditKind::InsertAfter, text),
+            edit(a.clone(), EditKind::InsertAfter, "|---|\n| 先 |"),
+        ]);
+        let show = |d: &Document| -> Vec<String> {
+            let cell = |b: &pw_model::Block| match b.kind().cell() {
+                Some(c) => format!("{}{}:{},{}={}", c.table, if c.header { "#" } else { "" }, c.row, c.col, b.text()),
+                None => b.text().to_string(),
+            };
+            d.blocks()[1..].iter().map(cell).collect()
+        };
+        assert_eq!(
+            show(&d),
+            ["3:0,0=先", "前", "1#:0,0=月", "1#:0,1=数", "1:1,0=4 月", "1:1,0=（春）", "1:1,1=a|b", "1:2,0=5 月", "1:2,1=",
+             "間", "2:0,0=見出しなし", "後"]
+        );
+        // Replacing a cell does not read marks, deleting keeps the shape, and adding after it goes after the
+        // table
+        let id = |i: usize| d.blocks()[i].id.clone();
+        let (head, first, second) = (id(3), id(5), id(6));
+        go(&mut q, &mut d, vec![
+            edit(head.clone(), EditKind::Replace, "# 月\n二段目"),
+            edit(first, EditKind::Delete, ""),
+            edit(second, EditKind::Delete, ""),
+            edit(head, EditKind::InsertAfter, "表の後"),
+        ]);
+        assert_eq!(
+            show(&d)[2..],
+            ["1#:0,0=# 月", "1#:0,0=二段目", "1#:0,1=数", "1:1,0=", "1:1,1=a|b", "1:2,0=5 月", "1:2,1=", "表の後",
+             "間", "2:0,0=見出しなし", "後"]
+        );
+        // A paragraph with the same form as a separator line reads back as it is
+        assert_eq!(parse_line(&format_line(BlockKind::Paragraph, "|---|")), (BlockKind::Paragraph, "|---|"));
+        assert_eq!(read_table(&["| 表ではない |", "次"]), None);
     }
 }

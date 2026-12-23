@@ -3,6 +3,7 @@
 ## 0.2.0 (unreleased)
 
 - The look of characters (font, size, raising and lowering) can be changed for part of a paragraph (`Paragraph::spans`). Underlines and colors are drawn by the caller, guided by `Span::tag`
+- Tables can be laid out (`layout_flow`, `Table`), including merged cells, tables across pages, and repeated heading rows
 - Added `shift` and `tag` to `GlyphRun`
 - Even if the look changes in the middle of a Latin word, the line is not broken there
 

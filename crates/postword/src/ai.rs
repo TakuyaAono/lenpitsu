@@ -336,7 +336,7 @@ impl Ai {
                     EditKind::Title => continue,
                     EditKind::InsertAfter => after.push((e.edit.text.clone(), true)),
                     EditKind::Replace => {
-                        let (_, first, lines) = split_replace(&e.edit.text);
+                        let (_, first, lines) = split_replace(e.base_kind, &e.edit.text);
                         let d = cached_diff(&e.base_text, first);
                         if d.rewrite {
                             strike.push(0..n);
@@ -454,7 +454,7 @@ impl Ai {
         let width = 960.0_f32.min(ctx.content_rect().width() - 32.0);
         let half = width / 2.0;
         let about = about_job(p, e, width - PAD * 2.0);
-        let (old, new) = compare_jobs(&e.base_text, &e.edit.text, half - PAD * 2.0);
+        let (old, new) = compare_jobs(e.base_kind, &e.base_text, &e.edit.text, half - PAD * 2.0);
         let height = |job: &LayoutJob| ctx.fonts_mut(|f| f.layout_job(job.clone())).size().y.ceil();
         let about_h = height(&about) + 24.0;
         let columns_h = (height(&old).max(height(&new)) + 20.0 * 2.0 + 32.0).max(264.0);
@@ -769,7 +769,7 @@ fn proposal_card(
                 if let Some(change) = kind_change(e) {
                     ui.label(RichText::new(change).size(11.0).color(theme::INK_SOFT));
                 }
-                ui.label(diff_job(e.edit.kind, &e.base_text, &e.edit.text, ui.available_width()));
+                ui.label(diff_job(e.edit.kind, e.base_kind, &e.base_text, &e.edit.text, ui.available_width()));
                 if e.original_text.is_some() {
                     ui.label(RichText::new(t!("panel-amended")).size(11.0).color(theme::INK_SOFT));
                 }
@@ -809,7 +809,7 @@ fn proposal_card(
                             *editing = Some((p.id.clone(), i, e.edit.text.clone()));
                         }
                         let big = e.edit.kind == EditKind::Replace
-                            && cached_diff(&e.base_text, split_replace(&e.edit.text).1).rewrite;
+                            && cached_diff(&e.base_text, split_replace(e.base_kind, &e.edit.text).1).rewrite;
                         if big && button(ui, ButtonKind::Quiet, &t!("panel-compare")).on_hover_text(t!("panel-compare.tip")).clicked() {
                             *comparing = Some((p.id.clone(), i));
                         }
@@ -888,7 +888,7 @@ fn about_job(p: &Proposal, e: &pw_core::ProposedEdit, width: f32) -> LayoutJob {
 
 /// Left (current text) and right (AI proposal) of the side-by-side window. Only the changed parts get color
 /// and lines; the text is shown in full, not shortened.
-fn compare_jobs(old: &str, new: &str, width: f32) -> (LayoutJob, LayoutJob) {
+fn compare_jobs(base: pw_model::BlockKind, old: &str, new: &str, width: f32) -> (LayoutJob, LayoutJob) {
     let plain = TextFormat {
         font_id: FontId::new(16.0, pw_ui::fonts::serif_family()),
         color: theme::INK,
@@ -908,7 +908,7 @@ fn compare_jobs(old: &str, new: &str, width: f32) -> (LayoutJob, LayoutJob) {
         underline: egui::Stroke::new(1.0, theme::INSERT_GREEN),
         ..plain.clone()
     };
-    let (_, first, lines) = split_replace(new);
+    let (_, first, lines) = split_replace(base, new);
     let d = cached_diff(old, first);
     let build = |text: &str, marks: Vec<std::ops::Range<usize>>, mark: &TextFormat| {
         let g = text::graphemes(text);
@@ -937,7 +937,7 @@ fn kind_change(e: &pw_core::ProposedEdit) -> Option<String> {
     if e.edit.kind != EditKind::Replace {
         return None;
     }
-    let (kind, _, _) = split_replace(&e.edit.text);
+    let (kind, _, _) = split_replace(e.base_kind, &e.edit.text);
     if kind == e.base_kind {
         return None;
     }
@@ -947,13 +947,14 @@ fn kind_change(e: &pw_core::ProposedEdit) -> Option<String> {
 fn block_kind_name(k: pw_model::BlockKind) -> String {
     match k {
         pw_model::BlockKind::Paragraph => t!("block-paragraph"),
+        pw_model::BlockKind::Cell(_) => t!("block-cell"),
         pw_model::BlockKind::Heading(l) => t!("block-heading", level = l),
         pw_model::BlockKind::ListItem { ordered: false, .. } => t!("block-bullet"),
         pw_model::BlockKind::ListItem { ordered: true, .. } => t!("block-numbered"),
     }
 }
 
-pub fn diff_job(kind: EditKind, old: &str, new: &str, width: f32) -> LayoutJob {
+pub fn diff_job(kind: EditKind, base: pw_model::BlockKind, old: &str, new: &str, width: f32) -> LayoutJob {
     const CONTEXT: usize = 12;
     let font = FontId::proportional(13.0);
     let plain = TextFormat {
@@ -996,7 +997,7 @@ pub fn diff_job(kind: EditKind, old: &str, new: &str, width: f32) -> LayoutJob {
             job.append(new, 0.0, ins);
         }
         EditKind::Replace => {
-            let (_, first, lines) = split_replace(new);
+            let (_, first, lines) = split_replace(base, new);
             let d = cached_diff(old, first);
             if d.rewrite {
                 job.append(&cut(old, 120), 0.0, del);
