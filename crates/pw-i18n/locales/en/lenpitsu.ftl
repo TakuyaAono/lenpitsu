@@ -939,3 +939,44 @@ font-kind-gothic = Sans serif
 font-kind-maru-gothic = Rounded
 font-kind-ud-mincho = UD serif
 font-kind-ud-gothic = UD sans serif
+
+# Fonts to include
+font-embed-title = Choose fonts to include
+font-embed-open = Choose fonts to include…
+font-embed-intro = These fonts are used in this document. Choose the ones to put in the EPUB.
+font-embed-all = Select all allowed
+font-embed-count = { $count ->
+    [one] 1 font will be included
+   *[other] { $count } fonts will be included
+}
+font-embed-none = No fonts will be included
+font-embed-done = { $count ->
+    [one] 1 font will be included the next time you save
+   *[other] { $count } fonts will be included the next time you save
+}
+font-embed-done-none = No fonts will be included
+font-embed-section = Included fonts
+font-embed-off = No fonts are included
+font-embed-on = { $fonts }
+font-embed-why = Included fonts let readers see the same letter shapes even without the fonts on their device.
+font-embed-replaced = { $from } → { $to }
+font-embed-undo = Undo
+font-embed-part = Only the characters you use are included
+font-embed-part-replace = “Apply” replaces the font and includes only the characters you use
+font-embed-whole = The whole font is included ({ $size } MB)
+font-embed-whole-replace = “Apply” replaces the font and includes the whole new font ({ $size } MB)
+font-embed-check = Check the license and choose a type to include it
+font-embed-not-editable = Cannot go in an editable document (set by the font maker)
+font-embed-restricted = Not allowed in any document (set by the font maker)
+font-embed-missing = Not on this PC, so it cannot be included
+font-embed-carried = Kept as it is in the file you opened
+font-license = License
+font-license-none = This font has no license text
+font-class = Type
+font-class-free = Free
+font-class-system = System
+font-class-commercial = Commercial
+font-class-unknown = Not checked
+font-class-hint = Choose Free or Commercial once you know you may share it
+font-class-save-failed = Could not save the font type in your settings: { $error }
+file-exported-fonts = { $fonts } may not be put in a PDF, so another font was used

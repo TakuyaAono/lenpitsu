@@ -176,6 +176,11 @@ struct BuiltLayout {
 }
 
 impl LayoutCache {
+    /// Names of the fonts that were in the opened file.
+    pub fn carried_fonts(&self) -> Vec<String> {
+        self.carried.iter().map(|f| f.family.clone()).collect()
+    }
+
     /// Number of pages of the author's layout version laid out last.
     pub fn pages(&self) -> Option<usize> {
         self.built.as_ref().map(|b| b.pages)
@@ -214,7 +219,10 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     let mut files = Vec::new();
     files.push(("layout/css/page.css".to_string(), fx::page_css(&faces).into_bytes()));
     pkg.add_item(Item::new("css", "css/page.css", "text/css"));
-    add_font_items(&mut pkg, embedded);
+    // Math is drawn as outlines, so do not list fonts used only for math
+    let drawn = |e: &&EmbeddedFont| pages.fonts.iter().any(|f| !f.outline_in_xhtml && f.family == e.family);
+    let used: Vec<EmbeddedFont> = embedded.iter().filter(drawn).cloned().collect();
+    add_font_items(&mut pkg, &used);
     let opts = fx::PageOptions { title: title.into(), lang: lang.into(), css_href: "css/page.css".into() };
     let mut toc = Vec::new();
     for (i, page) in frame_pages.iter().enumerate() {
@@ -366,9 +374,10 @@ pub fn save_fixed(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, Str
         doc.meta.identifier = new_uuid_urn();
     }
     let (title, lang) = title_and_language(doc, opts);
-    let fonts = crate::embed::build(doc, &crate::fonts::book(), &[]);
+    let mut fonts = crate::embed::build(doc, &crate::fonts::book(), &[]);
     let mut built = build_layout(doc, &title, &lang, "", &fonts)?;
     built.package.modified = utc_now();
+    fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
     let mut w = EpubWriter::new(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
     for (path, data) in &built.files {
         w.add_file(path, data).map_err(|e| e.to_string())?;
@@ -728,6 +737,9 @@ th, td { border: 1px solid #8a867c; padding: 0.3em 0.5em; text-align: left; vert
 th { background: #f0eee8; font-weight: bold; }\n\
 td p, th p { margin: 0; }\n",
     );
+    if let Some(m) = book.math(&doc.fonts).filter(|m| fonts.iter().any(|f| f.family == m.font.family)) {
+        s.push_str(&format!("math {{ font-family: {}, math; }}\n", flow::css_family(&m.font.family)));
+    }
     if doc.mode == Mode::Genko {
         s.push_str("html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }\n");
     }
@@ -828,6 +840,10 @@ mod tests {
             let s = String::from_utf8(r.read_file(css).unwrap()).unwrap();
             assert!(s.contains(&format!("../../{}", files[0])), "{css}: {s}");
         }
+        // Without math, the math font is not embedded even if chosen
+        let mut m = d.clone();
+        m.embed_fonts = vec!["Cambria Math".into()];
+        assert!(names(&save(&mut m, &SaveOptions::default()).unwrap()).is_empty());
         let mut l = load(&bytes).unwrap();
         assert_eq!(l.doc.embed_fonts, ["Yu Mincho"]);
         // With the same text it is not laid out again, and the fonts remain too

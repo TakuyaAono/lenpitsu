@@ -51,6 +51,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         block(li(true, 0), &[("一つめ", &[Bold])]),
         block(li(false, 1), &[("内側の点", &[])]),
         block(li(true, 0), &[("二つめ", &[])]),
+        block(BlockKind::Paragraph, &[("数式 ", &[]), ("\u{FFFC}", &[MarkKind::math("\\frac{a}{b}", false)]), (" と ", &[]), ("例の書体", &[Font("Yu Gothic".into())])]),
         block(BlockKind::Paragraph, &[("「", &[]), ("「太字」", &[Bold]), ("」で終わる。", &[])]),
     ];
     let mut doc = Document::from_blocks(blocks, IdGen::fixed(2))?;
@@ -65,6 +66,11 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w("docx", &pw_export::docx::write(&doc, &doc.meta.title)?)?;
         w("md", pw_export::markdown::write(&doc).as_bytes())?;
         w("fixed.epub", &pw_export::save_fixed(&mut doc.clone(), &Default::default())?)?;
+        let mut with = doc.clone();
+        with.fonts.body = Some("Yu Mincho".into());
+        with.embed_fonts = ["Yu Mincho", "Yu Gothic", "Cambria Math"].map(String::from).to_vec();
+        w("fonts.epub", &pw_export::save(&mut with.clone(), &Default::default())?)?;
+        w("fonts-fixed.epub", &pw_export::save_fixed(&mut with, &Default::default())?)?;
         w("both.epub", &pw_export::save(&mut doc.clone(), &Default::default())?)?;
     }
     Ok(())

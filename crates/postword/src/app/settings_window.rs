@@ -82,7 +82,9 @@ impl App {
     /// Sets the location of the settings file (the application passes the usual location at startup; without
     /// it, settings are neither read nor kept). The remembered panel widths are read here too.
     pub fn set_settings_path(&mut self, path: Option<PathBuf>) {
-        self.panels = path.as_deref().map(Settings::load_from).unwrap_or_default().panels;
+        let s = path.as_deref().map(Settings::load_from).unwrap_or_default();
+        self.panels = s.panels;
+        self.font_classes = s.font_classes;
         self.settings_path = path;
     }
 
@@ -98,6 +100,16 @@ impl App {
         let mut s = Settings::load_from(path);
         change(&mut s);
         s.save_to(path)
+    }
+
+    /// Keeps the chosen font categories.
+    pub(super) fn save_font_classes(&mut self) {
+        let classes = self.font_classes.clone();
+        if self.settings_path.is_some()
+            && let Err(e) = self.update_settings(|s| s.font_classes = classes)
+        {
+            self.notify(t!("font-class-save-failed", error = e.to_string()));
+        }
     }
 
     /// Keeps the dragged panel widths.

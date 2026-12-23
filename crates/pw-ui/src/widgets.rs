@@ -164,20 +164,41 @@ pub fn small_button_width(ui: &Ui, text: &str) -> f32 {
     text_width(ui, text, 14.0) + 24.0
 }
 
-/// Check box. `clicked` becomes true when pressed (the caller changes the value).
-pub fn checkbox(ui: &mut Ui, checked: bool, text: &str) -> Response {
-    let w = 18.0 + 8.0 + text_width(ui, text, 14.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
+/// A check box without its name shown (the name is only for screen readers; for when the text of the name is
+/// placed separately).
+pub fn check_box(ui: &mut Ui, checked: bool, enabled: bool, name: &str) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(18.0, theme::CONTROL_HEIGHT), sense);
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, checked, name));
+    paint_check(ui.painter(), rect, checked, enabled);
+    if resp.has_focus() {
+        focus_ring(ui, rect.expand2(vec2(2.0, -5.0)));
+    }
+    resp
+}
+
+fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
     let r = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(18.0));
-    let (fill, line) = if checked { (theme::AI_BLUE, theme::AI_BLUE) } else { (theme::PAPER, theme::ICON_RULE) };
-    let p = ui.painter();
+    let (fill, line) = match (checked, enabled) {
+        (true, _) => (theme::AI_BLUE, theme::AI_BLUE),
+        (false, true) => (theme::PAPER, theme::ICON_RULE),
+        (false, false) => (theme::KINARI, theme::RULE_STRONG),
+    };
     p.rect(r, CornerRadius::same(3), fill, Stroke::new(1.0, line), StrokeKind::Inside);
     if checked {
         let c = r.center();
         p.line(vec![c + vec2(-4.5, 0.0), c + vec2(-1.5, 3.5), c + vec2(4.5, -3.5)], Stroke::new(2.0, Color32::WHITE));
     }
-    p.text(pos2(r.right() + 8.0, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::INK);
+}
+
+/// Check box. `clicked` becomes true when pressed (the caller changes the value).
+pub fn checkbox(ui: &mut Ui, checked: bool, text: &str) -> Response {
+    let w = 18.0 + 8.0 + text_width(ui, text, 14.0);
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
+    let p = ui.painter();
+    paint_check(p, rect, checked, true);
+    p.text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::INK);
     if resp.has_focus() {
         focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
     }
@@ -190,6 +211,14 @@ pub fn button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) 
     let (rect, resp) = ui.allocate_exact_size(size, sense);
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
     paint_button(ui, rect, &resp, enabled, kind, text);
+    resp
+}
+
+/// A full-width button.
+pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    paint_button(ui, rect, &resp, true, ButtonKind::Normal, text);
     resp
 }
 
@@ -214,6 +243,9 @@ fn paint_button(ui: &Ui, rect: Rect, resp: &Response, enabled: bool, kind: Butto
     }
     if !enabled {
         (fill, stroke, ink) = (theme::KINARI, theme::RULE, theme::DISABLED);
+        if kind == ButtonKind::Quiet {
+            (fill, stroke) = (Color32::TRANSPARENT, Color32::TRANSPARENT);
+        }
     }
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, stroke), StrokeKind::Inside);

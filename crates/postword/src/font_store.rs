@@ -77,6 +77,12 @@ fn file_name(url: &str) -> &str {
     url.rsplit('/').next().unwrap_or(url)
 }
 
+/// Whether it is a font file downloaded through Lenpitsu.
+pub fn is_from_catalog(file: &Path) -> bool {
+    let dir = file.parent().and_then(|d| d.file_name()).and_then(|d| d.to_str());
+    CATALOG.iter().any(|e| Some(e.id.as_str()) == dir) && file.with_file_name("OFL.txt").is_file()
+}
+
 /// Whether it has been downloaded.
 pub fn installed(dir: &Path, e: &Entry) -> bool {
     e.files.iter().all(|f| dir.join(&e.id).join(file_name(&f.url)).is_file())

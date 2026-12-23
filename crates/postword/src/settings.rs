@@ -3,6 +3,7 @@
 //! If it cannot be read or is broken, the defaults are used (startup is not stopped). Unknown entries are
 //! kept when saving again.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 /// Settings.
@@ -11,6 +12,15 @@ pub struct Settings {
     /// Tag of the UI language (`ja`, `en` and so on). `None` follows the display language of Windows.
     pub language: Option<String>,
     pub panels: PanelWidths,
+    /// Font categories chosen by the user (by English family name).
+    pub font_classes: BTreeMap<String, FontClass>,
+}
+
+/// A font category the user checked and chose.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FontClass {
+    Free,
+    Commercial,
 }
 
 /// Panel widths dragged by the user (logical pixels). `None` computes them from the contents.
@@ -39,6 +49,7 @@ impl Settings {
         Self {
             language: table.get("language").and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty()),
             panels: PanelWidths { outline: width(&table, "outline"), right: width(&table, "right") },
+            font_classes: classes(&table),
         }
     }
 
@@ -72,12 +83,30 @@ impl Settings {
         if !panels.is_empty() {
             table.insert("panels".into(), toml::Value::Table(panels));
         }
+        if self.font_classes.is_empty() {
+            table.remove("font_classes");
+        } else {
+            let name = |c: &FontClass| if *c == FontClass::Free { "free" } else { "commercial" };
+            let t = self.font_classes.iter().map(|(k, c)| (k.clone(), toml::Value::String(name(c).into()))).collect();
+            table.insert("font_classes".into(), toml::Value::Table(t));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
         let text = toml::to_string(&table).map_err(std::io::Error::other)?;
         crate::app::files::write_atomic(path, text.as_bytes())
     }
+}
+
+/// Font categories. Unknown values count as not chosen.
+fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
+    let all = table.get("font_classes").and_then(|v| v.as_table()).into_iter().flatten();
+    all.filter_map(|(k, v)| match v.as_str()? {
+        "free" => Some((k.clone(), FontClass::Free)),
+        "commercial" => Some((k.clone(), FontClass::Commercial)),
+        _ => None,
+    })
+    .collect()
 }
 
 /// Remembered widths. Strange values count as none.
@@ -103,10 +132,14 @@ mod tests {
         assert_eq!(Settings::load_from(&p).language.as_deref(), Some("en"));
         assert!(std::fs::read_to_string(&p).unwrap().contains("theme = \"kinari\""));
         let panels = PanelWidths { outline: Some(260.0), right: None };
-        Settings { language: None, panels }.save_to(&p).unwrap();
-        assert_eq!(Settings::load_from(&p), Settings { language: None, panels });
+        Settings { language: None, panels, ..Settings::default() }.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), Settings { language: None, panels, ..Settings::default() });
         Settings::default().save_to(&p).unwrap();
         assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "theme = \"kinari\"");
+        let font_classes = BTreeMap::from([("Example Pro".to_string(), FontClass::Commercial)]);
+        let with = Settings { font_classes, ..Settings::default() };
+        with.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), with);
         // Strange widths are not used
         std::fs::write(&p, "[panels]\noutline = -3\nright = \"x\"\n").unwrap();
         assert_eq!(Settings::load_from(&p).panels, PanelWidths::default());

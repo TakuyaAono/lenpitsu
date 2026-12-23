@@ -9,7 +9,7 @@ use pw_ui::theme;
 
 use super::App;
 use super::font_list::{self, FontList, Outcome};
-use super::font_use::{self, Used};
+use super::font_use::{self, Replace, Used};
 
 /// State of the list.
 #[derive(Default)]
@@ -30,6 +30,7 @@ enum Act {
     Go(usize),
     Replace(usize),
     Close,
+    Embed,
 }
 
 impl App {
@@ -75,7 +76,9 @@ impl App {
         }
         let spots = open.map(|i| used[i].places(self.session.doc())).unwrap_or_default();
         p.at = p.at.min(spots.len().saturating_sub(1));
-        egui::ScrollArea::vertical().auto_shrink([false, true]).show(ui, |ui| {
+        // Leave room for the buttons below
+        let room = ui.available_height() - theme::CONTROL_HEIGHT - 12.0;
+        egui::ScrollArea::vertical().max_height(room).auto_shrink([false, true]).show(ui, |ui| {
             egui::Frame::new().fill(theme::PAPER).corner_radius(8).show(ui, |ui| {
                 widgets::row_list(ui, |ui| {
                     for (i, u) in used.iter().enumerate() {
@@ -93,6 +96,12 @@ impl App {
                 });
             });
         });
+        let full = ui.available_rect_before_wrap();
+        let foot = egui::Rect::from_min_max(egui::pos2(full.left(), full.bottom() - theme::CONTROL_HEIGHT), full.max);
+        let mut foot = ui.new_child(egui::UiBuilder::new().max_rect(foot));
+        if widgets::wide_button(&mut foot, &t!("font-embed-open")).clicked() {
+            act = Some(Act::Embed);
+        }
         let current = (!spots.is_empty()).then_some(p.at);
         self.canvas.set_spots(spots.clone(), current);
         self.font_panel = Some(p);
@@ -121,6 +130,7 @@ impl App {
                 }
             }
             Some(Act::Replace(i)) => self.replace_font(&used[i]),
+            Some(Act::Embed) => self.open_font_embed(),
             None => {}
         }
     }
@@ -222,7 +232,8 @@ impl App {
         self.font_panel = Some(FontPanel::default());
         self.canvas.set_spots(Vec::new(), None);
         let (sel, now) = (self.canvas.selection().clone(), self.now_ms());
-        match font_use::replace(&mut self.session, &sel, u, to.as_deref(), now) {
+        let one = Replace { name: u.name.clone(), math: u.math, to: to.clone() };
+        match font_use::replace(&mut self.session, &sel, &[one], true, now) {
             Ok(s) => {
                 self.canvas.set_selection(self.session.doc(), s);
                 let name = match &to {

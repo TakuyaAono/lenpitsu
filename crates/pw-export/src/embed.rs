@@ -40,13 +40,18 @@ fn page_font(l: &Loaded) -> pw_page::Font {
     crate::layout::page_font(l, "serif")
 }
 
+/// The license text written in the font.
+pub fn license_info(l: &Loaded) -> pw_page::License {
+    pw_page::Face::new(&l.data, l.font.index).map(|f| f.license()).unwrap_or_default()
+}
+
 /// License text. For fonts downloaded through Lenpitsu, the neighboring `OFL.txt`; for others, when the name
 /// table says SIL OFL.
 fn license(l: &Loaded) -> Option<Vec<u8>> {
     if let Ok(t) = std::fs::read(l.font.path.with_file_name("OFL.txt")) {
         return Some(t);
     }
-    let i = pw_page::Face::new(&l.data, l.font.index)?.license();
+    let i = license_info(l);
     i.is_ofl().then(|| i.text().into_bytes())
 }
 
@@ -110,9 +115,18 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
             names.insert(f.1.font.family.clone());
         }
     }
+    // Embed math fonts whole (with only the characters in use, glyphs such as size variants of symbols would
+    // be lost)
+    let has_math = doc.blocks().iter().any(|b| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Math { .. })));
+    let math = book.math(&doc.fonts).filter(|_| has_math).map(|m| m.font.family.clone());
+    let none = BTreeSet::new();
     let mut out: Vec<EmbeddedFont> = Vec::new();
     for (n, family) in names.iter().enumerate() {
-        let Some(chars) = used.get(family) else { continue };
+        let whole = math.as_ref() == Some(family);
+        let chars = used.get(family).unwrap_or(&none);
+        if chars.is_empty() && !whole {
+            continue;
+        }
         if book.get(family, 400).is_none() {
             for c in carried.iter().filter(|c| c.family == *family) {
                 let ext = c.name.rsplit('.').next().unwrap_or("ttf");
@@ -130,11 +144,11 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
             if !may.epub {
                 continue;
             }
-            if !chars.iter().any(|c| face.has_char(*c)) {
+            if !whole && !chars.iter().any(|c| face.has_char(*c)) {
                 continue;
             }
             // Fonts in a form that cannot be subset are embedded whole
-            let part = if may.subset { pw_page::font_subset(&font, chars) } else { None };
+            let part = if may.subset && !whole { pw_page::font_subset(&font, chars) } else { None };
             let Some(data) = part.or_else(|| pw_page::font_file(&font)) else { continue };
             done.push(l.font.weight);
             let ext = if data.starts_with(b"OTTO") { "otf" } else { "ttf" };

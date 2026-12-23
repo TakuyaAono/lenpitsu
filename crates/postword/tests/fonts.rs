@@ -157,3 +157,74 @@ fn base_fonts_are_set_in_the_document_settings() {
     assert_eq!(h.state().session().doc().fonts, want);
     std::fs::remove_dir_all(&dir).unwrap();
 }
+
+/// "Choose fonts to include". A font not on this PC is replaced and embedded together; "Cancel" changes
+/// nothing.
+#[test]
+fn fonts_to_embed_are_chosen_and_replaced_together() {
+    let mut h = harness(sample());
+    let before = h.state().session().doc().clone();
+    let pick = |h: &mut Harness<'_, App>| {
+        run(h, ids::USED_FONTS);
+        h.get_by_label(&tr("font-embed-open")).click();
+        h.run_steps(4);
+        h.get_by_label(&tr("font-embed-none"));
+        h.get_by_label(&tr("font-embed-missing"));
+        // "Replace…" in the window (the list behind has the same name)
+        h.get_all_by_label(&tr("font-replace")).last().unwrap().click();
+        h.run_steps(4);
+        h.event(egui::Event::Text("Yu Min".into()));
+        h.run_steps(2);
+        h.key_press(Key::Enter);
+        h.run_steps(4);
+        h.get_by_label(&tr("font-embed-part-replace"));
+    };
+    pick(&mut h);
+    h.get_all_by_label(&tr("doc-settings-cancel")).last().unwrap().click();
+    h.run_steps(3);
+    assert_eq!(marked(&h, "例の明朝 Pro"), 3);
+    assert!(!h.state().is_dirty());
+    run(&mut h, ids::USED_FONTS);
+
+    pick(&mut h);
+    h.get_by_label(&tr("doc-settings-apply")).click();
+    h.run_steps(4);
+    assert!(h.query_by_label(&tr("font-embed-title")).is_none());
+    let doc = h.state().session().doc();
+    assert_eq!(doc.embed_fonts, ["Yu Mincho"]);
+    assert_eq!(marked(&h, "例の明朝 Pro"), 0);
+    assert_eq!(marked(&h, "Yu Mincho"), 3);
+    assert!(h.state().is_dirty());
+    run(&mut h, ids::UNDO);
+    assert_eq!(h.state().session().doc().blocks(), before.blocks());
+}
+
+/// When opened from the document settings, nothing reaches the document until "OK" in the settings window.
+#[test]
+fn embedding_from_the_document_settings_waits_for_apply() {
+    let mut doc = sample();
+    doc.fonts.body = Some("Yu Mincho".into());
+    let mut h = harness(doc);
+    let choose = |h: &mut Harness<'_, App>| {
+        run(h, ids::FONTS);
+        h.get_by_label(&tr("font-embed-off"));
+        h.get_by_label(&tr("font-embed-open")).click();
+        h.run_steps(4);
+        h.get_by_label(&tr("font-embed-all")).click();
+        h.run_steps(2);
+        h.get_all_by_label(&tr("doc-settings-apply")).last().unwrap().click();
+        h.run_steps(4);
+        assert!(h.query_by_label(&tr("font-embed-title")).is_none());
+        assert!(h.query_by_label(&tr("font-embed-off")).is_none());
+        assert!(h.state().session().doc().embed_fonts.is_empty(), "まだ入らない");
+    };
+    choose(&mut h);
+    h.get_by_label(&tr("doc-settings-cancel")).click();
+    h.run_steps(3);
+    assert!(h.state().session().doc().embed_fonts.is_empty());
+    choose(&mut h);
+    h.get_by_label(&tr("doc-settings-apply")).click();
+    h.run_steps(3);
+    assert!(!h.state().session().doc().embed_fonts.is_empty());
+    assert!(h.state().is_dirty());
+}

@@ -5,7 +5,7 @@ use std::ops::Range;
 use pw_canvas::edit;
 use pw_export::fonts::{Family, FontBook};
 use pw_i18n::t;
-use pw_model::{BaseFonts, BlockId, BlockKind, Document, MarkKind};
+use pw_model::{BaseFonts, BlockId, BlockKind, Document, MarkKind, ModelError, Op, Selection, Session};
 
 use super::font_list::{self, Row, Section};
 
@@ -135,17 +135,23 @@ pub(super) fn used(doc: &Document, book: &FontBook) -> Vec<Used> {
     out
 }
 
-/// List of replacements. The first is "Automatic" or "Match the body text".
-pub(super) fn targets(u: &Used, base: &BaseFonts, on: Option<&str>, book: &FontBook) -> (Row, Vec<Section>) {
-    let auto = if u.math {
-        book.math(&BaseFonts::default()).map(|m| m.font.family.clone())
+/// The font used when switched to "Automatic" or "Match the body text".
+pub(super) fn auto_name(u: &Used, base: &BaseFonts, book: &FontBook) -> Option<String> {
+    let auto = BaseFonts::default();
+    if u.math {
+        book.math(&auto).map(|m| m.font.family.clone())
     } else if u.body {
-        book.body(&BaseFonts::default(), 400).map(|f| f.0.font.family.clone())
+        book.body(&auto, 400).map(|f| f.0.font.family.clone())
     } else if u.heading {
-        book.heading(&BaseFonts::default()).map(|f| f.0.font.family.clone())
+        book.heading(&auto).map(|f| f.0.font.family.clone())
     } else {
         book.body(base, 400).map(|f| f.0.font.family.clone())
-    };
+    }
+}
+
+/// List of replacements. The first is "Automatic" or "Match the body text".
+pub(super) fn targets(u: &Used, base: &BaseFonts, on: Option<&str>, book: &FontBook) -> (Row, Vec<Section>) {
+    let auto = auto_name(u, base, book);
     let first = |on: bool| Row {
         text: if u.is_base() { t!("font-auto") } else { t!("font-follow-body") },
         note: auto.as_deref().map(font_list::shown_name).unwrap_or_default(),
@@ -163,24 +169,49 @@ pub(super) fn targets(u: &Used, base: &BaseFonts, on: Option<&str>, book: &FontB
     (first(true), all)
 }
 
-/// Replaces every place that uses `u` with `to` (undone in one step).
-pub(super) fn replace(
-    session: &mut pw_model::Session,
-    sel: &pw_model::Selection,
-    u: &Used,
-    to: Option<&str>,
-    now: u64,
-) -> Result<pw_model::Selection, pw_model::ModelError> {
-    let mut base = session.doc().fonts.clone();
-    let to_owned = to.map(str::to_string);
-    if u.body {
-        base.body = to_owned.clone();
+/// One replacement.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Replace {
+    /// The font to replace ([`Used::name`]).
+    pub name: String,
+    pub math: bool,
+    /// The replacement (`None` is "Automatic" or "Match the body text").
+    pub to: Option<String>,
+}
+
+/// Computes the replacement Ops while applying them to `doc`. If `base` is false, the base fonts of the
+/// document do not change. From the second place in the same paragraph on, they are computed from the state
+/// with the earlier changes applied.
+pub(super) fn replace_ops(doc: &mut Document, list: &[Replace], base: bool) -> Result<Vec<Op>, ModelError> {
+    let book = pw_export::fonts::book();
+    let all = used(doc, &book);
+    let mut fonts = doc.fonts.clone();
+    let mut ops = Vec::new();
+    for r in list {
+        let Some(u) = all.iter().find(|u| u.name == r.name && u.math == r.math) else { continue };
+        for (id, range) in &u.runs {
+            let Some(b) = doc.block(id) else { continue };
+            for op in edit::font_ops(doc, b, range.clone(), r.to.as_deref())? {
+                doc.apply_op(&op)?;
+                ops.push(op);
+            }
+        }
+        for (on, slot) in [(u.body, &mut fonts.body), (u.heading, &mut fonts.heading), (u.math, &mut fonts.math)] {
+            if on {
+                slot.clone_from(&r.to);
+            }
+        }
     }
-    if u.heading {
-        base.heading = to_owned.clone();
+    if base && fonts != doc.fonts {
+        let op = Op::SetFonts { before: doc.fonts.clone(), after: fonts };
+        doc.apply_op(&op)?;
+        ops.push(op);
     }
-    if u.math {
-        base.math = to_owned;
-    }
-    edit::replace_fonts(session, sel, &u.runs, to, Some(base), now)
+    Ok(ops)
+}
+
+/// Replaces every place that uses the font (undone in one step).
+pub(super) fn replace(session: &mut Session, sel: &Selection, list: &[Replace], base: bool, now: u64) -> Result<Selection, ModelError> {
+    let ops = replace_ops(&mut session.doc().clone(), list, base)?;
+    edit::apply_ops(session, sel, ops, now)
 }

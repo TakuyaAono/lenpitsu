@@ -562,14 +562,23 @@ impl App {
         }
         let Some(path) = d.save_file() else { return };
         match self.export(form, &path) {
-            Ok(()) => self.notify(t!("file-exported", path = path.display().to_string())),
+            Ok(dropped) => {
+                let mut msg = t!("file-exported", path = path.display().to_string());
+                if !dropped.is_empty() {
+                    let names: Vec<String> = dropped.iter().map(|n| super::font_list::shown_name(n)).collect();
+                    msg = format!("{msg} {}", t!("file-exported-fonts", fonts = names.join(&t!("list-separator"))));
+                }
+                self.notify(msg);
+            }
             Err(e) => self.notify(t!("file-export-failed", error = e)),
         }
     }
 
     /// Exports a copy. Does not change the destination, the format or the saved state of the current
-    /// document.
-    pub fn export(&mut self, form: Export, path: &Path) -> Result<(), String> {
+    /// document. Returns the names of fonts that must not be embedded and were replaced with another font
+    /// (PDF only).
+    pub fn export(&mut self, form: Export, path: &Path) -> Result<Vec<String>, String> {
+        let mut dropped = Vec::new();
         if self.path.as_deref().is_some_and(|p| same_file(p, path)) {
             return Err(t!("file-export-onto-self"));
         }
@@ -581,7 +590,11 @@ impl App {
             s => s.to_string(),
         };
         let bytes = match form {
-            Export::Pdf => pw_export::layout::pdf(self.session.doc(), &title)?,
+            Export::Pdf => {
+                let (bytes, d) = pw_export::layout::pdf_with_notes(self.session.doc(), &title)?;
+                dropped = d;
+                bytes
+            }
             Export::Docx => pw_export::docx::write(self.session.doc(), &title)?,
             Export::Markdown => pw_export::markdown::write(self.session.doc()).into_bytes(),
             Export::EpubFixed => {
@@ -590,7 +603,8 @@ impl App {
             }
             Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
-        write_atomic(path, &bytes).map_err(|e| e.to_string())
+        write_atomic(path, &bytes).map_err(|e| e.to_string())?;
+        Ok(dropped)
     }
 
     /// Writes an EPUB. For `draft` (autosave), or a document set to the reflowable version only, writes only

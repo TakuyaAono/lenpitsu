@@ -460,10 +460,46 @@ fn font_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     save(&mut h, dir, &format!("{lang}-font-panel{suffix}.png"));
     h.state_mut().run(pw_core::ids::FONTS, &ctx);
     h.run_steps(5);
-    save(&mut h, dir, &format!("{lang}-font-base{suffix}.png"));
     h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &pw_i18n::tr("doc-fonts-body")).click();
     h.run_steps(5);
     save(&mut h, dir, &format!("{lang}-font-base-list{suffix}.png"));
+}
+
+/// The "Choose fonts to include" window, and "Font embedding" in the document settings.
+fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let mut doc = sample_document();
+    doc.fonts.body = Some("Yu Mincho".into());
+    let mut a = App::new(doc, None);
+    let id = a.session().doc().blocks()[1].id.clone();
+    let doc = a.session().doc().clone();
+    let mut s = pw_model::Session::new(doc);
+    let at = |n| pw_model::Position::new(id.clone(), n);
+    pw_canvas::edit::insert_math(&mut s, &pw_model::Selection::caret(at(0)), "x^2", false, 0).unwrap();
+    let sel = pw_model::Selection { anchor: at(2), focus: at(5) };
+    pw_canvas::edit::set_font(&mut s, &sel, Some("例の隷書"), 0).unwrap();
+    a.replace_document(s.doc().clone(), None);
+    let mut h = harness(a, scale);
+    let ctx = h.ctx.clone();
+    h.run_steps(3);
+    h.state_mut().run(pw_core::ids::FONTS, &ctx);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-font-base{suffix}.png"));
+    h.get_by_label(&pw_i18n::tr("font-embed-open")).click();
+    h.run_steps(5);
+    h.get_all_by_label(&pw_i18n::tr("font-replace")).last().unwrap().click();
+    h.run_steps(4);
+    h.event(egui::Event::Text("Yu Min".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    h.get_all_by_label(&pw_i18n::tr("font-license")).last().unwrap().click();
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-embed{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-font-embed-small.png"));
+    }
 }
 
 /// The "Add fonts" window. Downloaded fonts are dummy files; progress and failure are samples.
@@ -521,6 +557,7 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("fonts") {
                 font_shots(&dir, lang, scale, suffix);
+                font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
             if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts")) {

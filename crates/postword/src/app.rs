@@ -18,6 +18,7 @@ pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
+mod font_embed;
 mod font_get;
 mod font_list;
 mod font_panel;
@@ -71,6 +72,10 @@ pub struct App {
     font_panel: Option<font_panel::FontPanel>,
     /// The "Add fonts" window and downloads in progress.
     font_get: font_get::FontGet,
+    /// The "Choose fonts to include" window.
+    font_embed: Option<font_embed::FontEmbed>,
+    /// Font categories chosen by the user (a setting of the PC).
+    font_classes: std::collections::BTreeMap<String, crate::settings::FontClass>,
     /// Location of added fonts.
     font_dir: Option<PathBuf>,
     /// Notice about fonts not on this PC.
@@ -196,6 +201,8 @@ impl App {
             font_picker: None,
             font_panel: None,
             font_get: Default::default(),
+            font_embed: None,
+            font_classes: Default::default(),
             font_dir: fonts::added_dir(),
             font_notice: None,
             doc_font_lists: [None, None],
@@ -446,7 +453,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -693,6 +700,7 @@ impl App {
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
+        self.font_embed_window(ui.ctx());
         self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
