@@ -129,6 +129,16 @@ jsonc-parser = { version = "0.34.2", features = ["cst", "serde_json", "preserve_
 winresource = "0.1.31"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
 
+[profile.dev]
+# Keep only line numbers for locating bugs (no variable contents and so on. This makes target smaller)
+debug = "line-tables-only"
+
 [profile.dev.package."*"]
 # Keep the layout and imaging dependencies optimized (so that debug builds run at a usable speed)
 opt-level = 2
+debug = false
+
+[profile.release]
+# Make the distributed exe smaller (the build takes about twice as long)
+lto = true
+codegen-units = 1
