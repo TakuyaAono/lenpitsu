@@ -209,7 +209,7 @@ const MENU: &[(Option<TableOp>, &str)] = &[
 ];
 
 /// Frame of parts that float above the text.
-fn frame(margin: f32, radius: u8) -> egui::Frame {
+pub(super) fn frame(margin: f32, radius: u8) -> egui::Frame {
     egui::Frame::new()
         .fill(theme::PAPER)
         .stroke(Stroke::new(1.0, theme::RULE_STRONG))

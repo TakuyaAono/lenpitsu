@@ -371,6 +371,40 @@ pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display:
     insert_lines(session, sel, lines, Coalesce::Never, now_ms)
 }
 
+/// Changes the font of the selected characters (`None` clears the per-character font).
+pub fn set_font(session: &mut Session, sel: &Selection, font: Option<&str>, now_ms: u64) -> Result<Selection, ModelError> {
+    let doc = session.doc();
+    let (s, e) = ordered(doc, sel);
+    let mut ops = Vec::new();
+    for id in selected_blocks(doc, sel) {
+        let b = doc.block(&id).expect("選択範囲のブロック");
+        let from = if id == s.block { s.offset } else { 0 };
+        let to = if id == e.block { e.offset } else { b.len() };
+        ops.extend(font_ops(doc, b, from..to, font)?);
+    }
+    commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
+}
+
+/// Ops that change the font of a range within a paragraph.
+pub fn font_ops(doc: &Document, b: &Block, range: std::ops::Range<usize>, font: Option<&str>) -> Result<Vec<Op>, ModelError> {
+    if range.is_empty() || font.is_some_and(|f| b.marks().covers(&MarkKind::Font(f.into()), range.clone())) {
+        return Ok(Vec::new());
+    }
+    // A character has only one font, so remove the others first
+    let mut old: Vec<MarkKind> = Vec::new();
+    for m in b.marks().iter() {
+        let other = matches!(&m.kind, MarkKind::Font(f) if Some(f.as_str()) != font);
+        if other && m.range.start < range.end && range.start < m.range.end && !old.contains(&m.kind) {
+            old.push(m.kind.clone());
+        }
+    }
+    let mut ops = old.into_iter().map(|k| doc.set_mark_op(&b.id, range.clone(), k, false)).collect::<Result<Vec<_>, _>>()?;
+    if let Some(f) = font {
+        ops.push(doc.set_mark_op(&b.id, range, MarkKind::Font(f.into()), true)?);
+    }
+    Ok(ops)
+}
+
 /// Attributes of the second paragraph after a split (body text after a heading; lists continue).
 fn next_attrs(a: &BlockAttrs) -> BlockAttrs {
     let mut n = a.clone();

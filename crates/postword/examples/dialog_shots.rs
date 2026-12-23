@@ -393,6 +393,45 @@ fn table_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     save(&mut h, dir, &format!("{lang}-table-menu{suffix}.png"));
 }
 
+/// How the ribbon shrinks, and the font box of the "Home" tab.
+fn ribbon_shots(dir: &std::path::Path, lang: &str) {
+    use pw_model::{Position, Selection};
+    let app = App::new(sample_document(), None);
+    let mut h = harness(app, 1.0);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-ribbon-1280.png"));
+    h.state_mut().ribbon_mut().set_compact(true);
+    h.run_steps(3);
+    save(&mut h, dir, &format!("{lang}-ribbon-line.png"));
+    h.state_mut().ribbon_mut().set_compact(false);
+    // Select text and open the list
+    let id = h.state().session().doc().blocks().iter().find(|b| b.len() > 30).unwrap().id.clone();
+    let at = |a, b| Selection { anchor: Position::new(id.clone(), a), focus: Position::new(id.clone(), b) };
+    let select = |h: &mut Harness<'static, App>, s: Selection| {
+        let doc = h.state().session().doc().clone();
+        h.state_mut().canvas_mut().set_selection(&doc, s);
+    };
+    let mark = |h: &mut Harness<'static, App>, f: &str, r: std::ops::Range<usize>| {
+        pw_canvas::edit::set_font(h.state_mut().session_and_ai().0, &at(r.start, r.end), Some(f), 0).unwrap();
+    };
+    mark(&mut h, "Yu Mincho", 4..12);
+    mark(&mut h, "Example Mincho Pro", 14..20);
+    select(&mut h, at(4, 12));
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::HOME_FONT, &ctx);
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-list.png"));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    select(&mut h, at(14, 20));
+    h.run_steps(3);
+    save(&mut h, dir, &format!("{lang}-font-missing.png"));
+    h.set_size(Vec2::new(640.0, 400.0));
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-ribbon-640.png"));
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -419,7 +458,10 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("math") {
                 math_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math")) {
+            if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
+                ribbon_shots(&dir, lang);
+            }
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

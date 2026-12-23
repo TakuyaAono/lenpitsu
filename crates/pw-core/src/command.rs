@@ -156,6 +156,7 @@ cmds! {
     PASTE = "home.paste", c('V');
     CUT = "home.cut", c('X');
     COPY = "home.copy", c('C');
+    HOME_FONT = "home.font", None;
     BOLD = "home.bold", c('B');
     ITALIC = "home.italic", c('I');
     UNDERLINE = "home.underline", c('U');
@@ -188,6 +189,7 @@ cmds! {
     THEME = "design.theme", None;
     COLORS = "design.colors", None;
     FONTS = "design.fonts", None;
+    USED_FONTS = "design.used_fonts", None;
     EDIT_STYLES = "design.edit_styles", None;
 
     // Layout

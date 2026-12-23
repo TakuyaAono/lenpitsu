@@ -37,3 +37,17 @@ pub(crate) fn canvas_fonts(book: &FontBook, base: &BaseFonts) -> CanvasFonts {
         added: book.added_files(),
     }
 }
+
+/// Location of added fonts (`%APPDATA%\PostWord\fonts`).
+pub fn added_dir() -> Option<std::path::PathBuf> {
+    Some(std::path::PathBuf::from(std::env::var_os("APPDATA")?).join("PostWord").join("fonts"))
+}
+
+/// Makes added fonts available, and looks up the font list in the background (so that opening the list does
+/// not make the user wait).
+pub fn prepare() {
+    fonts::set_added_dir(added_dir());
+    std::thread::spawn(|| {
+        fonts::book().families();
+    });
+}

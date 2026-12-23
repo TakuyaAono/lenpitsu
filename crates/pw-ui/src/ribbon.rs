@@ -23,6 +23,22 @@ pub enum Size {
     Large,
     /// Name to the right of the icon (stacked up to three high).
     Small,
+    /// The font name box (placed at the top of the group, with the other buttons in 2 rows below).
+    Field,
+}
+
+/// What the font box shows (passed by the caller every frame).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct FontField {
+    pub text: String,
+    /// Text shown pale on the right ("Body" and so on).
+    pub note: String,
+    /// A font not on this PC.
+    pub missing: bool,
+    pub enabled: bool,
+    pub tip: String,
+    /// The list is open.
+    pub open: bool,
 }
 
 /// One button of the ribbon.
@@ -142,6 +158,7 @@ pub fn default_tabs() -> Vec<Tab> {
                 g(
                     "group-home-font",
                     vec![
+                        Item { cmd: ids::HOME_FONT, size: Size::Field },
                         s(ids::BOLD),
                         s(ids::ITALIC),
                         s(ids::UNDERLINE),
@@ -197,7 +214,7 @@ pub fn default_tabs() -> Vec<Tab> {
             "tab-design",
             vec![
                 g("group-design-theme", vec![l(ids::THEME)]),
-                g("group-design-look", vec![l(ids::COLORS), l(ids::FONTS)]),
+                g("group-design-look", vec![l(ids::COLORS), l(ids::FONTS), l(ids::USED_FONTS)]),
                 g("group-design-styles", vec![l(ids::EDIT_STYLES)]),
             ],
         ),
@@ -285,6 +302,8 @@ pub struct Ribbon {
     search_focus_request: bool,
     search_has_focus: bool,
     popup_rect: Option<Rect>,
+    font: FontField,
+    field_rect: Option<Rect>,
 }
 
 impl Default for Ribbon {
@@ -309,6 +328,8 @@ impl Ribbon {
             search_focus_request: false,
             search_has_focus: false,
             popup_rect: None,
+            font: FontField::default(),
+            field_rect: None,
         }
     }
 
@@ -324,6 +345,16 @@ impl Ribbon {
         if let Some(i) = self.tabs.iter().position(|t| t.id == id) {
             self.active = i;
         }
+    }
+
+    /// Passes what the font box shows.
+    pub fn set_font_field(&mut self, f: FontField) {
+        self.font = f;
+    }
+
+    /// Place of the font box when it was last drawn (`None` if not shown).
+    pub fn font_field_rect(&self) -> Option<Rect> {
+        self.field_rect
     }
 
     pub fn is_compact(&self) -> bool {
@@ -419,52 +450,14 @@ impl Ribbon {
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let tab = &self.tabs[self.active];
+            let mut paint = Painter { state, font: &self.font, out: None, field: None };
             if self.compact {
-                ui.horizontal(|ui| {
-                    ui.set_height(SMALL_H + 2.0);
-                    // What does not fit goes into the "…" list at the right end
-                    let mut overflow: Vec<CommandId> = Vec::new();
-                    for (gi, grp) in tab.groups.iter().enumerate() {
-                        if gi > 0 && overflow.is_empty() {
-                            vsep(ui, SMALL_H);
-                        }
-                        for it in &grp.items {
-                            let need = small_button_width(ui, it.cmd) + 48.0;
-                            if !overflow.is_empty() || ui.available_width() < need {
-                                overflow.push(it.cmd);
-                                continue;
-                            }
-                            if let Some(c) = small_button(ui, it.cmd, state(it.cmd)) {
-                                out = Some(c);
-                            }
-                        }
-                    }
-                    if !overflow.is_empty() {
-                        ui.menu_button("…", |ui| {
-                            for c in &overflow {
-                                if let Some(c) = small_button(ui, *c, state(*c)) {
-                                    out = Some(c);
-                                    ui.close();
-                                }
-                            }
-                        })
-                        .response
-                        .on_hover_text(t!("ribbon-more"));
-                    }
-                });
+                paint.one_line(ui, tab);
             } else {
-                ui.horizontal_top(|ui| {
-                    ui.set_height(LARGE_H + GROUP_LABEL_H);
-                    for (gi, grp) in tab.groups.iter().enumerate() {
-                        if gi > 0 {
-                            vsep(ui, LARGE_H + GROUP_LABEL_H);
-                        }
-                        if let Some(c) = group(ui, grp, state) {
-                            out = Some(c);
-                        }
-                    }
-                });
+                paint.groups(ui, tab);
             }
+            out = paint.out;
+            self.field_rect = paint.field;
         });
         if let Some(c) = out
             && self.handle_builtin(c)
@@ -614,8 +607,11 @@ fn tab_button(ui: &mut Ui, t: &Tab, active: bool) -> egui::Response {
     resp
 }
 
+/// Line and margin between groups.
+const SEP: f32 = 13.0;
+
 fn vsep(ui: &mut Ui, h: f32) {
-    let (rect, _) = ui.allocate_exact_size(vec2(9.0, h), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(SEP, h), Sense::hover());
     ui.painter().vline(
         rect.center().x,
         rect.y_range().shrink(4.0),
@@ -623,53 +619,288 @@ fn vsep(ui: &mut Ui, h: f32) {
     );
 }
 
-/// A group in the normal view: a large button takes one column, small buttons are stacked three high. The
-/// name of the group is at the bottom.
-fn group(ui: &mut Ui, grp: &Group, state: &dyn Fn(CommandId) -> CmdState) -> Option<CommandId> {
-    let mut out = None;
-    let r = ui.vertical(|ui| {
+const GAP: f32 = 6.0;
+const FIELD_H: f32 = 24.0;
+/// Width of the box in the one-line view (initially, and when narrowed).
+const FIELD_W: (f32, f32) = (168.0, 104.0);
+/// Width kept for the "…" button.
+const MORE_W: f32 = 44.0;
+
+/// One column in a group.
+enum Column<'a> {
+    Large(&'a Item),
+    Small(&'a [Item]),
+}
+
+/// A large button takes one column, small buttons are stacked three high. With `small`, all buttons are
+/// small.
+fn columns(items: &[Item], small: bool) -> Vec<Column<'_>> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < items.len() {
+        let is_small = |x: &Item| small || x.size != Size::Large;
+        if !is_small(&items[i]) {
+            out.push(Column::Large(&items[i]));
+            i += 1;
+            continue;
+        }
+        let n = items[i..].iter().take(3).take_while(|x| is_small(x)).count();
+        out.push(Column::Small(&items[i..i + n]));
+        i += n;
+    }
+    out
+}
+
+/// Draws the body of the ribbon.
+struct Painter<'a> {
+    state: &'a dyn Fn(CommandId) -> CmdState,
+    font: &'a FontField,
+    out: Option<CommandId>,
+    field: Option<Rect>,
+}
+
+impl Painter<'_> {
+    /// Widths of the 3 columns of buttons below, in a group with a box.
+    fn field_columns(ui: &Ui, items: &[Item]) -> [f32; 3] {
+        std::array::from_fn(|c| items.iter().skip(c).step_by(3).map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max))
+    }
+
+    fn width(ui: &Ui, g: &Group, small: bool) -> f32 {
+        let label = ui.painter().layout_no_wrap(g.label(), FontId::proportional(11.0), theme::INK).size().x.ceil();
+        let w = match &g.items[..] {
+            [f, rest @ ..] if f.size == Size::Field => Self::field_columns(ui, rest).iter().sum::<f32>() + GAP * 2.0,
+            items => {
+                let cols = columns(items, small);
+                let one = |c: &Column<'_>| match c {
+                    Column::Large(i) => large_width(ui, i.cmd),
+                    Column::Small(l) => l.iter().map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max),
+                };
+                cols.iter().map(one).sum::<f32>() + GAP * (cols.len() as f32 - 1.0)
+            }
+        };
+        w.max(label)
+    }
+
+    /// Normal view. If it does not fit, large buttons are made small group by group; if it still does not
+    /// fit, groups move into "…" from the right.
+    fn groups(&mut self, ui: &mut Ui, tab: &Tab) {
+        let n = tab.groups.len();
+        let wide: Vec<f32> = tab.groups.iter().map(|g| Self::width(ui, g, false)).collect();
+        let narrow: Vec<f32> = tab.groups.iter().map(|g| Self::width(ui, g, true)).collect();
+        let avail = ui.available_width();
+        let mut small = vec![false; n];
+        let total = |small: &[bool], n: usize| {
+            (0..n).map(|i| if small[i] { narrow[i] } else { wide[i] }).sum::<f32>() + SEP * n.saturating_sub(1) as f32
+        };
+        // "Home" goes in the order cut and paste, then headings and body. Other tabs go from the right
+        let mut order: Vec<usize> = (0..n).rev().collect();
+        if tab.id == "home" {
+            let at = |k: &str| tab.groups.iter().position(|g| g.key == k);
+            order = ["group-home-clipboard", "group-home-styles"].into_iter().filter_map(at).collect();
+        }
+        for i in order {
+            if total(&small, n) <= avail {
+                break;
+            }
+            small[i] = true;
+        }
+        let mut shown = n;
+        while shown > 0 && total(&small, shown) + if shown < n { MORE_W } else { 0.0 } > avail {
+            shown -= 1;
+        }
+        ui.spacing_mut().item_spacing.x = 0.0;
         ui.horizontal_top(|ui| {
-            ui.set_height(LARGE_H);
-            let mut i = 0;
-            while i < grp.items.len() {
-                let it = grp.items[i];
-                match it.size {
-                    Size::Large => {
-                        if let Some(c) = large_button(ui, it.cmd, state(it.cmd)) {
-                            out = Some(c);
-                        }
-                        i += 1;
-                    }
-                    Size::Small => {
-                        let end = (i..grp.items.len())
-                            .take_while(|&j| grp.items[j].size == Size::Small)
-                            .take(3)
-                            .last()
-                            .unwrap_or(i)
-                            + 1;
-                        ui.vertical(|ui| {
-                            ui.spacing_mut().item_spacing.y = 0.0;
-                            for it in &grp.items[i..end] {
-                                if let Some(c) = small_button(ui, it.cmd, state(it.cmd)) {
-                                    out = Some(c);
-                                }
-                            }
-                        });
-                        i = end;
-                    }
+            ui.set_height(LARGE_H + GROUP_LABEL_H);
+            for i in 0..shown {
+                if i > 0 {
+                    vsep(ui, LARGE_H + GROUP_LABEL_H);
                 }
+                let size = vec2(if small[i] { narrow[i] } else { wide[i] }, LARGE_H + GROUP_LABEL_H);
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                self.group(ui, rect, &tab.groups[i], small[i]);
+            }
+            if shown < n {
+                let rest: Vec<Vec<CommandId>> =
+                    tab.groups[shown..].iter().map(|g| g.items.iter().map(|i| i.cmd).collect()).collect();
+                ui.add_space(8.0);
+                self.more(ui, &rest);
             }
         });
-    });
-    let rect = r.response.rect;
-    ui.painter().text(
-        pos2(rect.center().x, rect.top() + LARGE_H + GROUP_LABEL_H / 2.0),
-        Align2::CENTER_CENTER,
-        grp.label(),
-        FontId::proportional(11.0),
-        theme::INK_SOFT,
-    );
-    out
+    }
+
+    /// One group. The name is at the bottom.
+    fn group(&mut self, ui: &mut Ui, rect: Rect, g: &Group, small: bool) {
+        let column = |ui: &mut Ui, x: f32, w: f32, top: f32| {
+            let at = Rect::from_min_size(pos2(x, rect.top() + top), vec2(w, LARGE_H - top));
+            let mut c = ui.new_child(egui::UiBuilder::new().max_rect(at).layout(egui::Layout::top_down(egui::Align::Min)));
+            c.spacing_mut().item_spacing.y = 0.0;
+            c
+        };
+        if let [f, rest @ ..] = &g.items[..]
+            && f.size == Size::Field
+        {
+            let widths = Self::field_columns(ui, rest);
+            let r = Rect::from_min_size(rect.min + vec2(0.0, 1.0), vec2(rect.width(), FIELD_H));
+            self.field(ui, f.cmd, r);
+            let mut x = rect.left();
+            for (c, w) in widths.into_iter().enumerate() {
+                let mut ui = column(ui, x, w, FIELD_H + 4.0);
+                for it in rest.iter().skip(c).step_by(3) {
+                    self.small(&mut ui, it.cmd);
+                }
+                x += w + GAP;
+            }
+        } else {
+            let mut x = rect.left();
+            for c in columns(&g.items, small) {
+                let w = match c {
+                    Column::Large(it) => {
+                        let w = large_width(ui, it.cmd);
+                        let hit = large_button(&mut column(ui, x, w, 0.0), it.cmd, (self.state)(it.cmd));
+                        self.out = hit.or(self.out);
+                        w
+                    }
+                    Column::Small(l) => {
+                        let w = l.iter().map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max);
+                        let mut ui = column(ui, x, w, 0.0);
+                        for it in l {
+                            self.small(&mut ui, it.cmd);
+                        }
+                        w
+                    }
+                };
+                x += w + GAP;
+            }
+        }
+        let at = pos2(rect.center().x, rect.top() + LARGE_H + GROUP_LABEL_H / 2.0);
+        ui.painter().text(at, Align2::CENTER_CENTER, g.label(), FontId::proportional(11.0), theme::INK_SOFT);
+    }
+
+    /// One-line view. If it does not fit, the box is narrowed first, and then what is on the right moves into
+    /// "…".
+    fn one_line(&mut self, ui: &mut Ui, tab: &Tab) {
+        let gap = ui.spacing().item_spacing.x;
+        let width = |ui: &Ui, it: &Item, field: f32| if it.size == Size::Field { field } else { small_width(ui, it.cmd) } + gap;
+        let seps = tab.groups.len().saturating_sub(1) as f32 * (SEP + gap);
+        let all: f32 = tab.groups.iter().flat_map(|g| &g.items).map(|i| width(ui, i, FIELD_W.0)).sum::<f32>() + seps;
+        let over = all - ui.available_width();
+        // Only a tab with a box can be narrowed
+        let has_field = tab.groups.iter().flat_map(|g| &g.items).any(|i| i.size == Size::Field);
+        let spare = if has_field { FIELD_W.0 - FIELD_W.1 } else { 0.0 };
+        let fits = over <= spare;
+        // Narrow it from the start only if everything then fits
+        let field = if fits { FIELD_W.0 - over.max(0.0) } else { FIELD_W.0 };
+        ui.horizontal(|ui| {
+            ui.set_height(SMALL_H + 2.0);
+            let mut rest: Vec<Vec<CommandId>> = Vec::new();
+            for (gi, grp) in tab.groups.iter().enumerate() {
+                let mut more = Vec::new();
+                for (i, it) in grp.items.iter().enumerate() {
+                    let sep = if i == 0 && gi > 0 { SEP + gap } else { 0.0 };
+                    let room = ui.available_width() - if fits { 0.0 } else { MORE_W };
+                    let field = field.min((room - sep - gap).max(FIELD_W.1));
+                    if !rest.is_empty() || !more.is_empty() || (!fits && room < sep + width(ui, it, field)) {
+                        more.push(it.cmd);
+                        continue;
+                    }
+                    if sep > 0.0 {
+                        vsep(ui, SMALL_H);
+                    }
+                    if it.size == Size::Field {
+                        let (r, _) = ui.allocate_exact_size(vec2(field, SMALL_H), Sense::hover());
+                        self.field(ui, it.cmd, r);
+                    } else {
+                        self.small(ui, it.cmd);
+                    }
+                }
+                if !more.is_empty() {
+                    rest.push(more);
+                }
+            }
+            if !rest.is_empty() {
+                self.more(ui, &rest);
+            }
+        });
+    }
+
+    fn small(&mut self, ui: &mut Ui, cmd: CommandId) {
+        let hit = small_button(ui, cmd, (self.state)(cmd));
+        self.out = hit.or(self.out);
+    }
+
+    /// The list of what does not fit.
+    fn more(&mut self, ui: &mut Ui, rest: &[Vec<CommandId>]) {
+        let r = ui.menu_button("…", |ui| {
+            let height = ui.ctx().content_rect().bottom() - ui.cursor().top() - 16.0;
+            egui::ScrollArea::vertical().max_height(height.max(80.0)).show(ui, |ui| {
+                ui.spacing_mut().item_spacing.y = 0.0;
+                for (i, g) in rest.iter().enumerate() {
+                    if i > 0 {
+                        ui.separator();
+                    }
+                    for c in g {
+                        let before = self.out;
+                        self.small(ui, *c);
+                        if self.out != before {
+                            ui.close();
+                        }
+                    }
+                }
+            });
+        });
+        r.response.on_hover_text(t!("ribbon-more"));
+    }
+
+    /// The font name box.
+    fn field(&mut self, ui: &mut Ui, cmd: CommandId, rect: Rect) {
+        let f = self.font;
+        let enabled = f.enabled && (self.state)(cmd).enabled;
+        let resp = ui.interact(rect, ui.scope_id().with(("ribbon-field", cmd.0)), Sense::click());
+        resp.widget_info(|| {
+            let name = command::info(cmd).map(|i| i.label()).unwrap_or_default();
+            let mut w = egui::WidgetInfo::labeled(egui::Role::ComboBox, enabled, name);
+            w.current_text_value = Some(f.text.clone());
+            w
+        });
+        let ink = if enabled { theme::INK } else { theme::ICON_DISABLED };
+        let edge = if f.open { Stroke::new(2.0, theme::AI_BLUE) } else { Stroke::new(1.0, theme::RULE_STRONG) };
+        let fill = if enabled { theme::PAPER } else { theme::KINARI };
+        let p = ui.painter().clone();
+        p.rect(rect, 4.0, fill, edge, StrokeKind::Inside);
+        let y = rect.center().y;
+        let mut right = rect.right() - 8.0;
+        let v = pos2(right - 5.0, y);
+        p.line(vec![v + vec2(-4.0, -2.0), v + vec2(0.0, 2.0), v + vec2(4.0, -2.0)], Stroke::new(1.5, theme::INK_SOFT));
+        right -= 16.0;
+        if !f.note.is_empty() {
+            let g = p.layout_no_wrap(f.note.clone(), FontId::proportional(11.0), theme::INK_SOFT);
+            right -= g.size().x;
+            p.galley(pos2(right, y - g.size().y / 2.0), g, theme::INK_SOFT);
+            right -= 6.0;
+        }
+        let mut left = rect.left() + 8.0;
+        if f.missing {
+            let i = crate::widgets::Icon::Warn;
+            i.paint(&p, pos2(left, y - i.size().y / 2.0), theme::WARN);
+            left += i.size().x + 6.0;
+        }
+        let mut job = egui::text::LayoutJob::simple_singleline(f.text.clone(), FontId::proportional(12.0), ink);
+        job.wrap = egui::text::TextWrapping::truncate_at_width((right - left).max(8.0));
+        let g = p.layout_job(job);
+        let cut = g.elided;
+        p.galley(pos2(left, y - g.size().y / 2.0), g, ink);
+        let tip = match (f.tip.is_empty(), cut) {
+            (false, _) => f.tip.clone(),
+            (true, true) => f.text.clone(),
+            (true, false) => command::info(cmd).map(|i| i.tip()).unwrap_or_default(),
+        };
+        let resp = resp.on_hover_text(tip);
+        remember_click(ui, &resp);
+        self.field = Some(rect);
+        if resp.clicked() && enabled {
+            self.out = Some(cmd);
+        }
+    }
 }
 
 /// Colors of the background and text of a button. A button that is on has a pale indigo background and a
@@ -720,7 +951,7 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let galley = ui
         .painter()
         .layout(info.label(), font.clone(), Color32::PLACEHOLDER, 96.0);
-    let w = (galley.size().x + 10.0).max(56.0);
+    let w = large_width(ui, cmd);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, LARGE_H), Sense::click());
     command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info, st));
@@ -747,14 +978,14 @@ fn command_info(resp: &egui::Response, info: &command::CommandInfo, st: CmdState
     });
 }
 
-fn small_button_width(ui: &Ui, cmd: CommandId) -> f32 {
-    let Some(info) = command::info(cmd) else {
-        return 0.0;
-    };
-    let g = ui
-        .painter()
-        .layout_no_wrap(info.label(), FontId::proportional(12.0), theme::INK);
-    g.size().x + SMALL_H + 12.0 + ui.spacing().item_spacing.x
+fn small_width(ui: &Ui, cmd: CommandId) -> f32 {
+    let Some(info) = command::info(cmd) else { return 0.0 };
+    ui.painter().layout_no_wrap(info.label(), FontId::proportional(12.0), theme::INK).size().x + SMALL_H + 12.0
+}
+
+fn large_width(ui: &Ui, cmd: CommandId) -> f32 {
+    let Some(info) = command::info(cmd) else { return 0.0 };
+    (ui.painter().layout(info.label(), FontId::proportional(12.0), theme::INK, 96.0).size().x + 10.0).max(56.0)
 }
 
 fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> {
@@ -763,7 +994,7 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let galley = ui
         .painter()
         .layout_no_wrap(info.label(), font, Color32::PLACEHOLDER);
-    let w = galley.size().x + SMALL_H + 12.0;
+    let w = small_width(ui, cmd);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, SMALL_H), Sense::click());
     command_info(&resp, info, st);
     let resp = resp.on_hover_text(tooltip(info, st));

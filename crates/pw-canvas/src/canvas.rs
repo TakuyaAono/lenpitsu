@@ -374,6 +374,14 @@ impl Canvas {
         self.pending_marks = Some(m);
     }
 
+    /// The font set with only a caret (applies to the next typed characters).
+    pub fn set_pending_font(&mut self, doc: &Document, font: Option<&str>) {
+        let mut m = self.typing_marks(doc);
+        m.retain(|k| !matches!(k, MarkKind::Font(_)));
+        m.extend(font.map(|f| MarkKind::Font(f.into())));
+        self.pending_marks = Some(m);
+    }
+
     /// Whether mark `kind` is active at the caret (for showing ribbon buttons as pressed).
     pub fn mark_active(&self, doc: &Document, kind: &MarkKind) -> bool {
         if self.sel.is_caret() {

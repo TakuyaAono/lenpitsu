@@ -18,7 +18,9 @@ pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
-mod fonts;
+mod font_list;
+mod font_pick;
+pub mod fonts;
 mod math;
 mod recover;
 mod settings_window;
@@ -60,6 +62,8 @@ pub struct App {
     overwrite: Option<files::Overwrite>,
     /// The small table size picker.
     table_picker: Option<table::TablePicker>,
+    /// The list of the font box on the "Home" tab.
+    font_picker: Option<font_list::FontList>,
     /// The window for inserting and editing math.
     math: Option<math::MathWindow>,
     math_view: pw_canvas::MathView,
@@ -176,6 +180,7 @@ impl App {
             losses: None,
             overwrite: None,
             table_picker: None,
+            font_picker: None,
             math: None,
             math_view: Default::default(),
             pasted_table: None,
@@ -425,6 +430,12 @@ impl App {
         self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some()
     }
 
+    /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
+    /// the text stays visible.
+    fn popup_open(&self) -> bool {
+        self.table_picker.is_some() || self.font_picker.is_some()
+    }
+
     /// Window that compares a rewrite side by side. Closing it returns to the text.
     fn compare_window(&mut self, ctx: &egui::Context) {
         if self.ai.comparing.is_none() || self.pending.is_some() {
@@ -462,6 +473,7 @@ impl App {
         // Top: title bar and ribbon
         let status = self.ai.status_text();
         let status = status.as_str();
+        self.ribbon.set_font_field(self.font_field());
         let (a, b) = {
             let ribbon = &mut self.ribbon;
             let mut a = None;
@@ -618,7 +630,7 @@ impl App {
                 self.canvas.set_suggestions(sug);
                 self.update_canvas_fonts();
                 let rev = self.session.doc().rev();
-                self.canvas.set_suspended(self.dialog_open() || self.table_picker.is_some());
+                self.canvas.set_suspended(self.dialog_open() || self.popup_open());
                 let out = self.canvas.show(ui, &mut self.session, now);
                 if let Some(o) = out.open {
                     self.open_object(o);
@@ -645,12 +657,13 @@ impl App {
             self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
-            if !matches!(c, ids::COMMAND_SEARCH) && self.table_picker.is_none() {
+            if !matches!(c, ids::COMMAND_SEARCH) && !self.popup_open() {
                 self.canvas.focus();
             }
         }
 
         self.table_picker_window(ui.ctx());
+        self.font_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
@@ -716,7 +729,7 @@ impl App {
     /// Shortcuts (as listed in pw-core). Taken only when the text has the focus, or when no input box other
     /// than the text has it. Not taken while a window is open.
     fn shortcuts(&mut self, ctx: &egui::Context) {
-        if self.dialog_open() || self.table_picker.is_some() {
+        if self.dialog_open() || self.popup_open() {
             return;
         }
         // For Alt+letter keys, the letter also arrives as text input (Windows). Drop text input while only
@@ -791,6 +804,10 @@ impl App {
             ids::REDO => CmdState {
                 enabled: self.session.can_redo(),
                 checked: false,
+            },
+            ids::HOME_FONT => CmdState {
+                enabled: font_pick::picked(doc, &self.canvas) != font_pick::Picked::Math,
+                checked: self.font_picker.is_some(),
             },
             ids::BOLD => on(self.canvas.mark_active(doc, &MarkKind::Bold)),
             ids::ITALIC => on(self.canvas.mark_active(doc, &MarkKind::Italic)),
@@ -946,6 +963,12 @@ impl App {
             }
             ids::ZOOM_100 => {
                 self.canvas.set_zoom(1.0);
+                return;
+            }
+            ids::HOME_FONT => {
+                // Show it below the box even when chosen through search
+                self.ribbon.set_active_tab("home");
+                self.toggle_font_picker();
                 return;
             }
             ids::INSERT_TABLE => {

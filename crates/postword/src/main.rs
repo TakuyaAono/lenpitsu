@@ -43,6 +43,7 @@ fn main() -> eframe::Result {
         .map(std::path::PathBuf::from);
     let lang = args.iter().position(|a| a == "--lang").and_then(|i| args.get(i + 1)).cloned();
     postword::lang::init(lang.as_deref());
+    postword::app::fonts::prepare();
     let options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default()
             .with_inner_size([1280.0, 820.0])
