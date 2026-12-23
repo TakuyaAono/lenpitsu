@@ -56,6 +56,21 @@ impl Family {
     }
 }
 
+/// An image with one line of sample text.
+pub struct Sample {
+    pub size: [usize; 2],
+    /// Black characters on a transparent background (RGBA, premultiplied).
+    pub rgba: Vec<u8>,
+}
+
+impl Loaded {
+    /// Draws `text` in this font. `size` is the character size (pixels).
+    pub fn sample(&self, text: &str, size: f32) -> Option<Sample> {
+        let map = pw_page::render_line(&pw_page::Face::new(&self.data, self.font.index)?, text, size)?;
+        Some(Sample { size: [map.width() as usize, map.height() as usize], rgba: map.take() })
+    }
+}
+
 /// From name and weight to the font read (`None` if missing).
 type LoadedMap = HashMap<(String, u16), Option<Arc<Loaded>>>;
 

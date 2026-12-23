@@ -59,6 +59,26 @@ fn draw_run(pm: &mut Pixmap, doc: &Document, cache: &mut Cache, run: &GlyphRun, 
     }
 }
 
+/// Draws one line of text in black on a transparent background (for font samples; no kerning or ligatures).
+/// `size` is the character size (pixels).
+pub fn render_line(face: &crate::Face<'_>, text: &str, size: f32) -> Option<Pixmap> {
+    let s = size / face.units_per_em();
+    let ids: Vec<u16> = text.chars().map(|c| face.glyph(c)).collect();
+    let width: f32 = ids.iter().map(|g| face.advance(*g) * s).sum();
+    let mut pm = Pixmap::new((width.ceil() as u32 + 2).min(8192), (size * 1.4).ceil() as u32)?;
+    let (mut x, p) = (1.0, paint(Color(0x1C, 0x1C, 0x1A)));
+    for g in ids {
+        let mut o = Outline(PathBuilder::new());
+        if face.outline(g, &mut o)
+            && let Some(path) = o.0.finish()
+        {
+            pm.fill_path(&path, &p, FillRule::Winding, Transform::from_row(s, 0.0, 0.0, -s, x, size * 1.08), None);
+        }
+        x += face.advance(g) * s;
+    }
+    Some(pm)
+}
+
 /// Draws one page. `dpi` is the resolution (at 72, 1pt = 1px).
 pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
     let pg = doc.pages.get(page)?;

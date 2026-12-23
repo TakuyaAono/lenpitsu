@@ -28,6 +28,9 @@ use crate::{edit, table};
 pub const INK: Color32 = Color32::from_rgb(0x1C, 0x1C, 0x1A);
 const LINK: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const SELECTION: Color32 = Color32::from_rgb(0xC8, 0xD3, 0xF5);
+/// Background of shown places, and the frame of the one being viewed (indigo).
+const SPOT: Color32 = Color32::from_rgb(0xE6, 0xEB, 0xFA);
+const SPOT_EDGE: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const COMPOSING: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const PAPER: Color32 = Color32::WHITE;
 /// Table rules, and the background of heading cells.
@@ -206,6 +209,8 @@ pub struct Canvas {
     sel: Selection,
     /// When a mark is toggled with only a caret, the marks of the next typed characters are held here.
     pending_marks: Option<Vec<MarkKind>>,
+    /// Places shown with a light background, and the one of them being viewed.
+    spots: (Vec<(BlockId, std::ops::Range<usize>)>, Option<usize>),
     preferred_x: Option<f32>,
     drag_anchor: Option<Position>,
     scroll_to_caret: bool,
@@ -288,6 +293,7 @@ impl Canvas {
             zoom: 1.0,
             sel: Selection::caret(Position::new(first, 0)),
             pending_marks: None,
+            spots: Default::default(),
             preferred_x: None,
             drag_anchor: None,
             scroll_to_caret: false,
@@ -319,6 +325,12 @@ impl Canvas {
         self.pending_marks = None;
         self.preferred_x = None;
         self.scroll_to_caret = true;
+    }
+
+    /// Places shown with a light indigo background (from the list of fonts in use and so on). `current` gets
+    /// a frame too.
+    pub fn set_spots(&mut self, places: Vec<(BlockId, std::ops::Range<usize>)>, current: Option<usize>) {
+        self.spots = (places, current);
     }
 
     pub fn zoom(&self) -> f32 {
@@ -1156,25 +1168,31 @@ impl Canvas {
             };
             let base = o + vec2(g.x, g.top);
             let txt = self.shown_text(doc, &g.id);
+            let rects = |from: usize, to: usize| -> Vec<Rect> {
+                let fb = text::byte_offset(txt, from).unwrap_or(txt.len());
+                let tb = text::byte_offset(txt, to).unwrap_or(txt.len());
+                let range = parley::Selection::new(
+                    Cursor::from_byte_index(&c.layout, fb, Affinity::Downstream),
+                    Cursor::from_byte_index(&c.layout, tb, Affinity::Upstream),
+                );
+                let at = |x: f64, y: f64| base.to_pos2() + vec2(x as f32, y as f32);
+                range.geometry(&c.layout).iter().map(|(b, _)| Rect::from_min_max(at(b.x0, b.y0), at(b.x1, b.y1))).collect()
+            };
+            for (i, (_, r)) in self.spots.0.iter().enumerate().filter(|(_, s)| s.0 == g.id) {
+                let current = self.spots.1 == Some(i);
+                for r in rects(r.start, r.end) {
+                    painter.rect_filled(r, 0.0, if current { SELECTION } else { SPOT });
+                    if current {
+                        painter.rect_stroke(r, 0.0, Stroke::new(1.0, SPOT_EDGE), egui::StrokeKind::Inside);
+                    }
+                }
+            }
             // Selection
             if !self.sel.is_caret() && bi >= i_s && bi <= i_e {
                 let from = if bi == i_s { s.offset } else { 0 };
                 let to = if bi == i_e { e.offset } else { usize::MAX };
-                let fb = text::byte_offset(txt, from).unwrap_or(txt.len());
-                let tb = text::byte_offset(txt, to).unwrap_or(txt.len());
-                let ps = parley::Selection::new(
-                    Cursor::from_byte_index(&c.layout, fb, Affinity::Downstream),
-                    Cursor::from_byte_index(&c.layout, tb, Affinity::Upstream),
-                );
-                for (bb, _) in ps.geometry(&c.layout) {
-                    painter.rect_filled(
-                        Rect::from_min_max(
-                            base.to_pos2() + vec2(bb.x0 as f32, bb.y0 as f32),
-                            base.to_pos2() + vec2(bb.x1 as f32, bb.y1 as f32),
-                        ),
-                        0.0,
-                        SELECTION,
-                    );
+                for r in rects(from, to) {
+                    painter.rect_filled(r, 0.0, SELECTION);
                 }
                 if bi < i_e {
                     // Show that the end of the paragraph is selected too

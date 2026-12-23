@@ -18,7 +18,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 pub use pdf::write_pdf;
-pub use raster::{render_png, render_page};
+pub use raster::{render_line, render_page, render_png};
 pub use xhtml::{EpubFont, FontEmbedding, epub_fonts, font_file, local_names, to_frame_pages};
 
 /// A font used in the document.
@@ -98,6 +98,11 @@ impl<'a> Face<'a> {
     /// Whether the outlines are CFF (TrueType otherwise).
     pub(crate) fn is_cff(&self) -> bool {
         self.font.cff().is_ok()
+    }
+
+    /// Number of the glyph for this character (0 if none).
+    pub fn glyph(&self, c: char) -> u16 {
+        self.font.charmap().map(c).map_or(0, |g| g.to_u32() as u16)
     }
 
     /// Whether there is a glyph for this character.

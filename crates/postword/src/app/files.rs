@@ -259,7 +259,9 @@ impl App {
         doc.meta.title_from_file = doc.meta.title.is_empty();
         self.canvas = Canvas::new(&doc);
         self.canvas_fonts = None;
+        self.font_panel = None;
         self.session = Session::new(doc);
+        self.check_missing_fonts();
         // Permissions are per document. Do not carry over those of the previous document
         self.ai.next_document();
         self.layout_cache = pw_export::LayoutCache::default();

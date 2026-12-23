@@ -25,6 +25,9 @@ pub enum Icon {
     Folded,
     /// Open (pressing folds it).
     Unfolded,
+    /// Previous, next.
+    Up,
+    Down,
     Portrait,
     Landscape,
     /// Pages with a fixed layout (2 pages).
@@ -37,7 +40,7 @@ impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Check | Icon::Warn | Icon::Error => vec2(14.0, 14.0),
-            Icon::Close => vec2(12.0, 12.0),
+            Icon::Close | Icon::Up | Icon::Down => vec2(12.0, 12.0),
             Icon::Folded | Icon::Unfolded => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
             Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
@@ -77,6 +80,12 @@ impl Icon {
             }
             Icon::Unfolded => {
                 p.line(vec![pt(1.0, 3.0), pt(5.0, 7.0), pt(9.0, 3.0)], Stroke::new(1.5, color));
+            }
+            Icon::Up => {
+                p.line(vec![pt(2.0, 8.0), pt(6.0, 4.0), pt(10.0, 8.0)], Stroke::new(1.5, color));
+            }
+            Icon::Down => {
+                p.line(vec![pt(2.0, 4.0), pt(6.0, 8.0), pt(10.0, 4.0)], Stroke::new(1.5, color));
             }
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
@@ -422,6 +431,43 @@ pub fn text_field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: 
         r
     })
     .inner
+}
+
+/// A small framed button with only a picture (previous, next).
+pub fn step_button(ui: &mut Ui, enabled: bool, icon: Icon, name: &str) -> Response {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, r) = ui.allocate_exact_size(Vec2::splat(theme::CONTROL_HEIGHT), sense);
+    r.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    let fill = if r.hovered() && enabled { theme::KINARI } else { theme::PAPER };
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, Stroke::new(1.0, theme::RULE_STRONG), StrokeKind::Inside);
+    icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, if enabled { theme::INK } else { theme::DISABLED });
+    if r.has_focus() {
+        focus_ring(ui, rect);
+    }
+    r.on_hover_text(name)
+}
+
+/// Only the look of a combo box (the caller shows the list).
+pub fn select_face(ui: &mut Ui, width: f32, shown: &str, name: &str, open: bool) -> Response {
+    let (rect, r) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::click());
+    r.widget_info(|| {
+        let mut w = WidgetInfo::labeled(Role::ComboBox, true, name);
+        w.current_text_value = Some(shown.to_string());
+        w
+    });
+    let edge = if open { Stroke::new(2.0, theme::AI_BLUE) } else { Stroke::new(1.0, theme::RULE_STRONG) };
+    let fill = if r.hovered() { theme::KINARI } else { theme::PAPER };
+    let p = ui.painter();
+    p.rect(rect, CornerRadius::same(theme::RADIUS), fill, edge, StrokeKind::Inside);
+    let mut job = egui::text::LayoutJob::simple_singleline(shown.to_string(), egui::FontId::proportional(14.0), theme::INK);
+    job.wrap = egui::text::TextWrapping::truncate_at_width((width - 34.0).max(20.0));
+    let g = p.layout_job(job);
+    p.galley(pos2(rect.left() + 10.0, rect.center().y - g.size().y / 2.0), g, theme::INK);
+    Icon::Unfolded.paint(p, pos2(rect.right() - 20.0, rect.center().y - 5.0), theme::INK_SOFT);
+    if r.has_focus() {
+        focus_ring(ui, rect);
+    }
+    r
 }
 
 /// Combo box (pressing it opens a list). Returns the chosen number.

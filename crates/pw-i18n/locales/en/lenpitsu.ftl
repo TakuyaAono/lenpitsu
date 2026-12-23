@@ -675,7 +675,6 @@ log-did-status = Checked a proposal
 panel-width-save-failed = Could not save the panel width to settings: { $error }
 outline-edge = Headings panel width
 right-panel-edge = Right panel width
-list-separator = {", "}
 overwrite-title = Saving over this file will remove some content
 overwrite-body = “{ $file }” contains things Lenpitsu cannot handle yet. If you save over it, the following will be removed from the file.
 overwrite-hint = If you save under another name, the original file stays as it is.
@@ -864,3 +863,49 @@ font-section-pc = On this PC
 font-latin-only = No Japanese
 font-none-found = Nothing found
 font-add = Add fonts…
+font-auto = Automatic
+font-with-name = { $choice } ({ $font })
+font-panel-title = Fonts in use
+font-use-body = All body text
+font-use-heading = { $count ->
+    [one] 1 heading
+   *[other] { $count } headings
+}
+font-use-text = { $count ->
+    [one] 1 piece of text
+   *[other] { $count } pieces of text
+}
+font-use-math = { $count ->
+    [one] 1 equation
+   *[other] { $count } equations
+}
+font-replace = Replace…
+font-replace-with = Replace with
+font-replace-count = { $count ->
+    [one] Replace 1 place
+   *[other] Replace { $count } places
+}
+font-replace-all = Replace
+font-place-prev = Go to the previous place
+font-place-next = Go to the next place
+font-place = { $at } of { $count }
+font-missing-here = Not on this PC. Shown in { $used }
+font-replaced = { $count ->
+    [one] Replaced 1 place with { $font }. Press Ctrl+Z to go back
+   *[other] Replaced { $count } places with { $font }. Press Ctrl+Z to go back
+}
+font-replaced-body = The body font is now { $font }. Press Ctrl+Z to go back
+font-replaced-body-and = { $count ->
+    [one] Replaced the body font and 1 other place with { $font }. Press Ctrl+Z to go back
+   *[other] Replaced the body font and { $count } other places with { $font }. Press Ctrl+Z to go back
+}
+font-notice = “{ $font }” is not on this PC, so the text is shown in { $used }. The document keeps its own setting.
+font-notice-open = Fonts in use…
+doc-settings-fonts = Fonts
+doc-fonts-intro = Choose the main fonts for this document.
+doc-fonts-body = Body
+doc-fonts-heading = Headings
+doc-fonts-sample = Font sample
+doc-fonts-sample-heading = The Library in Spring 春の図書室
+doc-fonts-sample-1 = I opened a half-read book by the window.
+doc-fonts-sample-2 = 雨の音が遠くなる。 April 2026

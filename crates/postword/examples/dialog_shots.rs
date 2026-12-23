@@ -432,6 +432,40 @@ fn ribbon_shots(dir: &std::path::Path, lang: &str) {
     save(&mut h, dir, &format!("{lang}-ribbon-640.png"));
 }
 
+/// Base fonts, the list of fonts in use, and the notice when a font is not on this PC.
+fn font_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_model::{Position, Selection};
+    let mut a = App::new(sample_document(), None);
+    let id = a.session().doc().blocks().iter().find(|b| b.len() > 30).unwrap().id.clone();
+    for (x, y) in [(4, 12), (20, 26), (40, 48)] {
+        let sel = Selection { anchor: Position::new(id.clone(), x), focus: Position::new(id.clone(), y) };
+        let name = if lang == "ja" { "例の明朝 Pro" } else { "Example Mincho Pro" };
+        pw_canvas::edit::set_font(a.session_and_ai().0, &sel, Some(name), 0).unwrap();
+    }
+    let doc = a.session().doc().clone();
+    a.replace_document(doc, None);
+    let mut h = harness(a, scale);
+    h.state_mut().ribbon_mut().set_active_tab("design");
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-font-notice{suffix}.png"));
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::USED_FONTS, &ctx);
+    h.run_steps(4);
+    let replace = pw_i18n::tr("font-replace");
+    let n = h.get_all_by_label(&replace).count();
+    h.get_all_by_label(&replace).nth(n - 1).unwrap().click();
+    h.run_steps(4);
+    h.get_by_label(&pw_i18n::tr("font-place-next")).click();
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-font-panel{suffix}.png"));
+    h.state_mut().run(pw_core::ids::FONTS, &ctx);
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-base{suffix}.png"));
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &pw_i18n::tr("doc-fonts-body")).click();
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-base-list{suffix}.png"));
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -461,7 +495,10 @@ fn main() {
             if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
                 ribbon_shots(&dir, lang);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon")) {
+            if only.is_none() || only.as_deref() == Some("fonts") {
+                font_shots(&dir, lang, scale, suffix);
+            }
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

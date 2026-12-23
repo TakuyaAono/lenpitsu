@@ -7,12 +7,13 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
-use pw_model::{BodyText, Mode, PAPERS, PageSetup};
+use pw_model::{BaseFonts, BodyText, Mode, PAPERS, PageSetup};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
+use super::font_list::{self, FontList, Outcome, Row, Section};
 
 /// Settings saved per document besides the text (used to detect unsaved changes).
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -29,6 +30,8 @@ pub struct DocFormat {
     pub title: Option<String>,
     /// Author.
     pub author: String,
+    /// Base fonts.
+    pub fonts: BaseFonts,
     /// Permissions of the AI.
     pub policy: pw_core::AiPolicy,
 }
@@ -39,9 +42,10 @@ pub(super) enum Tab {
     Page,
     Form,
     Meta,
+    Fonts,
 }
 
-const TABS: [Tab; 3] = [Tab::Page, Tab::Form, Tab::Meta];
+const TABS: [Tab; 4] = [Tab::Page, Tab::Form, Tab::Meta, Tab::Fonts];
 
 /// The copy being changed in the window.
 #[derive(Clone, Debug, PartialEq)]
@@ -58,6 +62,7 @@ pub(super) struct Draft {
     other_language: bool,
     title: String,
     author: String,
+    fonts: BaseFonts,
 }
 
 fn listed(tag: &str) -> bool {
@@ -75,6 +80,7 @@ impl App {
             body_text: doc.body_text,
             title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
+            fonts: doc.fonts.clone(),
             policy: self.ai.policy,
         }
     }
@@ -154,6 +160,7 @@ impl App {
             language: f.language,
             title: f.title.unwrap_or_default(),
             author: f.author,
+            fonts: f.fonts,
         }
     }
 
@@ -170,6 +177,7 @@ impl App {
     fn apply_doc_settings(&mut self, d: &Draft) {
         self.set_page_setup(d.page);
         self.set_body_text(d.text);
+        self.session.doc_for_ops().fonts = d.fonts.clone();
         self.reflow_only = d.reflow_only;
         self.set_document_language(&d.language);
         // Leave an untouched title as it is, including spaces around it
@@ -212,16 +220,19 @@ impl App {
         let mode = self.session.doc().mode;
         // The name shown faintly in the box when the title is empty (the file name)
         let hint = self.title.clone();
+        let mut lists = std::mem::take(&mut self.doc_font_lists);
         let out = show(ctx, &d, |ui, _| {
-            let names = [t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta")];
+            let names = [t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let at = TABS.iter().position(|t| *t == draft.tab).unwrap_or(0);
             let (picked, ()) = widgets::with_nav(ui, at, &names, false, |ui| match draft.tab {
                 Tab::Page => page_tab(ui, &mut draft, mode),
                 Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
+                Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| fonts_tab(ui, &mut draft.fonts, &mut lists)),
             });
             if let Some(i) = picked {
+                lists = [None, None];
                 draft.tab = TABS[i];
             }
         });
@@ -233,6 +244,7 @@ impl App {
             self.doc_settings = None;
         } else {
             self.doc_settings = Some(draft);
+            self.doc_font_lists = lists;
         }
     }
 }
@@ -456,5 +468,63 @@ fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
         ui.add_space(8.0);
         ui.add(egui::Label::new(theme::note(note)).wrap());
         ui.add_space(24.0);
+    }
+}
+
+/// Base fonts. `lists` are the open lists (body, headings).
+fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, lists: &mut [Option<FontList>; 2]) {
+    let book = pw_export::fonts::book();
+    ui.label(theme::body(t!("doc-fonts-intro")));
+    ui.add_space(12.0);
+    let col = (ui.available_width() - 12.0) / 2.0;
+    let auto = BaseFonts::default();
+    let autos = [book.body(&auto, 400), book.heading(&auto)].map(|x| x.map(|x| font_list::shown_name(&x.0.font.family)).unwrap_or_default());
+    let names = [t!("doc-fonts-body"), t!("doc-fonts-heading")];
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 12.0;
+        for (i, value) in [&mut f.body, &mut f.heading].into_iter().enumerate() {
+            ui.vertical(|ui| {
+                ui.set_width(col);
+                ui.label(theme::heading(&names[i]));
+                ui.add_space(8.0);
+                let shown = match value.as_deref() {
+                    Some(n) => font_list::shown_name(n),
+                    None => t!("font-with-name", choice = t!("font-auto"), font = autos[i].as_str()),
+                };
+                let sections = || {
+                    let on = value.as_deref();
+                    let first = Row { text: t!("font-auto"), note: autos[i].clone(), on: on.is_none(), value: None, keys: Vec::new() };
+                    let mut all = vec![Section { title: String::new(), rows: vec![first] }];
+                    all.extend(font_list::sections(on, |f| f.japanese, |_| String::new()));
+                    all
+                };
+                if let Some(Outcome::Pick(v)) = font_list::select(ui, col, &shown, &names[i], &mut lists[i], sections, None) {
+                    *value = v;
+                }
+                if value.as_deref().is_some_and(|n| book.get(n, 400).is_none()) {
+                    ui.add_space(6.0);
+                    let text = theme::note(t!("font-missing-here", used = autos[i].as_str())).color(theme::WARN_INK);
+                    widgets::icon_text(ui, Icon::Warn, theme::WARN, text);
+                }
+            });
+        }
+    });
+    ui.add_space(12.0);
+    // Preview
+    let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), 128.0), egui::Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("doc-fonts-sample")));
+    ui.painter().rect_filled(rect, 8, theme::KINARI);
+    let p = ui.painter().with_clip_rect(rect);
+    let heading = book.heading(f).map(|x| x.0);
+    let body = book.body(f, 400).map(|x| x.0);
+    let lines = [
+        (&heading, t!("doc-fonts-sample-heading"), 22.0, 12.0),
+        (&body, t!("doc-fonts-sample-1"), 16.0, 49.0),
+        (&body, t!("doc-fonts-sample-2"), 16.0, 79.0),
+    ];
+    for (font, text, size, y) in lines {
+        if let Some(l) = font {
+            font_list::paint_sample(&p, l, &text, size, rect.min + vec2(20.0, y));
+        }
     }
 }

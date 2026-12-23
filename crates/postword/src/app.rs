@@ -19,7 +19,9 @@ pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
 mod font_list;
+mod font_panel;
 mod font_pick;
+mod font_use;
 pub mod fonts;
 mod math;
 mod recover;
@@ -64,6 +66,12 @@ pub struct App {
     table_picker: Option<table::TablePicker>,
     /// The list of the font box on the "Home" tab.
     font_picker: Option<font_list::FontList>,
+    /// The "Fonts in use" list on the right (`None` when not shown).
+    font_panel: Option<font_panel::FontPanel>,
+    /// Notice about fonts not on this PC.
+    font_notice: Option<font_use::Used>,
+    /// The font list open in the document settings (body, headings).
+    doc_font_lists: [Option<font_list::FontList>; 2],
     /// The window for inserting and editing math.
     math: Option<math::MathWindow>,
     math_view: pw_canvas::MathView,
@@ -181,6 +189,9 @@ impl App {
             overwrite: None,
             table_picker: None,
             font_picker: None,
+            font_panel: None,
+            font_notice: None,
+            doc_font_lists: [None, None],
             math: None,
             math_view: Default::default(),
             pasted_table: None,
@@ -360,7 +371,8 @@ impl App {
         let title = self.title.clone();
         let busy = self.busy_block(now);
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
-        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 {
+        // If a font was being replaced, show it when closed
+        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
@@ -545,7 +557,7 @@ impl App {
                 auto: self.outline_width(ui),
                 min: 110.0,
                 // If the right panel is open too, leave room for it
-                reserve: BODY_RESERVE + if self.show_proposals { 200.0 } else { 0.0 },
+                reserve: BODY_RESERVE + if self.show_proposals || self.fonts_shown() { 200.0 } else { 0.0 },
             };
             let mut width = self.panels.outline;
             let resized = panel.show(ui, &mut width, |ui| {
@@ -591,7 +603,7 @@ impl App {
                 self.canvas.focus();
             }
         }
-        if self.show_proposals {
+        if self.show_proposals || self.fonts_shown() {
             let mut action = None;
             let edge = t!("right-panel-edge");
             let panel = SidePanel {
@@ -603,7 +615,13 @@ impl App {
                 reserve: BODY_RESERVE,
             };
             let mut width = self.panels.right;
-            let resized = panel.show(ui, &mut width, |ui| action = self.ai.panel(ui));
+            let resized = panel.show(ui, &mut width, |ui| {
+                if self.fonts_shown() {
+                    self.font_panel_body(ui);
+                } else {
+                    action = self.ai.panel(ui);
+                }
+            });
             self.panels.right = width;
             if resized {
                 self.save_panel_widths();
@@ -613,6 +631,7 @@ impl App {
                 self.ai_action(a);
             }
         }
+        self.font_notice_bar(ui);
         // Center: text
         let mut view = egui::Rect::NOTHING;
         egui::CentralPanel::default()
@@ -831,6 +850,8 @@ impl App {
             ids::VIEW_EDIT => on(true),
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
+            ids::USED_FONTS => on(self.fonts_shown()),
+            ids::FONTS => on(false),
             ids::NEW
             | ids::OPEN
             | ids::SAVE
@@ -965,6 +986,14 @@ impl App {
                 self.canvas.set_zoom(1.0);
                 return;
             }
+            ids::FONTS => {
+                self.open_doc_settings(doc_settings::Tab::Fonts);
+                return;
+            }
+            ids::USED_FONTS => {
+                self.show_fonts(!self.fonts_shown());
+                return;
+            }
             ids::HOME_FONT => {
                 // Show it below the box even when chosen through search
                 self.ribbon.set_active_tab("home");
@@ -984,7 +1013,9 @@ impl App {
                 return;
             }
             ids::VIEW_PROPOSALS => {
-                self.show_proposals = !self.show_proposals;
+                let on = !self.show_proposals;
+                self.show_fonts(false);
+                self.show_proposals = on;
                 return;
             }
             ids::NEW

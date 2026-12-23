@@ -52,7 +52,10 @@ pub(super) fn sections(on: Option<&str>, keep: impl Fn(&Family) -> bool, note: i
     let book = pw_export::fonts::book();
     let list = |added: bool| {
         let f = book.families().iter().filter(|f| f.added == added && keep(f));
-        f.map(|f| Row::font(f, note(f), on.is_some_and(|n| f.is(n)))).collect::<Vec<_>>()
+        let mut rows: Vec<Row> = f.map(|f| Row::font(f, note(f), on.is_some_and(|n| f.is(n)))).collect();
+        // In the order of the names shown (English names in the English UI)
+        rows.sort_by_cached_key(|r| r.text.to_lowercase());
+        rows
     };
     [(t!("font-section-added"), list(true)), (t!("font-section-pc"), list(false))]
         .into_iter()
@@ -180,6 +183,8 @@ impl FontList {
                 }
             });
         });
+        // Show it above the window even when opened from a box inside a window
+        ctx.move_to_top(area.response.layer_id);
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let outside = !first
             && ctx.input(|i| {
@@ -188,6 +193,28 @@ impl FontList {
             });
         out.or((esc || outside).then_some(Outcome::Close))
     }
+}
+
+/// A box that opens the font list when pressed. `list` is its state while open.
+pub(super) fn select(
+    ui: &mut Ui,
+    width: f32,
+    shown: &str,
+    name: &str,
+    list: &mut Option<FontList>,
+    sections: impl FnOnce() -> Vec<Section>,
+    footer: Option<&str>,
+) -> Option<Outcome> {
+    let r = widgets::select_face(ui, width, shown, name, list.is_some());
+    if r.clicked() {
+        *list = if list.is_some() { None } else { Some(FontList::default()) };
+    }
+    let out = list.as_mut()?.popup(ui.ctx(), "pw-font-select", r.rect, &sections(), footer);
+    if out.is_some() {
+        *list = None;
+        r.request_focus();
+    }
+    out
 }
 
 fn line(ui: &mut Ui, row: &Row, selected: bool, scroll: bool) -> bool {
@@ -218,4 +245,32 @@ fn line(ui: &mut Ui, row: &Row, selected: bool, scroll: bool) -> bool {
     p.galley(pos2(rect.left() + 12.0, y - g.size().y / 2.0), g, ink);
     p.galley(pos2(rect.right() - 12.0 - note.size().x, y - note.size().y / 2.0), note, theme::INK_SOFT);
     resp.clicked()
+}
+
+type Samples = std::sync::Arc<egui::mutex::Mutex<std::collections::VecDeque<(SampleKey, egui::TextureHandle)>>>;
+type SampleKey = (String, u16, String, u32);
+
+/// Draws `text` in that font (as an image, without adding the font to the UI fonts).
+pub(super) fn paint_sample(p: &egui::Painter, font: &pw_export::fonts::Loaded, text: &str, size: f32, at: egui::Pos2) {
+    let ctx = p.ctx();
+    let ppp = ctx.pixels_per_point();
+    let px = (size * ppp).round() as u32;
+    let key: SampleKey = (font.font.family.clone(), font.font.weight, text.to_string(), px);
+    let cache: Samples = ctx.data_mut(|d| d.get_temp_mut_or_default::<Samples>(Id::unique("pw-font-samples")).clone());
+    let known = cache.lock().iter().find(|x| x.0 == key).map(|x| x.1.clone());
+    let Some(tex) = known.or_else(|| {
+        let s = font.sample(text, px as f32)?;
+        let image = egui::ColorImage::from_rgba_premultiplied(s.size, &s.rgba);
+        let tex = ctx.load_texture("font sample", image, egui::TextureOptions::NEAREST);
+        let mut c = cache.lock();
+        // Keep only a few of the fonts viewed earlier
+        c.truncate(23);
+        c.push_front((key, tex.clone()));
+        Some(tex)
+    }) else {
+        return;
+    };
+    let snap = |v: f32| (v * ppp).round() / ppp;
+    let r = Rect::from_min_size(pos2(snap(at.x), snap(at.y)), tex.resolution_vec2() / ppp);
+    p.image(tex.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
 }

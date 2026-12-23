@@ -385,6 +385,32 @@ pub fn set_font(session: &mut Session, sel: &Selection, font: Option<&str>, now_
     commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
+/// Changes the fonts of several places and the base fonts of the document together (undone in one step). If
+/// `font` is `None`, clears the per-character fonts.
+pub fn replace_fonts(
+    session: &mut Session,
+    sel: &Selection,
+    places: &[(BlockId, std::ops::Range<usize>)],
+    font: Option<&str>,
+    base: Option<pw_model::BaseFonts>,
+    now_ms: u64,
+) -> Result<Selection, ModelError> {
+    // From the second place in the same paragraph on, compute from the state with the earlier changes applied
+    let mut doc = session.doc().clone();
+    let mut ops = Vec::new();
+    for (id, r) in places {
+        let Some(b) = doc.block(id) else { continue };
+        for op in font_ops(&doc, b, r.clone(), font)? {
+            doc.apply_op(&op)?;
+            ops.push(op);
+        }
+    }
+    if let Some(after) = base.filter(|b| *b != doc.fonts) {
+        ops.push(Op::SetFonts { before: doc.fonts.clone(), after });
+    }
+    commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
+}
+
 /// Ops that change the font of a range within a paragraph.
 pub fn font_ops(doc: &Document, b: &Block, range: std::ops::Range<usize>, font: Option<&str>) -> Result<Vec<Op>, ModelError> {
     if range.is_empty() || font.is_some_and(|f| b.marks().covers(&MarkKind::Font(f.into()), range.clone())) {
