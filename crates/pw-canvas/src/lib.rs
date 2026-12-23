@@ -16,6 +16,9 @@ mod ime;
 pub mod picture;
 pub mod table;
 
-pub use canvas::{Canvas, CanvasFonts, CanvasOutput, Composition, MathView, OpenObject, Pasted, Reveal, Suggestion, SuggestionAction};
+pub use canvas::{
+    Canvas, CanvasFonts, CanvasOutput, Composition, MathView, OpenObject, Pasted, Reveal, Suggestion, SuggestionAction,
+    keep_underlines,
+};
 #[cfg(windows)]
 pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};

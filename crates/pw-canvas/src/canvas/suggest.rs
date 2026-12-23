@@ -60,6 +60,19 @@ pub(super) struct Ghost {
     pub rect: Rect,
 }
 
+/// Leaves space between lines when text with a background and an underline continues over several lines. egui
+/// draws lines from top to bottom, so without the space the background of the next line paints over the
+/// underline of the previous one (the line would survive only where it extends right of the next line, and on
+/// the last line).
+pub fn keep_underlines(ui: &Ui, job: &mut LayoutJob) {
+    // The amount the background extends upwards (1, from `TextFormat::expand_bg`) plus the line width, plus
+    // an allowance for blurring
+    const GAP: f32 = 3.0;
+    for s in &mut job.sections {
+        s.format.line_height = Some(ui.fonts_mut(|f| f.row_height(&s.format.font_id)) + GAP);
+    }
+}
+
 impl Ghost {
     pub fn height(&self) -> f32 {
         PAD * 2.0 + HEAD_H + self.galley.size().y + BUTTONS_H
@@ -119,6 +132,7 @@ impl Canvas {
                         },
                     );
                 }
+                keep_underlines(ui, &mut job);
                 let galley = ui.fonts_mut(|f| f.layout_job(job));
                 Ghost {
                     index,

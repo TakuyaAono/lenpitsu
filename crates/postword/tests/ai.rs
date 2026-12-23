@@ -446,3 +446,44 @@ fn compare_window_accepts_from_the_keyboard() {
     assert!(h.state().ai().comparing.is_none());
     assert_eq!(h.state().session().doc().blocks()[1].text(), new);
 }
+
+/// Even in a proposal of many lines, the underline of insertions is not painted over by the background of the
+/// next line (both in the frame in the text and in the proposal panel).
+#[test]
+fn insertion_underlines_are_not_covered_by_the_next_row() {
+    for kind in [pw_core::EditKind::InsertAfter, pw_core::EditKind::Replace] {
+        let mut app = App::new(postword::sample_document(), None);
+        {
+            let (session, ai) = app.session_and_ai();
+            let (id, rev) = (session.doc().blocks()[1].id.clone(), session.doc().rev());
+            let edit = pw_core::Edit::block(id, kind, "月\t数\t備考\n4月分\t12.5\t確定\n5月分\t56.7\t仮、未確定\n6月分\t80.1\t仮");
+            let guard = pw_core::DeleteGuard::default();
+            ai.queue.propose(session, ai.policy, guard, "x", rev, vec![edit], "表", "", 0).unwrap();
+            ai.arrived = true;
+        }
+        let mut h = egui_kittest::Harness::builder()
+            .with_size(egui::vec2(1280.0, 800.0))
+            .with_context_setup(|ctx| {
+                App::setup_context(ctx);
+            })
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        let mut shown = 0;
+        for s in &h.output().shapes {
+            let egui::Shape::Text(t) = &s.shape else { continue };
+            if !t.galley.text().contains("5月分") {
+                continue;
+            }
+            shown += 1;
+            let rows: Vec<_> = t.galley.rows.iter().filter(|r| !r.glyphs.is_empty()).collect();
+            for w in rows.windows(2) {
+                let font = |r: &egui::epaint::text::PlacedRow| r.glyphs[0].font_rect().translate(r.pos.to_vec2());
+                // The line is 1 thick, centered on the bottom of the characters; the background of the next
+                // line extends 1 above the top of its characters
+                let (line, fill) = (font(w[0]).bottom() + 0.5, font(w[1]).top() - 1.0);
+                assert!(fill >= line, "{kind:?}: 下線の下端 {line}、次の行の地の上端 {fill}");
+            }
+        }
+        assert_eq!(shown, 2, "{kind:?}: 枠とパネルの 2 か所");
+    }
+}

@@ -791,7 +791,9 @@ fn proposal_card(
                 if let Some(change) = kind_change(e) {
                     ui.label(RichText::new(change).size(11.0).color(theme::INK_SOFT));
                 }
-                ui.label(diff_job(e.edit.kind, e.base_kind, &e.base_text, &e.edit.text, ui.available_width()));
+                let mut job = diff_job(e.edit.kind, e.base_kind, &e.base_text, &e.edit.text, ui.available_width());
+                pw_canvas::keep_underlines(ui, &mut job);
+                ui.label(job);
                 if e.original_text.is_some() {
                     ui.label(RichText::new(t!("panel-amended")).size(11.0).color(theme::INK_SOFT));
                 }

@@ -20,7 +20,7 @@ mod picture;
 mod suggest;
 
 pub use inline::{CanvasFonts, MathView, OpenObject};
-pub use suggest::{Suggestion, SuggestionAction};
+pub use suggest::{Suggestion, SuggestionAction, keep_underlines};
 
 use crate::atlas::GlyphAtlas;
 use crate::{edit, table};
