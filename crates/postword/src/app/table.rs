@@ -106,6 +106,13 @@ impl App {
         }
     }
 
+    /// Tell the user when a copy became text only.
+    pub(super) fn tell_copied_as_text(&mut self) {
+        if self.canvas.take_copied_as_text() {
+            self.notify(t!("copy-text-only"));
+        }
+    }
+
     /// Receives how the canvas treated the pasted text.
     pub(super) fn table_pasted(&mut self, p: Pasted) {
         match p {

@@ -2542,6 +2542,7 @@ dependencies = [
 name = "make-dist"
 version = "0.0.0"
 dependencies = [
+ "memchr",
  "serde_json",
  "sha2",
  "zip",

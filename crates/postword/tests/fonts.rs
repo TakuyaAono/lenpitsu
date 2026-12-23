@@ -228,3 +228,19 @@ fn embedding_from_the_document_settings_waits_for_apply() {
     assert!(!h.state().session().doc().embed_fonts.is_empty());
     assert!(h.state().is_dirty());
 }
+
+/// A title and author that changed while the window was open are not reverted when the user did not touch
+/// them.
+#[test]
+fn settings_do_not_put_back_a_title_changed_meanwhile() {
+    let mut h = harness(Document::new());
+    h.state_mut().set_document_title("前の題名");
+    run(&mut h, ids::FONTS);
+    h.state_mut().set_document_title("AI の題名");
+    h.state_mut().set_document_author("新しい作者");
+    h.run_steps(2);
+    h.get_by_label(&tr("doc-settings-apply")).click();
+    h.run_steps(4);
+    let m = &h.state().session().doc().meta;
+    assert_eq!((m.title.as_str(), m.author.as_str()), ("AI の題名", "新しい作者"));
+}

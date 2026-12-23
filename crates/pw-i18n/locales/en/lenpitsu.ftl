@@ -733,6 +733,7 @@ table-delete-col = Delete this column
 table-delete = Delete the table
 table-paste-too-big = The table is too large, so it was pasted as text
 table-paste-broken = This could not be read as a table, so it was pasted as text
+copy-text-only = Only the text was copied, because part of a table is selected (no formatting, ruby or pictures). Select the whole table to copy everything
 table-not-in-genko = Tables work in horizontal documents. They cannot go on manuscript paper.
 
 # Equations

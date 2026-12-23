@@ -12,7 +12,11 @@ use crate::images::Images;
 /// Turns a document into Markdown. `folder` is the name of the folder for pictures (placed under the file
 /// names of [`Images`]).
 pub fn write(doc: &Document, folder: &str) -> String {
-    let images = Images::of(doc);
+    write_with(doc, folder, &Images::of(doc))
+}
+
+/// Decides the file names of pictures and then calls [`write`].
+pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
     let mut out = String::new();
     // Open lists (indent width of the contents, number), per depth
     let mut lists: Vec<(usize, u32, bool)> = Vec::new();

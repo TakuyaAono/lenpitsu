@@ -16,10 +16,16 @@ pub struct Images {
 impl Images {
     /// Pictures used in the document (in order of appearance, no duplicates).
     pub fn of(doc: &Document) -> Self {
+        Self::avoiding(doc, |_, _| false)
+    }
+
+    /// The same, avoiding names for which `used` (name and picture) returns true (when the destination has a
+    /// file of the same name with different contents).
+    pub fn avoiding(doc: &Document, used: impl Fn(&str, &ImageData) -> bool) -> Self {
         let mut out = Self::default();
         for p in doc.blocks().iter().filter_map(|b| b.picture()) {
             if out.name(&p.image).is_none() {
-                let name = out.new_name(&p.image);
+                let name = out.new_name(&p.image, &used);
                 out.files.push((p.image.clone(), name));
             }
         }
@@ -28,12 +34,12 @@ impl Images {
 
     /// If the original name is alphanumeric only, use it as it is (other characters are avoided, since some
     /// devices cannot read them).
-    fn new_name(&self, i: &ImageData) -> String {
+    fn new_name(&self, i: &ImageData, used: impl Fn(&str, &ImageData) -> bool) -> String {
         let ext = extension(i);
         let stem = i.name().rsplit_once('.').map_or(i.name(), |n| n.0);
         let plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '-' | '_');
         let base = if !stem.is_empty() && stem.len() <= 60 && stem.chars().all(plain) { stem.to_string() } else { "image".into() };
-        let taken = |n: &str| self.files.iter().any(|f| f.1.eq_ignore_ascii_case(n));
+        let taken = |n: &str| self.files.iter().any(|f| f.1.eq_ignore_ascii_case(n)) || used(n, i);
         let first = if base == "image" { format!("image-1.{ext}") } else { format!("{base}.{ext}") };
         std::iter::once(first).chain((2..).map(|k| format!("{base}-{k}.{ext}"))).find(|n| !taken(n)).expect("名前はいくらでも作れる")
     }

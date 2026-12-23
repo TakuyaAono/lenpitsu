@@ -254,7 +254,9 @@ pub struct Canvas {
     /// An object to edit was chosen (goes into the result of this frame).
     open: Option<OpenObject>,
     /// The text last copied. If the pasted text is the same, marks and math are inserted too.
-    copied: Option<(String, Vec<pw_model::Block>)>,
+    copied: Option<Copied>,
+    /// The copy became text only (formatting or pictures were lost).
+    copied_as_text: bool,
     pictures: picture::Pictures,
     picture_geoms: Vec<picture::PictureGeom>,
     resize: Option<picture::Resize>,
@@ -292,6 +294,9 @@ pub struct CanvasOutput {
     /// An image was pasted (the pixels of the copied image).
     pub image: Option<std::sync::Arc<egui::ColorImage>>,
 }
+
+/// What was copied (the text put on the clipboard, and the paragraphs with marks and pictures).
+pub type Copied = (String, Vec<pw_model::Block>);
 
 /// How pasted text was treated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -341,6 +346,7 @@ impl Canvas {
             math: None,
             open: None,
             copied: None,
+            copied_as_text: false,
             pictures: picture::Pictures::new(),
             picture_geoms: Vec::new(),
             resize: None,
@@ -976,7 +982,7 @@ impl Canvas {
                 egui::Event::Paste(t) => {
                     // If it was copied in Lenpitsu, insert marks, math and furigana too
                     let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
-                    if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && !c.1.is_empty())
+                    if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && edit::can_insert(session.doc(), &self.sel, &c.1))
                         && let Ok(s) = edit::insert_blocks(session, &self.sel, blocks, now_ms)
                     {
                         self.after_edit(s);
@@ -1197,8 +1203,24 @@ impl Canvas {
     /// Copies the selection (pasting within Lenpitsu keeps marks, math and furigana).
     pub fn copy(&mut self, ctx: &egui::Context, doc: &Document) {
         let t = edit::selected_text(doc, &self.sel);
-        self.copied = Some((t.clone(), edit::copy_blocks(doc, &self.sel)));
+        let blocks = edit::copy_blocks(doc, &self.sel);
+        self.copied_as_text = blocks.is_empty() && edit::has_more_than_text(doc, &self.sel);
+        self.copied = Some((t.clone(), blocks));
         ctx.copy_text(t);
+    }
+
+    /// Whether the copy became text only (returns true only once).
+    pub fn take_copied_as_text(&mut self) -> bool {
+        std::mem::take(&mut self.copied_as_text)
+    }
+
+    /// Takes out and puts back what was copied (when the document is replaced).
+    pub fn take_copied(&mut self) -> Option<Copied> {
+        self.copied.take()
+    }
+
+    pub fn set_copied(&mut self, copied: Option<Copied>) {
+        self.copied = copied;
     }
 
     /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to

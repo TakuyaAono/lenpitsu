@@ -177,6 +177,11 @@ struct BuiltLayout {
 }
 
 impl LayoutCache {
+    /// A copy with only what autosave (`draft`) needs (without the laid-out author's layout version).
+    pub fn for_draft(&self) -> Self {
+        Self { carried: self.carried.clone(), ..Self::default() }
+    }
+
     /// Names of the fonts that were in the opened file.
     pub fn carried_fonts(&self) -> Vec<String> {
         self.carried.iter().map(|f| f.family.clone()).collect()
@@ -818,7 +823,7 @@ figure img { max-width: 100%; }\n",
 
 /// A `urn:uuid:` identifier (version 4 form; the randomness comes from the hash seed of the standard library
 /// and the time).
-fn new_uuid_urn() -> String {
+pub fn new_uuid_urn() -> String {
     use std::hash::{BuildHasher, Hasher};
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

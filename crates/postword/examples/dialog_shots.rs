@@ -368,11 +368,13 @@ fn overwrite_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 /// it does not fit below.
 fn ruby_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
-    let body = "借りる本は、図書館の入り口の台で受け付けます。貸し出しは<ruby>朝<rt>あさ</rt></ruby>の九時からです。";
+    let body = "借りる本は、図書館の入り口の台で受け付けます。貸し出しは<ruby>朝<rt>あさ</rt></ruby>の九時からです。<ruby>東京<rt>とうきょう</rt>都<rt>と</rt></ruby>立の館です。";
     let cases: &[(&str, (usize, usize), &str, bool)] = &[
         ("", (6, 9), "としょかん", false),
         ("-each", (23, 27), "か", false),
         ("-edit", (28, 28), "", false),
+        // A reading attached to two characters together stays in one box
+        ("-units", (37, 41), "", false),
         ("-small", (6, 9), "としょかん", true),
     ];
     for (name, (a, z), typed, small) in cases {

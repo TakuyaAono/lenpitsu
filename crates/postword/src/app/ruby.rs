@@ -101,6 +101,8 @@ pub(super) struct RubyWindow {
     target: Target,
     /// The selection before opening (restored on cancel).
     before: Selection,
+    /// The sequence of base characters. Normally one each; a place that already has one reading over 2 or
+    /// more characters is one unit.
     chars: Vec<String>,
     /// Attach one character at a time.
     each: bool,
@@ -123,7 +125,8 @@ pub(super) struct RubyWindow {
 impl RubyWindow {
     fn new(doc: &Document, target: Target, before: Selection) -> Option<Self> {
         let b = doc.block(&target.block)?;
-        let chars: Vec<String> = text::graphemes(b.text()).get(target.range.clone())?.iter().map(|c| c.to_string()).collect();
+        let all = text::graphemes(b.text());
+        let letters = all.get(target.range.clone())?;
         let marks: Vec<(Range<usize>, &str)> = b
             .marks()
             .iter()
@@ -134,14 +137,20 @@ impl RubyWindow {
                 _ => None,
             })
             .collect();
-        let reading = |i: usize| marks.iter().find(|m| m.0.start == i).map(|m| m.1.to_string());
-        let per: Vec<_> = chars.iter().enumerate().map(|(i, c)| reading(i).or_else(|| is_kanji(c).then(String::new))).collect();
-        let one = marks.len() == 1 && marks[0].0.len() == chars.len();
+        let one = marks.len() == 1 && marks[0].0.len() == letters.len();
+        let (mut chars, mut per) = (Vec::new(), Vec::new());
+        let mut i = 0;
+        while i < letters.len() {
+            let mark = marks.iter().find(|m| !one && m.0.start == i);
+            let n = mark.map_or(1, |m| m.0.len().max(1));
+            chars.push(letters[i..i + n].concat());
+            per.push(mark.map(|m| m.1.to_string()).or_else(|| is_kanji(letters[i]).then(String::new)));
+            i += n;
+        }
         let kana_after = chars.iter().skip(1).any(|c| is_kana(c));
         let can_each = chars.len() > 1 && per.iter().any(Option::is_some);
         let each = can_each && if marks.is_empty() { kana_after } else { !one };
         let whole = if one { marks[0].1.to_string() } else { String::new() };
-        let per = if one { per.into_iter().map(|p| p.map(|_| String::new())).collect() } else { per };
         Some(Self { target, before, start: (each, whole.clone(), per.clone()), chars, each, whole, per, joined: None, opened: true, focus: Some(0), height: 220.0, button: None })
     }
 
@@ -194,7 +203,14 @@ impl RubyWindow {
     fn readings(&self) -> Vec<(Range<usize>, String)> {
         let r = &self.target.range;
         let all: Vec<(Range<usize>, &str)> = if self.each {
-            self.per.iter().enumerate().filter_map(|(i, p)| Some((r.start + i..r.start + i + 1, p.as_deref()?))).collect()
+            let mut at = r.start;
+            let unit = |(c, p): (&String, &'_ Option<String>)| {
+                let from = at;
+                at += text::grapheme_len(c);
+                p.is_some().then_some(from..at)
+            };
+            let ranges: Vec<_> = self.chars.iter().zip(&self.per).filter_map(unit).collect();
+            ranges.into_iter().zip(self.per.iter().flatten().map(String::as_str)).collect()
         } else {
             vec![(r.clone(), self.whole.as_str())]
         };
@@ -253,7 +269,8 @@ impl App {
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.range_rect(self.session.doc(), &w.target.block, w.target.range.clone());
         let at = place_near(base.unwrap_or(Rect::from_min_size(view.min + vec2(40.0, 40.0), vec2(1.0, 20.0))), view, vec2(WIDTH, w.height));
-        let short: String = if w.chars.len() > 8 { w.chars[..8].concat() + "…" } else { w.chars.concat() };
+        let whole = w.chars.concat();
+        let short = text::slice(&whole, 0..8).filter(|s| s.len() < whole.len()).map_or(whole.clone(), |s| format!("{s}…"));
         let title = if w.target.had { t!("ruby-edit-title", text = short) } else { t!("ruby-title", text = short) };
         let mut done = None;
         let area = egui::Area::new(Id::unique("pw-ruby"))
@@ -399,8 +416,8 @@ fn fields(ui: &mut egui::Ui, w: &mut RubyWindow) -> bool {
             return;
         }
         // Lay out as many as fit per row, centered
-        let plain = |ui: &egui::Ui, c: &str| ui.painter().layout_no_wrap(c.to_string(), serif(BASE_SIZE), theme::INK).size().x.max(20.0);
-        let widths: Vec<f32> = w.chars.iter().zip(&w.per).map(|(c, p)| if p.is_some() { FIELD } else { plain(ui, c) }).collect();
+        let plain = |ui: &egui::Ui, c: &str| ui.painter().layout_no_wrap(c.to_string(), serif(fit_size(ui, c)), theme::INK).size().x.max(20.0);
+        let widths: Vec<f32> = w.chars.iter().zip(&w.per).map(|(c, p)| if p.is_some() { FIELD.max(plain(ui, c)) } else { plain(ui, c) }).collect();
         let mut slot = 0;
         for line in lines(&widths, ui.available_width(), 8.0) {
             let total = widths[line.clone()].iter().sum::<f32>() + 8.0 * (line.len() - 1) as f32;
@@ -413,7 +430,7 @@ fn fields(ui: &mut egui::Ui, w: &mut RubyWindow) -> bool {
                         ui.set_min_size(size);
                         let ink = match &mut w.per[i] {
                             Some(p) => {
-                                field(ui, slot, FIELD, &t!("ruby-field", text = c.as_str()), p);
+                                field(ui, slot, widths[i], &t!("ruby-field", text = c.as_str()), p);
                                 slot += 1;
                                 theme::INK
                             }
@@ -422,7 +439,7 @@ fn fields(ui: &mut egui::Ui, w: &mut RubyWindow) -> bool {
                                 theme::INK_SOFT
                             }
                         };
-                        ui.label(egui::RichText::new(c).font(serif(BASE_SIZE)).color(ink));
+                        ui.label(egui::RichText::new(&c).font(serif(fit_size(ui, &c))).color(ink));
                     });
                 }
             });

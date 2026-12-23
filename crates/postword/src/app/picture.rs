@@ -144,21 +144,9 @@ impl App {
         on
     }
 
-    /// Ctrl+V of copied files. egui does not report a paste when there is neither text nor an image, so it is
-    /// recognized by only the key release arriving.
+    /// Ctrl+V of copied files.
     pub(super) fn watch_paste_key(&mut self, ctx: &egui::Context) {
-        let mut paste = false;
-        ctx.input(|i| {
-            for e in &i.events {
-                match e {
-                    egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.paste_key_seen = true,
-                    egui::Event::Key { key: Key::V | Key::Insert, pressed, .. } => {
-                        paste |= !pressed && !std::mem::replace(&mut self.paste_key_seen, *pressed);
-                    }
-                    _ => {}
-                }
-            }
-        });
+        let paste = ctx.input(|i| self.paste_key.watch(&i.events, i.modifiers, i.time));
         if paste && self.canvas.is_focused() && !self.dialog_open() && !self.popup_open() {
             self.paste_files();
         }
@@ -503,6 +491,46 @@ fn natural_key(name: &str) -> Vec<(u8, u64, String)> {
     out
 }
 
+/// Detects the paste key when there is neither text nor an image. egui does not report it; only the key
+/// release arrives.
+#[derive(Default)]
+pub(super) struct PasteKey {
+    /// A key press or a paste event arrived (the next release belongs to it).
+    seen: bool,
+    /// When Ctrl and Shift were last held (they may be released before the key).
+    ctrl: Option<f64>,
+    shift: Option<f64>,
+}
+
+impl PasteKey {
+    fn watch(&mut self, events: &[egui::Event], now: egui::Modifiers, time: f64) -> bool {
+        /// Time allowed between releasing the modifier and releasing the key.
+        const LATE: f64 = 0.5;
+        let mut paste = false;
+        for e in events {
+            match e {
+                egui::Event::Paste(_) | egui::Event::PasteImage(_) => self.seen = true,
+                egui::Event::Key { key: Key::V | Key::Insert, pressed: true, .. } => self.seen = true,
+                egui::Event::Key { key: key @ (Key::V | Key::Insert), pressed: false, modifiers, .. } => {
+                    // While Japanese input is composing, a release can arrive without its press, so look at
+                    // the modifiers too
+                    let (down, last) = if *key == Key::V { (modifiers.command, self.ctrl) } else { (modifiers.shift, self.shift) };
+                    let held = down || last.is_some_and(|t| time - t <= LATE);
+                    paste |= !std::mem::take(&mut self.seen) && held;
+                }
+                _ => {}
+            }
+        }
+        if now.command {
+            self.ctrl = Some(time);
+        }
+        if now.shift {
+            self.shift = Some(time);
+        }
+        paste
+    }
+}
+
 /// Files on the clipboard. `None` if text was copied too (the text is pasted).
 fn copied_files() -> Option<Vec<PathBuf>> {
     let mut c = arboard::Clipboard::new().ok()?;
@@ -514,7 +542,38 @@ fn copied_files() -> Option<Vec<PathBuf>> {
 
 #[cfg(test)]
 mod tests {
-    use super::natural_key;
+    use super::{PasteKey, natural_key};
+    use egui::{Event, Key, Modifiers};
+
+    fn key(key: Key, pressed: bool, modifiers: Modifiers) -> Event {
+        Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }
+    }
+
+    /// A plain "v" does not paste; Ctrl+V and Shift+Insert with only the release do.
+    #[test]
+    fn only_the_paste_keys_paste_files() {
+        let (none, ctrl, shift) = (Modifiers::NONE, Modifiers::COMMAND, Modifiers::SHIFT);
+        let mut k = PasteKey::default();
+        assert!(!k.watch(&[key(Key::V, true, none)], none, 1.0));
+        assert!(!k.watch(&[key(Key::V, false, none)], none, 1.1), "字の v");
+        assert!(!k.watch(&[key(Key::V, true, none), key(Key::V, false, none)], none, 1.2), "同じフレームの v");
+        assert!(!k.watch(&[key(Key::V, false, none)], none, 1.3), "変換中の v（押した知らせがない）");
+        assert!(!k.watch(&[key(Key::Insert, false, none)], none, 1.4));
+        // Ctrl+V: the press does not arrive
+        assert!(!k.watch(&[], ctrl, 2.0));
+        assert!(k.watch(&[key(Key::V, false, ctrl)], ctrl, 2.1));
+        // Ctrl was released first
+        assert!(!k.watch(&[], ctrl, 3.0));
+        assert!(!k.watch(&[], none, 3.1));
+        assert!(k.watch(&[key(Key::V, false, none)], none, 3.2));
+        // A Ctrl from long ago does not matter
+        assert!(!k.watch(&[key(Key::V, false, none)], none, 5.0));
+        assert!(k.watch(&[key(Key::Insert, false, shift)], shift, 6.0));
+        // When text or an image was pasted, the canvas has taken it
+        assert!(!k.watch(&[Event::Paste("字".into())], ctrl, 7.0));
+        assert!(!k.watch(&[key(Key::V, false, ctrl)], ctrl, 7.1));
+        assert!(k.watch(&[key(Key::V, false, ctrl)], ctrl, 7.2), "次の Ctrl+V");
+    }
 
     #[test]
     fn names_sort_by_number() {

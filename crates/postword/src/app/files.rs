@@ -18,6 +18,13 @@ use super::{App, font_embed, math, ruby};
 /// Autosave interval (seconds).
 pub const AUTOSAVE_SECS: f64 = 30.0;
 
+/// An autosave being written on another thread, and the document revision at that time.
+pub(super) struct Autosaving {
+    thread: std::thread::JoinHandle<Option<PathBuf>>,
+    rev: u64,
+    format: super::DocFormat,
+}
+
 /// The operation to perform after asking, when there are unsaved changes or pending proposals.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Pending {
@@ -257,7 +264,10 @@ impl App {
             .or_else(|| (!doc.meta.title.is_empty()).then(|| doc.meta.title.clone()))
             .unwrap_or_else(|| UNTITLED.into());
         doc.meta.title_from_file = doc.meta.title.is_empty();
+        // Keep what was copied, so that it can be pasted after switching documents
+        let copied = self.canvas.take_copied();
         self.canvas = Canvas::new(&doc);
+        self.canvas.set_copied(copied);
         self.canvas_fonts = None;
         // Always start in the writing view when opening
         self.page_view = None;
@@ -604,8 +614,8 @@ impl App {
             Export::Docx => pw_export::docx::write(self.session.doc(), &title)?,
             Export::Markdown => {
                 let folder = format!("{}_images", path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
-                self.write_picture_folder(&path.with_file_name(&folder))?;
-                pw_export::markdown::write(self.session.doc(), &folder).into_bytes()
+                let images = self.write_picture_folder(&path.with_file_name(&folder))?;
+                pw_export::markdown::write_with(self.session.doc(), &folder, &images).into_bytes()
             }
             Export::EpubFixed => {
                 let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
@@ -617,18 +627,26 @@ impl App {
         Ok(dropped)
     }
 
-    /// Writes the picture folder next to the Markdown file. Not created when there are no pictures.
-    fn write_picture_folder(&self, dir: &Path) -> Result<(), String> {
-        let images = pw_export::images::Images::of(self.session.doc());
-        let mut files = images.files().peekable();
-        if files.peek().is_none() {
-            return Ok(());
+    /// Writes the picture folder next to the Markdown file. Not created when there are no pictures. If a file
+    /// of the same name with different contents exists, uses another name instead of overwriting it. Returns
+    /// the names used.
+    fn write_picture_folder(&self, dir: &Path) -> Result<pw_export::images::Images, String> {
+        let differs = |name: &str, image: &pw_model::ImageData| {
+            let to = dir.join(name);
+            to.exists() && std::fs::read(&to).ok().as_deref() != Some(image.bytes())
+        };
+        let images = pw_export::images::Images::avoiding(self.session.doc(), differs);
+        if images.files().next().is_none() {
+            return Ok(images);
         }
         std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
-        for (image, name) in files {
-            write_atomic(&dir.join(name), image.bytes()).map_err(|e| e.to_string())?;
+        for (image, name) in images.files() {
+            // If a file with the same contents already exists, do not write
+            if !dir.join(name).exists() {
+                write_atomic(&dir.join(name), image.bytes()).map_err(|e| e.to_string())?;
+            }
         }
-        Ok(())
+        Ok(images)
     }
 
     /// Writes an EPUB. For `draft` (autosave), or a document set to the reflowable version only, writes only
@@ -639,20 +657,30 @@ impl App {
     }
 
     fn serialize_as(&mut self, reflow_only: bool, draft: bool, untitled: String) -> Result<Vec<u8>, String> {
-        let opts = pw_export::SaveOptions {
+        let opts = self.save_options(reflow_only, draft, untitled);
+        self.titled_doc();
+        pw_export::save_with(self.session.doc_for_ops(), &opts, &mut self.layout_cache)
+    }
+
+    fn save_options(&self, reflow_only: bool, draft: bool, untitled: String) -> pw_export::SaveOptions {
+        pw_export::SaveOptions {
             app_version: env!("CARGO_PKG_VERSION").into(),
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
             reflow_only,
             draft,
             title_from_file: self.session.doc().meta.title_from_file,
             untitled,
-        };
+        }
+    }
+
+    /// The document to export. If the title is empty and there is a file name, put that in the title.
+    fn titled_doc(&mut self) -> &mut Document {
         let named = self.is_named();
         let doc = self.session.doc_for_ops();
         if doc.meta.title.is_empty() && named {
             doc.meta.title = self.title.clone();
         }
-        pw_export::save_with(doc, &opts, &mut self.layout_cache)
+        doc
     }
 
     /// Autosave (when there are changes and the interval since the last autosave has passed).
@@ -660,50 +688,90 @@ impl App {
         self.autosave_at(self.start.elapsed().as_secs_f64());
     }
 
-    /// Autosave at time `now` (seconds since startup).
+    /// Autosave at time `now` (seconds since startup). Writing takes time for documents with many pictures,
+    /// so it is written on another thread, and the next call after it finishes receives the result.
     pub fn autosave_at(&mut self, now: f64) {
+        if self.autosaving.as_ref().is_some_and(|s| !s.thread.is_finished()) {
+            return;
+        }
+        self.finish_autosave();
         let rev = self.session.doc().rev();
         if (rev == self.autosaved_rev && self.format() == self.autosaved_format) || !self.is_dirty() || now - self.autosaved_at < AUTOSAVE_SECS {
             return;
         }
         self.autosaved_at = now;
+        let Some(job) = self.autosave_job() else { return };
+        let ctx = self.ctx.clone();
+        let thread = std::thread::spawn(move || {
+            let file = job();
+            // Report the write failure without waiting for user input
+            if let Some(ctx) = ctx.filter(|_| file.is_none()) {
+                ctx.request_repaint();
+            }
+            file
+        });
+        self.autosaving = Some(Autosaving { thread, rev, format: self.format() });
+    }
+
+    /// If an autosave is being written, waits for it to finish and receives the result.
+    pub fn finish_autosave(&mut self) {
+        let Some(s) = self.autosaving.take() else { return };
         // Mark it as done only if it was written. If not, try again at the next interval
-        if self.autosave_now().is_some() {
-            self.autosaved_rev = rev;
-            self.autosaved_format = self.format();
+        if s.thread.join().ok().flatten().is_some() {
+            self.autosaved_rev = s.rev;
+            self.autosaved_format = s.format;
             self.autosave_failed = false;
-        } else if self.autosave_root.is_some() && !std::mem::replace(&mut self.autosave_failed, true) {
+        } else if !std::mem::replace(&mut self.autosave_failed, true) {
             self.notify(t!("autosave-failed"));
         }
     }
 
-    /// Writes the current document to the autosave location (ignoring the interval). Returns the file
-    /// written.
+    /// Writes the current document to the autosave location (ignoring the interval, and waiting until it is
+    /// written). Returns the file written.
     pub fn autosave_now(&mut self) -> Option<PathBuf> {
+        self.finish_autosave();
+        self.autosave_job()?()
+    }
+
+    /// The job of writing the current document to the autosave location. It uses a copy of the document, so
+    /// it can run on another thread.
+    fn autosave_job(&mut self) -> Option<impl FnOnce() -> Option<PathBuf> + Send + use<>> {
         let dir = self.own_autosave_dir()?;
-        std::fs::create_dir_all(&dir).ok()?;
-        // Write out first (this decides the identifier of a new document, which is used in the file name).
-        // Autosave writes only the text (the reflowable version). Layout is done only on a real save, so
-        // nothing heavy runs while typing
-        let bytes = self.serialize(true).ok()?;
+        // Autosave writes only the text (the reflowable version). Layout is done only on a real save
+        let opts = self.save_options(self.reflow_only, true, UNTITLED.into());
+        // Decide the identifier of a new document here (it is used in the file name)
+        let doc = self.titled_doc();
+        if doc.meta.identifier.is_empty() {
+            doc.meta.identifier = pw_export::new_uuid_urn();
+        }
+        let mut doc = doc.clone();
+        let mut cache = self.layout_cache.for_draft();
         let file = dir.join(format!("{}.epub", self.autosave_stem()));
-        write_atomic(&file, &bytes).ok()?;
         // Also write the original location (to show which document it was on recovery)
         let hint = self.path.clone().or_else(|| self.save_hint.clone());
-        let side = file.with_extension("path");
-        match hint {
-            Some(p) => {
-                let _ = std::fs::write(&side, p.to_string_lossy().as_bytes());
+        Some(move || {
+            std::fs::create_dir_all(&dir).ok()?;
+            let bytes = pw_export::save_with(&mut doc, &opts, &mut cache).ok()?;
+            write_atomic(&file, &bytes).ok()?;
+            let side = file.with_extension("path");
+            match hint {
+                Some(p) => {
+                    let _ = std::fs::write(&side, p.to_string_lossy().as_bytes());
+                }
+                None => {
+                    let _ = std::fs::remove_file(&side);
+                }
             }
-            None => {
-                let _ = std::fs::remove_file(&side);
-            }
-        }
-        Some(file)
+            Some(file)
+        })
     }
 
     /// Deletes the autosave of the current document (when saved or discarded).
     pub(super) fn discard_autosave(&mut self) {
+        // If one is being written, delete after it finishes (so that it is not written after the deletion)
+        if let Some(s) = self.autosaving.take() {
+            let _ = s.thread.join();
+        }
         let Some(dir) = self.own_autosave_dir() else { return };
         let stem = self.autosave_stem();
         let _ = std::fs::remove_file(dir.join(format!("{stem}.epub")));

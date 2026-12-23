@@ -65,6 +65,9 @@ pub(super) struct Draft {
     other_language: bool,
     title: String,
     author: String,
+    /// Title and author when the window opened (so that something the AI changed meanwhile is not reverted
+    /// when the user did not touch it).
+    opened: (String, String),
     fonts: BaseFonts,
     embed_fonts: Vec<String>,
     /// Replacements of per-character fonts (decided in "Choose fonts to include", in the order decided).
@@ -180,6 +183,7 @@ impl App {
     fn draft(&self, tab: Tab) -> Draft {
         let f = self.format();
         let text = f.body_text.unwrap_or_default();
+        let title = f.title.unwrap_or_default();
         Draft {
             tab,
             page: self.session.doc().page_setup(),
@@ -188,7 +192,8 @@ impl App {
             reflow_only: f.reflow_only,
             other_language: !listed(&f.language),
             language: f.language,
-            title: f.title.unwrap_or_default(),
+            opened: (title.clone(), f.author.clone()),
+            title,
             author: f.author,
             fonts: f.fonts,
             embed_fonts: f.embed_fonts,
@@ -203,7 +208,10 @@ impl App {
 
     /// Whether something was changed in the window and not confirmed yet.
     pub(super) fn doc_settings_changed(&self) -> bool {
-        self.doc_settings.as_ref().is_some_and(|d| *d != self.draft(d.tab))
+        self.doc_settings.as_ref().is_some_and(|d| {
+            let (title, author) = d.opened.clone();
+            *d != Draft { title, author, opened: d.opened.clone(), ..self.draft(d.tab) }
+        })
     }
 
     fn apply_doc_settings(&mut self, d: &Draft) {
@@ -217,11 +225,10 @@ impl App {
         self.reflow_only = d.reflow_only;
         self.set_document_language(&d.language);
         // Leave an untouched title as it is, including spaces around it
-        let now = self.draft(d.tab);
-        if d.title != now.title {
+        if d.title != d.opened.0 {
             self.set_document_title(&d.title);
         }
-        if d.author != now.author {
+        if d.author != d.opened.1 {
             self.set_document_author(&d.author);
         }
     }

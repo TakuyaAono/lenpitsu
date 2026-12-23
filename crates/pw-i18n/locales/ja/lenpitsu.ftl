@@ -688,6 +688,7 @@ table-delete-col = この列を消す
 table-delete = 表を消す
 table-paste-too-big = 表が大きすぎるので、文字として貼り付けました
 table-paste-broken = 表として読めなかったので、文字として貼り付けました
+copy-text-only = 表の一部を選んでいるので、文字だけを写しました（書式、ふりがな、画像は写りません）。表の全体を選ぶと、そのまま写せます
 table-not-in-genko = 表は横書きの文書で使えます。原稿用紙には入れられません。
 
 # Math

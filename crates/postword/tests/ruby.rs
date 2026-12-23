@@ -100,6 +100,27 @@ fn each_character_gets_its_own_field() {
     assert_eq!(source(&h), "本の<ruby>貸<rt>か</rt></ruby>し<ruby>出<rt>だ</rt></ruby>し");
 }
 
+/// Furigana attached to 2 or more characters together can be edited in one box.
+#[test]
+fn a_reading_over_several_characters_keeps_one_field() {
+    let src = "<ruby>東京<rt>とうきょう</rt>都<rt>と</rt></ruby>へ行く";
+    let mut h = harness(src);
+    let before = source(&h);
+    select(&mut h, 0, 5);
+    open(&mut h);
+    // Confirming without a change does not change how it is attached
+    key(&mut h, Key::Enter);
+    assert_eq!(source(&h), before);
+    select(&mut h, 0, 5);
+    open(&mut h);
+    // 3 boxes: 東京, 都 and 行
+    key(&mut h, Key::Tab);
+    key(&mut h, Key::Tab);
+    typed(&mut h, "い");
+    key(&mut h, Key::Enter);
+    assert_eq!(source(&h), format!("{}<ruby>行<rt>い</rt></ruby>く", before.strip_suffix("行く").unwrap()));
+}
+
 /// The button is disabled when it cannot be used. Clicking outside closes the window if nothing is partly
 /// typed, otherwise it stays. Esc restores the original selection.
 #[test]

@@ -100,7 +100,7 @@ pub(super) fn used(doc: &Document, book: &FontBook) -> Vec<Used> {
         let mut plain = len;
         for m in b.marks().iter() {
             match &m.kind {
-                MarkKind::Font(_) => plain -= m.range.len(),
+                MarkKind::Font(_) => plain = plain.saturating_sub(m.range.len()),
                 k if k.is_object() => {
                     plain = plain.saturating_sub(m.range.len());
                     if matches!(k, MarkKind::Math { .. }) {

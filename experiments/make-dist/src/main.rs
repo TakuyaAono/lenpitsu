@@ -54,8 +54,16 @@ fn main() -> Res<()> {
     }
 
     println!("製品版をビルドします");
-    run(&root, &["build", "--release", "--locked", "-p", "postword", "-p", "postword-mcp"])?;
-    let built = PathBuf::from(meta["target_directory"].as_str().ok_or("target_directory がない")?).join("release");
+    let private = private_folders(&root)?;
+    // Different flags would make this and the usual release build rebuild each other, so use a separate
+    // location
+    let target = PathBuf::from(meta["target_directory"].as_str().ok_or("target_directory がない")?).join("dist");
+    let mut build = command(&root, &["build", "--release", "--locked", "-p", "postword", "-p", "postword-mcp", "--target-dir"]);
+    build.arg(&target).env("CARGO_ENCODED_RUSTFLAGS", rust_flags(&private));
+    if !build.status()?.success() {
+        return Err("製品版のビルドが失敗しました".into());
+    }
+    let built = target.join("release");
     let version = package(&meta, "postword").and_then(|p| p["version"].as_str()).ok_or("postword がない")?;
     let name = format!("Lenpitsu-{version}-windows-x64");
     let dir = dist.join(&name);
@@ -81,12 +89,97 @@ fn main() -> Res<()> {
     let (relay, mcpb) = (dir.join("lenpitsu-mcp.exe"), dir.join("lenpitsu.mcpb"));
     run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy()])?;
 
+    let left = leaks(&dir, &private)?;
+    if !left.is_empty() {
+        return Err(format!("この PC のフォルダーの名前が残っているので、zip を作りません:\n{}", left.join("\n")).into());
+    }
+
     let zip = dist.join(format!("{name}.zip"));
     pack(&dir, &name, &zip)?;
     let sum: String = Sha256::digest(std::fs::read(&zip)?).iter().map(|b| format!("{b:02x}")).collect();
     std::fs::write(dist.join(format!("{name}.zip.sha256")), format!("{sum}  {name}.zip\n"))?;
     println!("{}（{:.1} MB）\nSHA-256: {sum}", zip.display(), std::fs::metadata(&zip)?.len() as f64 / 1e6);
     Ok(())
+}
+
+/// Folders of this PC that must not go into the distribution (they contain the user name and so on), and the
+/// names written instead. Later ones are more specific.
+fn private_folders(root: &Path) -> Res<Vec<(PathBuf, &'static str)>> {
+    let home = std::env::home_dir().ok_or("ホームフォルダーが分からない")?;
+    let or = |key: &str, name: &str| std::env::var_os(key).map_or_else(|| home.join(name), PathBuf::from);
+    let (cargo, rustup) = (or("CARGO_HOME", ".cargo"), or("RUSTUP_HOME", ".rustup"));
+    Ok(vec![(home, "home"), (rustup, "rustup"), (cargo, "cargo"), (root.to_path_buf(), "lenpitsu")])
+}
+
+/// Flags that replace folder names in the build (in the form of `CARGO_ENCODED_RUSTFLAGS`).
+fn rust_flags(private: &[(PathBuf, &str)]) -> String {
+    let mut flags: Vec<String> = private.iter().map(|(p, to)| format!("--remap-path-prefix={}={to}", p.display())).collect();
+    // The location of the debug information (.pdb) written in the exe is reduced to the file name too
+    flags.push("-Clink-arg=/PDBALTPATH:%_PDB%".into());
+    flags.join("\x1f")
+}
+
+/// Files in `dir` (including the contents of zip and .mcpb files) in which the name of a `private` folder
+/// remains.
+fn leaks(dir: &Path, private: &[(PathBuf, &str)]) -> Res<Vec<String>> {
+    let needles = needles(private);
+    let mut out = Vec::new();
+    let mut check = |name: String, data: &[u8]| {
+        let n = count(data, &needles);
+        if n > 0 {
+            out.push(format!("{name}（{n} か所）"));
+        }
+    };
+    for f in files(dir)? {
+        let name = f.strip_prefix(dir)?.display().to_string();
+        let data = std::fs::read(&f)?;
+        check(name.clone(), &data);
+        if data.starts_with(b"PK") {
+            let mut z = zip::ZipArchive::new(std::io::Cursor::new(data))?;
+            for i in 0..z.len() {
+                let mut e = z.by_index(i)?;
+                let mut inner = Vec::new();
+                std::io::Read::read_to_end(&mut e, &mut inner)?;
+                check(format!("{name} の {}", e.name()?), &inner);
+            }
+        }
+    }
+    Ok(out)
+}
+
+/// Byte sequences to look for: 3 ways of writing separators, in UTF-8 and UTF-16. The drive letter is left
+/// out, since it may be written differently.
+fn needles(private: &[(PathBuf, &str)]) -> Vec<Vec<u8>> {
+    let mut out = Vec::new();
+    for (p, _) in private {
+        let p = p.to_string_lossy().to_ascii_lowercase();
+        let p = p.split_once(':').map_or(p.as_str(), |x| x.1);
+        for s in [p.to_string(), p.replace('\\', "/"), p.replace('\\', "\\\\")] {
+            out.push(s.encode_utf16().flat_map(u16::to_le_bytes).collect());
+            out.push(s.into_bytes());
+        }
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+fn count(data: &[u8], needles: &[Vec<u8>]) -> usize {
+    let data = data.to_ascii_lowercase();
+    needles.iter().map(|n| memchr::memmem::find_iter(&data, n).count()).sum()
+}
+
+fn files(dir: &Path) -> Res<Vec<PathBuf>> {
+    let mut todo = vec![dir.to_path_buf()];
+    let mut files = Vec::new();
+    while let Some(d) = todo.pop() {
+        for e in std::fs::read_dir(d)? {
+            let p = e?.path();
+            if p.is_dir() { todo.push(p) } else { files.push(p) }
+        }
+    }
+    files.sort();
+    Ok(files)
 }
 
 fn command(root: &Path, args: &[&str]) -> Command {
@@ -187,20 +280,26 @@ fn license_files(dir: &Path) -> Res<Vec<PathBuf>> {
 fn pack(dir: &Path, top: &str, to: &Path) -> Res<()> {
     let mut zip = zip::ZipWriter::new(std::fs::File::create(to)?);
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
-    let mut todo = vec![dir.to_path_buf()];
-    let mut files = Vec::new();
-    while let Some(d) = todo.pop() {
-        for e in std::fs::read_dir(d)? {
-            let p = e?.path();
-            if p.is_dir() { todo.push(p) } else { files.push(p) }
-        }
-    }
-    files.sort();
-    for f in files {
+    for f in files(dir)? {
         let rel = f.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
         zip.start_file(format!("{top}/{rel}"), opt)?;
         zip.write_all(&std::fs::read(&f)?)?;
     }
     zip.finish()?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn folder_names_are_found_in_every_form() {
+        let n = needles(&[(PathBuf::from(r"C:\Users\taro"), "home")]);
+        let wide: Vec<u8> = r"c:\users\Taro\x".encode_utf16().flat_map(u16::to_le_bytes).collect();
+        for s in [&br"..C:\Users\taro\.cargo.."[..], b"/users/taro/x", br#""C:\\Users\\taro\\x""#, &wide] {
+            assert_eq!(count(s, &n), 1, "{}", String::from_utf8_lossy(s));
+        }
+        assert_eq!(count(br"home\.cargo\registry C:\Users\Public", &n), 0);
+    }
 }

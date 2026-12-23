@@ -149,6 +149,8 @@ impl App {
         }
         self.replace_document(with_language(loaded.doc), None);
         self.session.doc_for_ops().meta.title_from_file = from_file;
+        // Take over the embedded fonts (fonts not on this PC cannot be made again)
+        self.layout_cache = loaded.layout;
         // An autosave always has only the reflowable version, but the save format the user chose is kept in
         // the manifest
         self.reflow_only = loaded.manifest.as_ref().is_some_and(|m| m.reflow_only);

@@ -325,3 +325,27 @@ fn markdown_export_writes_the_picture_folder() {
     assert!(dir.join("本_images").join("a.png").is_file());
     std::fs::remove_dir_all(dir).unwrap();
 }
+
+/// If the export destination has a picture of the same name with different contents, it is not overwritten;
+/// another name is used.
+#[test]
+fn markdown_export_keeps_other_files_in_the_picture_folder() {
+    let (dir, paths) = files("md-keep", &[("a.png", png(30, 10))]);
+    let mut h = harness(doc(&["前"]));
+    insert(&mut h, &paths);
+    let folder = dir.join("本_images");
+    std::fs::create_dir_all(&folder).unwrap();
+    std::fs::write(folder.join("a.png"), b"mine").unwrap();
+    let out = dir.join("本.md");
+    // Exporting twice adds only one
+    for _ in 0..2 {
+        h.state_mut().export(postword::Export::Markdown, &out).unwrap();
+        assert_eq!(std::fs::read(folder.join("a.png")).unwrap(), b"mine");
+        let text = std::fs::read_to_string(&out).unwrap();
+        let name = text.split("本_images/").nth(1).unwrap().split('>').next().unwrap().to_string();
+        assert_ne!(name, "a.png");
+        assert_eq!(std::fs::read(folder.join(&name)).unwrap(), std::fs::read(&paths[0]).unwrap());
+        assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 2);
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}

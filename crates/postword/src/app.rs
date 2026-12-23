@@ -87,7 +87,7 @@ pub struct App {
     picture_bar_size: egui::Vec2,
     picture_bar_wide: f32,
     /// For the V or Insert key, either the key press or the paste event has arrived.
-    paste_key_seen: bool,
+    paste_key: picture::PasteKey,
     /// The list of the font box on the "Home" tab.
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
@@ -126,6 +126,8 @@ pub struct App {
     autosaved_at: f64,
     /// Autosave failed and the user has been told.
     autosave_failed: bool,
+    /// An autosave being written.
+    autosaving: Option<files::Autosaving>,
     /// Location of autosave (`%LOCALAPPDATA%\\PostWord\\autosave`; replaced in tests).
     autosave_root: Option<PathBuf>,
     /// The laid-out author's layout version (reused when saving if the text has not changed).
@@ -236,7 +238,7 @@ impl App {
             picture_width: None,
             picture_bar_size: egui::vec2(480.0, 46.0),
             picture_bar_wide: 0.0,
-            paste_key_seen: false,
+            paste_key: Default::default(),
             font_picker: None,
             font_panel: None,
             font_get: Default::default(),
@@ -258,6 +260,7 @@ impl App {
             autosaved_format: DocFormat::default(),
             autosaved_at: 0.0,
             autosave_failed: false,
+            autosaving: None,
             autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
             layout_cache: pw_export::LayoutCache::default(),
             reflow_only: false,
@@ -749,6 +752,7 @@ impl App {
                 if let Some(p) = out.pasted {
                     self.table_pasted(p);
                 }
+                self.tell_copied_as_text();
                 if self.session.doc().rev() != rev {
                     self.typed = Some((self.canvas.selection().focus.block.clone(), now));
                 }
@@ -1086,10 +1090,12 @@ impl App {
             ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
             ids::COPY => {
                 self.canvas.copy(ctx, self.session.doc());
+                self.tell_copied_as_text();
                 return;
             }
             ids::CUT => {
                 self.canvas.copy(ctx, self.session.doc());
+                self.tell_copied_as_text();
                 edit::backspace(&mut self.session, &sel, now)
             }
             ids::PASTE => {

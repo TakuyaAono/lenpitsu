@@ -110,6 +110,51 @@ fn recovery_keeps_the_only_copy_and_the_permission() {
     assert_eq!(b.ai().policy, AiPolicy::ReadOnly);
 }
 
+/// A recovered document also keeps embedded fonts that are not on this PC when saved again.
+#[test]
+fn recovery_keeps_fonts_missing_from_this_pc() {
+    use std::io::{Cursor, Read, Write};
+    let t = Tmp::new("recover-fonts");
+    let (real, missing) = ("Yu Mincho", "Lenpitsu No Such Font");
+    let mut a = app(&t.0);
+    let d = a.session_and_ai().0.doc_for_ops();
+    d.fonts.body = Some(real.into());
+    d.embed_fonts = vec![real.into()];
+    let bytes = pw_export::epub::save(d, &Default::default()).unwrap();
+    // Rename a font to get a document with a font that is not on this PC
+    let mut z = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+    let mut w = zip::ZipWriter::new(Cursor::new(Vec::new()));
+    for i in 0..z.len() {
+        let mut e = z.by_index(i).unwrap();
+        let mut data = Vec::new();
+        e.read_to_end(&mut data).unwrap();
+        if let Ok(s) = std::str::from_utf8(&data) {
+            data = s.replace(real, missing).into_bytes();
+        }
+        w.start_file(e.name().unwrap(), zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored)).unwrap();
+        w.write_all(&data).unwrap();
+    }
+    let path = t.0.join("a.epub");
+    std::fs::write(&path, w.finish().unwrap().into_inner()).unwrap();
+    let fonts = |p: &Path| {
+        let z = zip::ZipArchive::new(std::fs::File::open(p).unwrap()).unwrap();
+        z.file_names().filter(|n| n.as_ref().unwrap().starts_with("shared/fonts/")).count()
+    };
+    assert!(fonts(&path) > 0);
+    a.open_path(&path);
+    assert_eq!(a.session().doc().embed_fonts, [missing]);
+    type_one(&mut a);
+    let file = a.autosave_now().unwrap();
+    assert!(fonts(&file) > 0, "自動保存に入っていない");
+    leave_behind(&t.0, &file);
+    let mut b = app(&t.0);
+    assert_eq!(b.find_recoverable(), 1);
+    b.recover(0).unwrap();
+    let out = t.0.join("b.epub");
+    b.save_to(&out).unwrap();
+    assert!(fonts(&out) > 0, "復元して保存すると消えた");
+}
+
 #[test]
 fn failed_autosave_is_tried_again() {
     let t = Tmp::new("autosave");
@@ -119,11 +164,36 @@ fn failed_autosave_is_tried_again() {
     std::fs::create_dir_all(own.parent().unwrap()).unwrap();
     std::fs::write(&own, b"x").unwrap();
     a.autosave_at(100.0);
+    a.finish_autosave();
     assert!(a.message().is_some_and(|m| m.contains("自動保存")), "{:?}", a.message());
     // Once it can be written, it is written even without an edit
     std::fs::remove_file(&own).unwrap();
     a.autosave_at(200.0);
+    a.finish_autosave();
     assert_eq!(std::fs::read_dir(&own).unwrap().count(), 1);
+}
+
+/// Autosave writes on another thread. Saving while it is being written leaves no autosave behind.
+#[test]
+fn autosave_in_the_background_leaves_nothing_after_saving() {
+    let t = Tmp::new("autosave-thread");
+    let mut a = app(&t.0);
+    type_one(&mut a);
+    let own = t.0.join("autosave").join(std::process::id().to_string());
+    a.autosave_at(100.0);
+    a.save_to(&t.0.join("a.epub")).unwrap();
+    assert!(!own.exists(), "保存したあとに自動保存が残った");
+    // What was edited while writing is written at the next interval
+    type_one(&mut a);
+    a.autosave_at(200.0);
+    type_one(&mut a);
+    a.finish_autosave();
+    let file = std::fs::read_dir(&own).unwrap().next().unwrap().unwrap().path();
+    let text = |p: &Path| pw_export::load(&std::fs::read(p).unwrap()).unwrap().doc.blocks()[0].text().to_string();
+    let first = text(&file);
+    a.autosave_at(300.0);
+    a.finish_autosave();
+    assert_eq!(text(&file), format!("あ{first}"));
 }
 
 #[test]

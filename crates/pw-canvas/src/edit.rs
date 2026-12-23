@@ -115,16 +115,24 @@ fn plain_part(b: &Block, from: usize, to: usize) -> String {
     out
 }
 
-/// A copy of the selection (including marks, math and furigana). Empty when table cells are involved (only
-/// the text is copied). Furigana cut at an end is removed, so that the reading does not stay on the remaining
-/// base characters.
+/// A copy of the selection (including marks, math, furigana and pictures). A table is copied as it is only
+/// when all of it is included. Empty if only part of one is (only the text is copied). Within a single cell,
+/// it is copied as ordinary paragraphs. Furigana cut at an end is removed, so that the reading does not stay
+/// on the remaining base characters.
 pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
         return Vec::new();
     };
     let blocks = &doc.blocks()[i0..=i1];
-    if blocks.iter().any(|b| b.kind().cell().is_some()) && i0 != i1 {
+    let cell = |b: &Block| b.kind().cell();
+    let one_cell = cell(&blocks[0]).zip(cell(&blocks[i1 - i0])).is_some_and(|(a, b)| a.same_cell(b));
+    let whole = |i: usize| {
+        pw_model::table_range(doc.blocks(), i).is_none_or(|r| {
+            (r.start > i0 || r.start == i0 && s.offset == 0) && (r.end <= i1 || r.end == i1 + 1 && e.offset == doc.blocks()[i1].len())
+        })
+    };
+    if !one_cell && !(whole(i0) && whole(i1)) {
         return Vec::new();
     }
     let part = |(i, b): (usize, &Block)| {
@@ -135,24 +143,81 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
             let cut = matches!(m.kind, MarkKind::Ruby { .. }) && r != m.range;
             (r.start < r.end && !cut).then(|| Mark::new(m.kind.clone(), r.start - from..r.end - from))
         });
-        Block::new(b.id.clone(), b.attrs.clone(), text::slice(b.text(), from..to).unwrap_or("")).with_marks(marks)
+        let mut attrs = b.attrs.clone();
+        if one_cell {
+            attrs.kind = BlockKind::Paragraph;
+        }
+        Block::new(b.id.clone(), attrs, text::slice(b.text(), from..to).unwrap_or("")).with_marks(marks)
     };
     blocks.iter().enumerate().map(part).collect()
 }
 
+/// Whether the selection has anything lost when only the text is copied (marks, furigana, math, pictures,
+/// headings, lists).
+pub fn has_more_than_text(doc: &Document, sel: &Selection) -> bool {
+    let (s, e) = ordered(doc, sel);
+    let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
+        return false;
+    };
+    doc.blocks()[i0..=i1].iter().enumerate().any(|(i, b)| {
+        let from = if i == 0 { s.offset } else { 0 };
+        let to = if i0 + i == i1 { e.offset } else { b.len() };
+        let marked = b.marks().iter().any(|m| m.range.start < to && from < m.range.end);
+        marked || !matches!(b.kind(), BlockKind::Paragraph | BlockKind::Cell(_))
+    })
+}
+
+fn is_cell(b: &Block) -> bool {
+    b.kind().cell().is_some()
+}
+
+/// Whether [`insert_blocks`] can insert it. A table alone going into a table cell or manuscript paper is
+/// inserted as text.
+pub fn can_insert(doc: &Document, sel: &Selection, blocks: &[Block]) -> bool {
+    let no_table = doc.mode == pw_model::Mode::Genko || doc.block(&ordered(doc, sel).0.block).is_some_and(is_cell);
+    !blocks.is_empty() && !(no_table && blocks.iter().all(is_cell))
+}
+
 /// Inserts what [`copy_blocks`] copied (replacing the selection). From the 2nd paragraph on, the kind is
 /// copied too.
+///
+/// A table becomes a new table. Something with a table inserted into a table cell goes after that table.
 pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], now_ms: u64) -> Result<Selection, ModelError> {
+    let mut blocks = blocks.to_vec();
+    if blocks.iter().any(is_cell) {
+        let doc = session.doc();
+        let genko = doc.mode == pw_model::Mode::Genko;
+        let next = doc.next_table();
+        let mut tables: Vec<u32> = Vec::new();
+        for b in &mut blocks {
+            let Some(mut c) = b.kind().cell() else { continue };
+            let k = tables.iter().position(|t| *t == c.table).unwrap_or_else(|| {
+                tables.push(c.table);
+                tables.len() - 1
+            });
+            c.table = next + k as u32;
+            b.attrs.kind = if genko { BlockKind::Paragraph } else { BlockKind::Cell(c) };
+        }
+        let here = doc.index_of(&ordered(doc, sel).0.block);
+        if let Some(r) = here.filter(|_| !genko).and_then(|i| pw_model::table_range(doc.blocks(), i)) {
+            return insert_below(session, sel, r.end - 1, blocks, now_ms);
+        }
+    }
+    let blocks = &blocks;
     let mut lines: Vec<Line> = blocks
         .iter()
         .enumerate()
         .map(|(i, b)| Line {
             text: b.text().to_string(),
             marks: b.marks().iter().cloned().collect(),
-            kind: (i > 0).then_some(b.kind()),
+            kind: (i > 0 || is_cell(b)).then_some(b.kind()),
             picture: b.picture().cloned(),
         })
         .collect();
+    if blocks[0].kind().cell().is_some() {
+        // Nor does a table go into the current paragraph
+        lines.insert(0, Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+    }
     let doc = session.doc();
     let here = doc.block(&sel.focus.block);
     if lines.iter().any(|l| l.picture.is_some()) {
@@ -176,6 +241,29 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
         }
     }
     insert_lines(session, sel, lines, Coalesce::Never, now_ms)
+}
+
+/// Puts them after block number `at` as separate paragraphs.
+fn insert_below(session: &mut Session, sel: &Selection, at: usize, blocks: Vec<Block>, now_ms: u64) -> Result<Selection, ModelError> {
+    let doc = session.doc();
+    let mut prev = doc.blocks()[at].id.clone();
+    let next_is_text = doc.blocks().get(at + 1).is_some_and(|b| !is_cell(b));
+    let mut new: Vec<(BlockAttrs, String, Vec<Mark>)> =
+        blocks.into_iter().map(|b| (b.attrs.clone(), b.text().to_string(), b.marks().iter().cloned().collect())).collect();
+    // After a table, leave a paragraph to continue writing in
+    if new.last().is_some_and(|b| b.0.kind.cell().is_some()) && !next_is_text {
+        new.push((BlockAttrs::new(BlockKind::Paragraph), String::new(), Vec::new()));
+    }
+    let mut ops = Vec::new();
+    let mut end = Position::new(prev.clone(), 0);
+    for (mut attrs, text, marks) in new {
+        attrs.protected = false;
+        let b = session.doc_for_ops().new_block(attrs, &text).with_marks(marks);
+        end = Position::new(b.id.clone(), b.len());
+        let id = b.id.clone();
+        ops.push(Op::InsertBlock { after: Some(std::mem::replace(&mut prev, id)), block: b });
+    }
+    commit(session, sel, ops, Selection::caret(end), Coalesce::Never, now_ms)
 }
 
 /// One paragraph to insert.
@@ -335,11 +423,14 @@ fn delete_ops(doc: &Document, id: &BlockId, r: std::ops::Range<usize>) -> Result
 
 /// The mark to insert at position `at` of `b`. Keeps it from merging with the preceding furigana even if the
 /// readings are equal.
-fn apart(b: &Block, at: usize, mut marks: Vec<Mark>) -> Vec<Mark> {
+fn apart(b: &Block, at: usize, marks: Vec<Mark>) -> Vec<Mark> {
     let ends = |m: &&Mark| is_ruby(m) && m.range.start < at && at <= m.range.end;
-    let Some(mut last) = b.marks().iter().find(ends).map(|m| m.kind.clone()) else {
-        return marks;
-    };
+    apart_from(b.marks().iter().find(ends).map(|m| m.kind.clone()), marks)
+}
+
+/// Keeps the first furigana from merging with the preceding mark `last`.
+fn apart_from(last: Option<MarkKind>, mut marks: Vec<Mark>) -> Vec<Mark> {
+    let Some(mut last) = last else { return marks };
     let mut from = 0;
     while let Some(m) = marks.iter_mut().find(|m| is_ruby(m) && m.range.start == from && m.kind == last) {
         m.kind = flipped(&m.kind);
@@ -551,18 +642,22 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     }
     let first = &lines[0];
     if !first.text.is_empty() {
-        ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: first.text.clone(), marks: first.marks.clone() });
+        ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: first.text.clone(), marks: apart(&left, at.offset, first.marks.clone()) });
     }
     let mut prev = at.block.clone();
     let mut caret = Position::new(at.block.clone(), 0);
     let mut lines = lines;
-    // If it ends with a picture, the following text becomes a separate paragraph
+    // If it ends with a picture or a table, the following text becomes a separate paragraph. After a table,
+    // leave a paragraph to continue writing in
     let on_picture = lines.last().is_some_and(|l| l.picture.is_some());
-    if on_picture && !tail_text.is_empty() {
+    let is_table = |l: &Line| l.kind.is_some_and(|k| k.cell().is_some());
+    let next = session.doc().index_of(&at.block).and_then(|i| session.doc().blocks().get(i + 1));
+    let on_table = lines.last().is_some_and(is_table) && next.is_none_or(is_cell);
+    if (on_picture || lines.last().is_some_and(is_table)) && !tail_text.is_empty() || on_table {
         lines.push(Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
     }
     let last = lines.len() - 1;
-    let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some());
+    let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some() || is_table(l));
     for (i, line) in lines.into_iter().enumerate().skip(1) {
         if let Some(p) = line.picture {
             let nb = session.doc_for_ops().new_block(BlockAttrs::picture(p), "");
@@ -582,7 +677,11 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         let mut t = line.text;
         if i == last {
             t.push_str(&tail_text);
-            marks.extend(kept_marks.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
+            // Keep the furigana at the end of the inserted part from merging with that of the following
+            // characters even if the readings are equal
+            let end = marks.iter().find(|m| is_ruby(m) && m.range.end == n).map(|m| m.kind.clone());
+            let kept = apart_from(end, kept_marks.clone());
+            marks.extend(kept.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
         }
         let nb = session.doc_for_ops().new_block(attrs, &t).with_marks(marks);
         let id = nb.id.clone();
@@ -1181,6 +1280,93 @@ mod tests {
         assert_eq!(s.doc().blocks()[1].source(), one);
         backspace(&mut s, &sel, 0).unwrap();
         assert_eq!(s.doc().blocks()[0].source(), format!("{one}{one}"));
+    }
+
+    /// If a whole table is included, it is copied as it is, with pictures, headings and furigana.
+    #[test]
+    fn whole_tables_are_copied_with_everything_around_them() {
+        let png = Picture { image: pw_model::ImageData::new("a.png", "image/png", vec![1], None), alt: String::new(), decorative: false, width: 500 };
+        let mut s = rich("<ruby>漢字<rt>かんじ</rt></ruby>");
+        let end = Selection::caret(pos(&s, 0, 2));
+        crate::table::insert_table(&mut s, &end, &[vec!["甲".into(), "乙".into()], vec!["丙".into(), "丁".into()]], true, 0).unwrap();
+        let last = s.doc().blocks().len() - 1;
+        let end = Selection::caret(pos(&s, last, 0));
+        insert_text(&mut s, &end, "終", &[], 0).unwrap();
+        let end = picture::insert(&mut s, &end, &picture::Place::Caret, vec![png], 0).unwrap();
+        let look = |b: &Block| match b.kind() {
+            BlockKind::Cell(c) => format!("[{}{}{}]{}", c.row, c.col, if c.header { "見" } else { "" }, b.source()),
+            BlockKind::Picture => "#".into(),
+            _ => b.source().to_string(),
+        };
+        let shown = |s: &Session| s.doc().blocks().iter().map(look).collect::<Vec<_>>().join("/");
+        let before = shown(&s);
+        assert!(before.starts_with("<ruby>漢字<rt>かんじ</rt></ruby>/[00見]甲/[01見]乙/[10]丙/[11]丁/"), "{before}");
+        assert!(before.contains('#'), "{before}");
+        // Cutting everything and pasting gives it back
+        let all = select_all(s.doc());
+        let copied = copy_blocks(s.doc(), &all);
+        let empty = backspace(&mut s, &all, 0).unwrap();
+        insert_blocks(&mut s, &empty, &copied, 0).unwrap();
+        assert_eq!(shown(&s).trim_end_matches('/'), before.trim_end_matches('/'));
+        // Pasting later in the same document makes a separate table
+        let i = s.doc().blocks().len() - 1;
+        let at = Selection::caret(clamp(s.doc(), &pos(&s, i, usize::MAX)));
+        insert_blocks(&mut s, &at, &copied, 0).unwrap();
+        let mut tables: Vec<u32> = s.doc().blocks().iter().filter_map(|b| b.kind().cell()).map(|c| c.table).collect();
+        assert_eq!(tables.len(), 8);
+        tables.dedup();
+        assert_eq!(tables.len(), 2);
+        assert_ne!(tables[0], tables[1]);
+        let _ = end;
+        // Pasting into a cell puts it after the table. One undo
+        let before = shown(&s);
+        let cell = Selection::caret(pos(&s, 1, 0));
+        assert!(can_insert(s.doc(), &cell, &copied) && !can_insert(s.doc(), &cell, &copied[1..5]));
+        insert_blocks(&mut s, &cell, &copied, 0).unwrap();
+        assert!(shown(&s).starts_with("<ruby>漢字<rt>かんじ</rt></ruby>/[00見]甲/[01見]乙/[10]丙/[11]丁/<ruby>漢字<rt>かんじ</rt></ruby>/[00見]甲"), "{}", shown(&s));
+        s.undo().unwrap();
+        assert_eq!(shown(&s), before);
+        // With only part of a table, only the text is copied (and it is known that something is lost)
+        let part = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 2, 1) };
+        assert!(copy_blocks(s.doc(), &part).is_empty() && has_more_than_text(s.doc(), &part));
+        let cells = Selection { anchor: pos(&s, 1, 0), focus: pos(&s, 2, 1) };
+        assert!(!has_more_than_text(s.doc(), &cells));
+    }
+
+    /// Pasting a table alone in the middle of a paragraph splits the paragraph.
+    #[test]
+    fn a_table_pasted_in_a_paragraph_splits_it() {
+        let mut s = session(&["前後"]);
+        let end = Selection::caret(pos(&s, 0, 2));
+        crate::table::insert_table(&mut s, &end, &[vec!["甲".into(), "乙".into()]], false, 0).unwrap();
+        let table = copy_blocks(s.doc(), &Selection { anchor: pos(&s, 1, 0), focus: pos(&s, 2, 1) });
+        assert_eq!(table.len(), 2);
+        let at = Selection::caret(pos(&s, 0, 1));
+        insert_blocks(&mut s, &at, &table, 0).unwrap();
+        let texts: Vec<&str> = s.doc().blocks().iter().map(|b| b.text()).collect();
+        assert_eq!(texts[..6], ["前", "甲", "乙", "後", "甲", "乙"]);
+        s.undo().unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "前後");
+    }
+
+    /// Even when 2 or more paragraphs are pasted, they do not join with neighboring furigana of the same
+    /// reading.
+    #[test]
+    fn readings_stay_apart_when_pasting_paragraphs() {
+        let (sun, fire) = ("<ruby>日<rt>ひ</rt></ruby>", "<ruby>火<rt>ひ</rt></ruby>");
+        let mut from = rich(&format!("{fire}{fire}"));
+        let mid = Selection::caret(pos(&from, 0, 1));
+        split(&mut from, &mid, 0).unwrap();
+        let copied = copy_blocks(from.doc(), &select_all(from.doc()));
+        let mut s = rich(&format!("{sun}{sun}"));
+        let at = Selection::caret(pos(&s, 0, 1));
+        insert_blocks(&mut s, &at, &copied, 0).unwrap();
+        for (i, want) in [(0, "日火"), (1, "火日")] {
+            let b = &s.doc().blocks()[i];
+            assert_eq!(b.text(), want);
+            let ranges: Vec<_> = b.marks().iter().map(|m| m.range.clone()).collect();
+            assert_eq!(ranges.len(), 2, "{:?}", b.marks());
+        }
     }
 
     #[test]

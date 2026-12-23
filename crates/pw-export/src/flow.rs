@@ -892,7 +892,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         {
                             let end = text::grapheme_len(&b.text);
                             if end > start {
-                                b.marks.push(Mark::new(kind, start..end));
+                                b.mark(kind, start..end);
                             }
                         } else if let Some(b) = &mut cur {
                             match name.as_str() {
@@ -1031,6 +1031,19 @@ fn push_text(b: &mut Building, s: &str) {
 }
 
 impl Building {
+    /// Applies a mark. A character has only one font, so fonts are not applied where an inner element
+    /// specified one (which was closed earlier).
+    fn mark(&mut self, kind: MarkKind, r: std::ops::Range<usize>) {
+        let mut parts = vec![r.clone()];
+        if matches!(kind, MarkKind::Font(_)) {
+            for m in self.marks.iter().filter(|m| matches!(m.kind, MarkKind::Font(_)) && m.range.start >= r.start) {
+                let cut = |p: std::ops::Range<usize>| [p.start..p.end.min(m.range.start), p.start.max(m.range.end)..p.end];
+                parts = parts.into_iter().flat_map(cut).filter(|p| p.start < p.end).collect();
+            }
+        }
+        self.marks.extend(parts.into_iter().map(|p| Mark::new(kind.clone(), p)));
+    }
+
     fn new(id: Option<String>, class: Option<String>, kind: BlockKind) -> Self {
         Self {
             id,
@@ -1357,6 +1370,20 @@ mod tests {
             assert_eq!((a.kind(), a.text(), a.marks()), (b.kind(), b.text(), b.marks()), "{}", chs[0].xhtml);
         }
         out
+    }
+
+    /// With nested font specifications, only the inner font is applied (one per character).
+    #[test]
+    fn nested_fonts_leave_one_font_per_character() {
+        let x = r#"<html xmlns="http://www.w3.org/1999/xhtml"><body><p><span style="font-family: 'A'">一<span style="font-family: 'B'">二</span>三<b>四<span style="font-family: 'C'">五</span></b></span></p></body></html>"#;
+        let mut out = Vec::new();
+        read_chapter(x, &mut out, &mut IdGen::fixed(2), &mut ReadNotes::default(), false).unwrap();
+        assert_eq!(out[0].text(), "一二三四五");
+        let font = |i: usize| {
+            let on = out[0].marks().iter().filter(|m| m.range.contains(&i));
+            on.filter_map(|m| if let MarkKind::Font(f) = &m.kind { Some(f.as_str()) } else { None }).collect::<Vec<_>>()
+        };
+        assert_eq!((0..5).map(font).collect::<Vec<_>>(), [["A"], ["B"], ["A"], ["A"], ["C"]]);
     }
 
     #[test]
