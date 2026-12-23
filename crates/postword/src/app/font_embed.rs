@@ -5,6 +5,7 @@
 //! changes if the settings window is cancelled).
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 
 use egui::{Rect, Sense, Stroke, Ui, vec2};
 use pw_export::embed;
@@ -70,9 +71,13 @@ struct Line {
     state: State,
     license: String,
     on: bool,
+    /// The version on this PC cannot be embedded, but the Google Fonts version can.
+    can_get: bool,
 }
 
 pub(super) struct FontEmbed {
+    /// The font list used when the result was computed (replaced when a font is downloaded).
+    book: Arc<FontBook>,
     lines: Vec<Line>,
     /// The document when choosing began (when opened from the document settings, with the copy of the
     /// settings applied).
@@ -139,9 +144,10 @@ impl FontEmbed {
                 asked: false,
                 state: State::Missing,
                 license: String::new(),
+                can_get: false,
             })
             .collect();
-        let mut e = Self { lines, doc, from_settings, open: None, list: None, classes, carried, height: 200.0 };
+        let mut e = Self { book: book.clone(), lines, doc, from_settings, open: None, list: None, classes, carried, height: 200.0 };
         for i in 0..e.lines.len() {
             e.refresh(i, &book);
             let l = &mut e.lines[i];
@@ -153,6 +159,7 @@ impl FontEmbed {
     /// Recomputes the category and the result for one row.
     fn refresh(&mut self, i: usize, book: &FontBook) {
         let l = &mut self.lines[i];
+        l.can_get = false;
         let name = match &l.to {
             None => Some(l.used.name.clone()),
             Some(Some(n)) => Some(n.clone()),
@@ -185,6 +192,23 @@ impl FontEmbed {
                 }
             }
         };
+        l.can_get = matches!(l.state, State::NotEditable | State::Restricted) && f.names.iter().any(|n| crate::font_store::entry_for(n).is_some());
+    }
+
+    /// If the available fonts have changed, for example after a download, computes again. Fonts that can now
+    /// be embedded are selected.
+    fn follow_fonts(&mut self) {
+        let book = pw_export::fonts::book();
+        if Arc::ptr_eq(&book, &self.book) {
+            return;
+        }
+        for i in 0..self.lines.len() {
+            let could_get = self.lines[i].can_get;
+            self.refresh(i, &book);
+            let l = &mut self.lines[i];
+            l.on = l.state.ok() && (l.on || could_get);
+        }
+        self.book = book;
     }
 
     /// Different from when it was opened.
@@ -212,6 +236,8 @@ enum Act {
     Class(usize, Option<FontClass>),
     /// Starts choosing a replacement.
     Pick(usize),
+    /// Opens "Add fonts".
+    Get,
     Undo(usize),
 }
 
@@ -230,6 +256,7 @@ impl App {
             return;
         }
         let Some(mut e) = self.font_embed.take() else { return };
+        e.follow_fonts();
         let count = e.count();
         let (title, close, ok, cancel) = (t!("font-embed-title"), t!("dialog-close"), t!("doc-settings-apply"), t!("doc-settings-cancel"));
         let note = if count == 0 { t!("font-embed-none") } else { t!("font-embed-count", count = count) };
@@ -310,6 +337,7 @@ impl App {
                     }
                 }
             }
+            Some(Act::Get) => self.open_font_get(),
             Some(Act::Pick(i)) => e.list = Some((i, FontList::default())),
             Some(Act::Undo(i)) => {
                 e.lines[i].to = None;
@@ -428,6 +456,7 @@ fn line(ui: &mut Ui, l: &Line, i: usize, open: bool) -> (Option<Act>, Option<Rec
                         (State::Whole(n), false) => t!("font-embed-whole", size = mb(n)),
                         (State::Whole(n), true) => t!("font-embed-whole-replace", size = mb(n)),
                         (State::Check, _) => t!("font-embed-check"),
+                        (State::NotEditable | State::Restricted, _) if l.can_get => t!("font-embed-get-hint"),
                         (State::NotEditable, _) => t!("font-embed-not-editable"),
                         (State::Restricted, _) => t!("font-embed-restricted"),
                         (State::Missing, _) => t!("font-embed-missing"),
@@ -446,6 +475,9 @@ fn line(ui: &mut Ui, l: &Line, i: usize, open: bool) -> (Option<Act>, Option<Rec
             ui.spacing_mut().item_spacing.x = 8.0;
             if l.to.is_some() && widgets::button(ui, ButtonKind::Quiet, &t!("font-embed-undo")).clicked() {
                 act = Some(Act::Undo(i));
+            }
+            if l.can_get && l.to.is_none() && widgets::button(ui, ButtonKind::Normal, &t!("font-embed-get")).clicked() {
+                act = Some(Act::Get);
             }
             if l.state.blocked() && l.to.is_none() {
                 let r = widgets::button(ui, ButtonKind::Normal, &t!("font-replace"));

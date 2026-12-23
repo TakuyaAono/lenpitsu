@@ -77,11 +77,34 @@ impl Losses {
     }
 }
 
+/// Time and size of the file when opened or saved (to tell whether it changed elsewhere).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct OnDisk {
+    path: PathBuf,
+    modified: Option<std::time::SystemTime>,
+    len: u64,
+}
+
+impl OnDisk {
+    pub(super) fn of(path: &Path) -> Option<Self> {
+        let m = std::fs::metadata(path).ok()?;
+        Some(Self { path: path.to_path_buf(), modified: m.modified().ok(), len: m.len() })
+    }
+
+    /// `path` is this file, and its time or size differs. False if it is gone, since there is nothing to
+    /// lose.
+    fn changed(&self, path: &Path) -> bool {
+        same_file(&self.path, path) && Self::of(path).is_some_and(|now| (now.modified, now.len) != (self.modified, self.len))
+    }
+}
+
 /// An overwrite being confirmed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Overwrite {
     path: PathBuf,
     reflow_only: bool,
+    /// Asking about a change made elsewhere after opening (if false, asking about things that would be lost).
+    changed: bool,
     /// The operation to continue with once saved.
     then: Option<Pending>,
 }
@@ -279,6 +302,7 @@ impl App {
         self.layout_cache = pw_export::LayoutCache::default();
         self.reflow_only = false;
         self.losses = None;
+        self.on_disk = None;
         self.overwrite = None;
         self.saved_format = self.format();
         self.autosaved_format = self.format();
@@ -349,6 +373,8 @@ impl App {
 
     /// Opens a file.
     pub fn open_path(&mut self, path: &Path) {
+        // Remember the time and size from before reading, so that a change during reading is noticed too
+        let on_disk = OnDisk::of(path);
         let r = std::fs::read(path)
             .map_err(|e| e.to_string())
             .and_then(|b| pw_export::load(&b));
@@ -360,6 +386,7 @@ impl App {
                 self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
                 self.session.doc_for_ops().meta.title_from_file = from_file;
                 self.losses = Losses::new(path, &notes);
+                self.on_disk = on_disk;
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
@@ -417,11 +444,21 @@ impl App {
         self.save_checked(path, reflow_only, then);
     }
 
-    /// Saves to the known destination. If that overwrites a file with things that would be lost, opens the
-    /// confirmation window instead of saving.
+    /// Saves to the known destination. If that overwrites a file changed elsewhere after it was opened, or a
+    /// file with things that would be lost, opens the confirmation window instead of saving.
     pub fn save_checked(&mut self, path: PathBuf, reflow_only: bool, then: Option<Pending>) {
+        if self.on_disk.as_ref().is_some_and(|d| d.changed(&path)) {
+            self.overwrite = Some(Overwrite { path, reflow_only, changed: true, then });
+        } else {
+            self.save_over(path, reflow_only, then);
+        }
+    }
+
+    /// If this overwrites a file with things that would be lost, open the confirmation window instead of
+    /// saving.
+    fn save_over(&mut self, path: PathBuf, reflow_only: bool, then: Option<Pending>) {
         if self.losses.as_ref().is_some_and(|l| same_file(&l.file, &path)) {
-            self.overwrite = Some(Overwrite { path, reflow_only, then });
+            self.overwrite = Some(Overwrite { path, reflow_only, changed: false, then });
         } else if self.save_as(&path, reflow_only)
             && let Some(p) = then
         {
@@ -429,14 +466,15 @@ impl App {
         }
     }
 
-    /// Window that tells the user overwriting would lose something.
+    /// Window that tells the user overwriting would lose something (changes made elsewhere, or things
+    /// Lenpitsu cannot handle).
     pub(super) fn overwrite_window(&mut self, ctx: &egui::Context) {
         use pw_ui::dialog::{Dialog, FooterButton, Header, show};
         use pw_ui::widgets::ButtonKind;
-        let (Some(o), Some(l)) = (self.overwrite.clone(), &self.losses) else { return };
-        let names = l.names();
-        let name = l.file.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
-        let title = t!("overwrite-title");
+        let Some(o) = self.overwrite.clone() else { return };
+        let names = self.losses.as_ref().filter(|_| !o.changed).map(Losses::names).unwrap_or_default();
+        let name = o.path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+        let title = if o.changed { t!("overwrite-changed-title") } else { t!("overwrite-title") };
         let (other, over, cancel) = (t!("overwrite-other-name"), t!("overwrite-anyway"), t!("confirm-cancel"));
         let b = |kind, text| FooterButton { kind, text, enabled: true };
         let buttons =
@@ -452,7 +490,8 @@ impl App {
             focus_button: Some(0),
         };
         let out = show(ctx, &d, |ui, _| {
-            ui.add(egui::Label::new(theme::body(t!("overwrite-body", file = name))).wrap());
+            let body = if o.changed { t!("overwrite-changed-body", file = name) } else { t!("overwrite-body", file = name) };
+            ui.add(egui::Label::new(theme::body(body)).wrap());
             ui.add_space(4.0);
             for n in &names {
                 ui.label(theme::body(format!("・ {n}")));
@@ -467,7 +506,10 @@ impl App {
             }
             Some(1) => {
                 self.overwrite = None;
-                if self.save_as(&o.path, o.reflow_only) {
+                if o.changed {
+                    // If there are also things Lenpitsu cannot handle, ask about those next
+                    self.save_over(o.path, o.reflow_only, o.then);
+                } else if self.save_as(&o.path, o.reflow_only) {
                     // The original contents are gone
                     self.losses = None;
                     if let Some(p) = o.then {
@@ -527,6 +569,7 @@ impl App {
         }
         self.saved_rev = self.session.doc().rev();
         self.saved_format = self.format();
+        self.on_disk = OnDisk::of(path);
         self.remember_trust(path);
         self.discard_autosave();
         self.save_hint = None;

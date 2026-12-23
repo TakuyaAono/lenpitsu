@@ -132,10 +132,21 @@ pub fn reload() {
 }
 
 fn load() -> FontBook {
-    let added = ADDED.read().unwrap_or_else(|e| e.into_inner()).clone();
+    load_with(ADDED.read().unwrap_or_else(|e| e.into_inner()).clone())
+}
+
+fn load_with(added: Option<PathBuf>) -> FontBook {
     let mut sys = SystemFonts::load();
     if let Some(d) = &added {
         sys.add_dir(d);
+        // Fonts downloaded through Lenpitsu (with the license text next to them) take precedence over fonts
+        // of the same name on this PC. The BIZ UD fonts that come with Windows cannot be embedded in EPUB,
+        // but the Google Fonts version can
+        for e in std::fs::read_dir(d).into_iter().flatten().flatten() {
+            if e.path().join("OFL.txt").is_file() {
+                sys.prefer_dir(&e.path());
+            }
+        }
     }
     FontBook { sys, added, loaded: Default::default(), fallback: Default::default(), families: OnceLock::new() }
 }
@@ -256,6 +267,30 @@ fn coverage(f: &pw_page::Face<'_>) -> (bool, bool) {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// Downloaded fonts take precedence over fonts of the same name on this PC. Fonts added from files do not
+    /// hide those on this PC.
+    #[test]
+    fn fonts_got_from_the_catalog_come_first() {
+        let src = PathBuf::from(std::env::var("WINDIR").unwrap()).join("Fonts/consola.ttf");
+        if !src.is_file() {
+            return;
+        }
+        let root = std::env::temp_dir().join(format!("pw-prefer-{}", std::process::id()));
+        let (got, own) = (root.join("got"), root.join("files"));
+        for d in [&got, &own] {
+            std::fs::create_dir_all(d).unwrap();
+        }
+        std::fs::copy(&src, own.join("a.ttf")).unwrap();
+        let bold = |b: &FontBook| b.get("Consolas", 700).unwrap().font.weight;
+        assert_eq!(bold(&load_with(Some(root.clone()))), 700, "この PC の太字を使う");
+        std::fs::copy(&src, got.join("b.ttf")).unwrap();
+        std::fs::write(got.join("OFL.txt"), "x").unwrap();
+        let b = load_with(Some(root.clone()));
+        assert_eq!(b.get("Consolas", 400).unwrap().font.path, got.join("b.ttf"));
+        assert!(b.family("Consolas").unwrap().added);
+        std::fs::remove_dir_all(&root).unwrap();
+    }
 
     #[test]
     fn finds_families_and_fallbacks() {

@@ -83,6 +83,14 @@ pub fn is_from_catalog(file: &Path) -> bool {
     CATALOG.iter().any(|e| Some(e.id.as_str()) == dir) && file.with_file_name("OFL.txt").is_file()
 }
 
+/// The entry that contains the font of this name (fonts in a set, such as "BIZ UDPMincho", are found by file
+/// name too).
+pub fn entry_for(family: &str) -> Option<&'static Entry> {
+    let name = family.replace(' ', "");
+    let stem = |f: &Remote| file_name(&f.url).split('-').next().unwrap_or_default().eq_ignore_ascii_case(&name);
+    CATALOG.iter().find(|e| e.files.iter().any(stem))
+}
+
 /// Whether it has been downloaded.
 pub fn installed(dir: &Path, e: &Entry) -> bool {
     e.files.iter().all(|f| dir.join(&e.id).join(file_name(&f.url)).is_file())

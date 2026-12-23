@@ -63,6 +63,23 @@ impl SystemFonts {
         self.db.load_fonts_dir(dir);
     }
 
+    /// Removes faces with the same family name as those in `dir` from the other locations (those in `dir` are
+    /// used).
+    pub fn prefer_dir(&mut self, dir: &std::path::Path) {
+        let inside = |i: &fontdb::FaceInfo| matches!(&i.source, fontdb::Source::File(p) if p.starts_with(dir));
+        let names: std::collections::HashSet<String> =
+            self.db.faces().filter(|i| inside(i)).flat_map(|i| i.families.iter().map(|f| f.0.to_lowercase())).collect();
+        let hidden: Vec<fontdb::ID> = self
+            .db
+            .faces()
+            .filter(|i| !inside(i) && i.families.iter().any(|f| names.contains(&f.0.to_lowercase())))
+            .map(|i| i.id)
+            .collect();
+        for id in hidden {
+            self.db.remove_face(id);
+        }
+    }
+
     /// List of faces (their family names, file).
     pub fn faces(&self) -> impl Iterator<Item = (Vec<String>, SystemFont)> {
         self.db.faces().filter_map(|i| {

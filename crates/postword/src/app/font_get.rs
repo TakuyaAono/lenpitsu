@@ -342,7 +342,9 @@ fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: 
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let mut r = ui.new_child(UiBuilder::new().max_rect(right).layout(layout));
     r.spacing_mut().item_spacing.x = 8.0;
-    let on_pc = pw_export::fonts::book().family(&e.name_en).is_some_and(|f| !f.added);
+    let book = pw_export::fonts::book();
+    let on_pc = book.family(&e.name_en).is_some_and(|f| !f.added);
+    let may_embed = book.get(&e.name_en, 400).is_some_and(|l| pw_export::embed::may_embed(&l).epub);
     if let Some(x) = g.getting.get(&e.id) {
         if widgets::button(&mut r, ButtonKind::Normal, &t!("font-get-stop")).clicked() {
             act = Some(Act::Stop(e.id.clone()));
@@ -364,12 +366,16 @@ fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: 
         r.label(theme::note(t!("font-got")).color(theme::INSERT_GREEN));
         let (i, _) = r.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
         Icon::Check.paint(r.painter(), i.min, theme::INSERT_GREEN);
-    } else if on_pc {
+    } else if on_pc && may_embed {
         r.label(theme::note(t!("font-on-pc")));
     } else {
         let text = if error.is_some() { t!("font-get-again") } else { t!("font-get") };
         if widgets::button(&mut r, ButtonKind::Normal, &text).clicked() {
             act = Some(Act::Get(e));
+        }
+        // The version on this PC cannot go into documents, so let the user download one that can
+        if on_pc {
+            r.label(theme::note(t!("font-on-pc")));
         }
     }
     let end = r.min_rect().left() - 16.0;

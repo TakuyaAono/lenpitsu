@@ -360,6 +360,16 @@ fn overwrite_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let mut h = harness(a, scale);
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-overwrite{suffix}.png"));
+    // Changed elsewhere after it was opened
+    std::fs::write(&file, &bytes).unwrap();
+    let mut a = App::new(sample_document(), None);
+    a.set_autosave_root(None);
+    a.open_path(&file);
+    std::fs::write(&file, with_foreign_parts(&bytes)).unwrap();
+    a.save_checked(file.clone(), true, None);
+    let mut h = harness(a, scale);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-overwrite-changed{suffix}.png"));
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
@@ -869,6 +879,20 @@ fn font_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 
 /// The "Choose fonts to include" window, and "Font embedding" in the document settings.
 fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    // Left on "Automatic" (the BIZ UD fonts of this PC cannot be embedded)
+    let mut a = App::new(sample_document(), None);
+    a.set_autosave_root(None);
+    a.set_font_dir(Some(std::env::temp_dir().join("lenpitsu-shots-no-fonts")));
+    let mut h = harness(a, scale);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::USED_FONTS, &ctx);
+    h.run_steps(4);
+    h.get_by_label(&pw_i18n::tr("font-embed-open")).click();
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-embed-get{suffix}.png"));
+    h.get_all_by_label(&pw_i18n::tr("font-embed-get")).next().unwrap().click();
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-get-biz{suffix}.png"));
     let mut doc = sample_document();
     doc.fonts.body = Some("Yu Mincho".into());
     let mut a = App::new(doc, None);

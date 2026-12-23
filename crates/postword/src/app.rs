@@ -73,6 +73,8 @@ pub struct App {
     panels: crate::settings::PanelWidths,
     /// Things in the opened file that overwriting would lose.
     losses: Option<files::Losses>,
+    /// Time and size of the file when it was opened or saved.
+    on_disk: Option<files::OnDisk>,
     /// Asking about an overwrite that would lose something.
     overwrite: Option<files::Overwrite>,
     /// The small table size picker.
@@ -231,6 +233,7 @@ impl App {
             settings_path: None,
             panels: Default::default(),
             losses: None,
+            on_disk: None,
             overwrite: None,
             table_picker: None,
             ruby: None,

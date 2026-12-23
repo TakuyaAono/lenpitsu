@@ -218,3 +218,55 @@ fn proposals_from_another_document_are_refused() {
     assert!(a.ai().editing.is_none() && a.ai().comparing.is_none());
     assert_ne!(propose(&mut a), old);
 }
+
+/// A file changed elsewhere after it was opened or saved is overwritten only after asking.
+#[test]
+fn a_file_changed_elsewhere_is_not_overwritten_silently() {
+    use egui_kittest::kittest::Queryable;
+    let t = Tmp::new("changed");
+    let file = t.0.join("本.epub");
+    app(&t.0).save_to(&file).unwrap();
+    let mut a = app(&t.0);
+    a.open_path(&file);
+    let mut h = egui_kittest::Harness::builder()
+        .with_size(egui::Vec2::new(1280.0, 800.0))
+        .with_context_setup(|ctx| {
+            App::setup_context(ctx);
+        })
+        .build_ui_state(|ui, app: &mut App| app.ui(ui), a);
+    let save = |h: &mut egui_kittest::Harness<'_, App>| {
+        h.state_mut().save_checked(file.clone(), false, None);
+        h.run_steps(3);
+    };
+    let asked = |h: &egui_kittest::Harness<'_, App>| h.query_all_by_label(&pw_i18n::tr("overwrite-changed-title")).next().is_some();
+    // If nothing changed, it does not ask. Nor after our own save
+    for _ in 0..2 {
+        type_one(h.state_mut());
+        save(&mut h);
+        assert!(!asked(&h));
+    }
+    // Changed elsewhere
+    let mut other = app(&t.0);
+    type_one(&mut other);
+    other.save_to(&file).unwrap();
+    let theirs = std::fs::read(&file).unwrap();
+    type_one(h.state_mut());
+    save(&mut h);
+    assert!(asked(&h));
+    assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    h.get_by_label(&pw_i18n::tr("confirm-cancel")).click();
+    h.run_steps(3);
+    assert!(!asked(&h) && h.state().is_dirty());
+    assert_eq!(std::fs::read(&file).unwrap(), theirs);
+    save(&mut h);
+    h.get_by_label(&pw_i18n::tr("overwrite-anyway")).click();
+    h.run_steps(3);
+    assert_ne!(std::fs::read(&file).unwrap(), theirs);
+    assert!(!h.state().is_dirty());
+    save(&mut h);
+    assert!(!asked(&h));
+    // If the file is gone, just write
+    std::fs::remove_file(&file).unwrap();
+    save(&mut h);
+    assert!(!asked(&h) && file.is_file());
+}
