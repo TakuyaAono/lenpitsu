@@ -197,6 +197,15 @@ pub struct Composition {
     pub caret: usize,
 }
 
+/// Where in the text to show.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Reveal {
+    /// The line with the caret, around the middle of the window.
+    Caret,
+    /// This paragraph, at the top of the window.
+    Top(BlockId),
+}
+
 /// The canvas.
 pub struct Canvas {
     fcx: FontContext,
@@ -216,6 +225,11 @@ pub struct Canvas {
     preferred_x: Option<f32>,
     drag_anchor: Option<Position>,
     scroll_to_caret: bool,
+    /// Where to show on the next draw (takes precedence over `scroll_to_caret`). The scroll widget clamps the
+    /// position to the content size of the previous frame, so keep asking for a few frames.
+    reveal: Option<(Reveal, u8)>,
+    /// The range visible in the previous frame (content coordinates).
+    seen: Rect,
     focused: bool,
     request_focus: bool,
     /// A window is on top, so no input is taken.
@@ -310,6 +324,8 @@ impl Canvas {
             preferred_x: None,
             drag_anchor: None,
             scroll_to_caret: false,
+            reveal: None,
+            seen: Rect::NOTHING,
             focused: false,
             request_focus: true,
             suspended: false,
@@ -345,6 +361,7 @@ impl Canvas {
         self.pending_marks = None;
         self.preferred_x = None;
         self.scroll_to_caret = true;
+        self.reveal = None;
     }
 
     /// Places shown with a light indigo background (from the list of fonts in use and so on). `current` gets
@@ -376,6 +393,28 @@ impl Canvas {
 
     pub fn is_focused(&self) -> bool {
         self.focused
+    }
+
+    /// Call while the canvas is not shown (in page view). It then counts as not taking input.
+    pub fn rest(&mut self) {
+        self.focused = false;
+        self.request_focus = true;
+    }
+
+    /// Shows `r` on the next draw.
+    pub fn reveal(&mut self, r: Reveal) {
+        self.reveal = Some((r, 3));
+    }
+
+    /// The paragraph being viewed. The caret position if the caret is visible, otherwise the start of the
+    /// paragraph at the top of the screen.
+    pub fn place_in_view(&self, doc: &Document) -> Position {
+        let caret = self.caret_rect.is_some_and(|r| self.view.intersects(r));
+        let top = || self.geom.iter().find(|g| g.top + g.height > self.seen.top() + 1.0);
+        match top().filter(|g| !caret && doc.block(&g.id).is_some()) {
+            Some(g) => Position::new(g.id.clone(), 0),
+            None => self.sel.focus.clone(),
+        }
     }
 
     /// Display of the composition (`block` is `None` when not composing).
@@ -510,6 +549,24 @@ impl Canvas {
                     egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pw_i18n::tr("canvas-name"))
                 });
                 self.update_accesskit(ui, id, session.doc(), vp);
+                self.seen = vp;
+                if let Some((r, left)) = self.reveal.take() {
+                    if left > 1 {
+                        self.reveal = Some((r.clone(), left - 1));
+                        ui.ctx().request_repaint();
+                    }
+                    self.scroll_to_caret = false;
+                    let at = match &r {
+                        Reveal::Caret => self.caret_rect.map(|r| (r, egui::Align::Center)),
+                        Reveal::Top(id) => self.geom.iter().find(|g| g.id == *id).map(|g| {
+                            let top = rect.top() + g.top - 12.0;
+                            (Rect::from_min_size(pos2(rect.left(), top), vec2(1.0, 1.0)), egui::Align::TOP)
+                        }),
+                    };
+                    if let Some((r, align)) = at {
+                        ui.scroll_to_rect_animation(r, Some(align), egui::style::ScrollAnimation::none());
+                    }
+                }
                 if self.scroll_to_caret {
                     if let Some(r) = self.caret_rect {
                         ui.scroll_to_rect(r.expand(24.0), None);

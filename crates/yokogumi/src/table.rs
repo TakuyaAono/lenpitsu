@@ -238,6 +238,7 @@ impl Sheet<'_> {
             {
                 pg.block_ids.push(id.clone());
             }
+            crate::push_spots(pg, l.para, &l.line, x0 + l.x, py, l.bottom - l.top);
         }
     }
 }
@@ -267,6 +268,7 @@ mod tests {
                 objects: vec![],
                 object_ascent: 0.0,
                 object_descent: 0.0,
+                stops: vec![],
             },
         };
         Sheet {

@@ -145,14 +145,36 @@ fn is_invisible(c: char) -> bool {
 /// Lays out a document. `title` is the title of the pages (PDF information and so on; for a document without
 /// a title, the substitute title used when saving).
 pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> {
-    let fonts = fonts(doc)?;
-    let title = title.to_string();
-    let mut out = match doc.mode {
-        Mode::Yokogaki => yokogaki(doc, &fonts, title),
-        Mode::Genko => genko(doc, &fonts, title),
-    };
-    out.author = doc.meta.author.clone();
+    let mut pages = Vec::new();
+    let mut out = pw_page::Document::default();
+    layout_each(doc, title, &mut |s| {
+        match s {
+            Step::Start(d) => out = d,
+            Step::Page(p) => pages.push(p),
+        }
+        true
+    })?;
+    out.pages = pages;
     Ok(out)
+}
+
+/// What [`layout_each`] passes.
+pub enum Step {
+    /// Only once, at the start. Contains fonts, pictures and so on, but no pages yet.
+    Start(pw_page::Document),
+    /// A finished page (in order from the first).
+    Page(pw_page::Page),
+}
+
+/// Lays out like [`layout`], passing pages as they are finished. Stops when `emit` returns false.
+pub fn layout_each(doc: &Document, title: &str, emit: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
+    let fonts = fonts(doc)?;
+    let base = pw_page::Document { title: title.into(), author: doc.meta.author.clone(), ..Default::default() };
+    match doc.mode {
+        Mode::Yokogaki => yokogaki(doc, &fonts, base, emit),
+        Mode::Genko => genko(doc, &fonts, base, emit),
+    }
+    Ok(())
 }
 
 fn mm(v: f32) -> f32 {
@@ -262,6 +284,8 @@ const SUB_DROP: f32 = 0.14;
 /// Contents of a paragraph.
 struct Content {
     text: String,
+    /// Byte position in `text`, and position in the original paragraph (grapheme number).
+    from: Vec<(usize, usize)>,
     spans: Vec<yk::Span>,
     ruby: Vec<yk::Ruby>,
     objects: Vec<yk::InlineObject>,
@@ -295,7 +319,7 @@ impl Composer<'_> {
     /// Turns ranges with marks into layout ranges (font, size, raising and lowering) and decorations, and
     /// takes out math and furigana. `measure` is the length of the line (wider math is shrunk).
     fn content(&mut self, b: &Block, base: yk::TextStyle, measure: f32) -> Content {
-        let mut out = Content { text: String::new(), spans: Vec::new(), ruby: Vec::new(), objects: Vec::new() };
+        let mut out = Content { text: String::new(), from: Vec::new(), spans: Vec::new(), ruby: Vec::new(), objects: Vec::new() };
         let mut ruby_from = 0;
         for seg in crate::flow::segments(b) {
             let start = out.text.len();
@@ -322,6 +346,15 @@ impl Composer<'_> {
                 }
             }
             let mut text = seg.text.replace('\n', " ");
+            if seg.math.is_some() {
+                out.from.push((start, seg.at));
+            } else {
+                let mut at = start;
+                for (i, g) in pw_model::text::graphemes(&seg.text).into_iter().enumerate() {
+                    out.from.push((at, seg.at + i));
+                    at += g.len();
+                }
+            }
             if let Some((latex, display)) = seg.math {
                 match self.formula(latex, display, size, measure, base, d.link.is_some()) {
                     Some(m) => {
@@ -393,7 +426,7 @@ impl Composer<'_> {
         let object = yk::InlineObject { at: 0, width: w, ascent: h, descent: 0.0, tag: self.objects.len() };
         self.objects.push(Object::Picture(self.images.len(), w, h));
         self.images.push(pw_page::PageImage { data: p.image.clone(), alt: p.alt.clone(), decorative: p.decorative });
-        Content { text: yk::OBJECT.to_string(), spans: Vec::new(), ruby: Vec::new(), objects: vec![object] }
+        Content { text: yk::OBJECT.to_string(), from: vec![(0, 0)], spans: Vec::new(), ruby: Vec::new(), objects: vec![object] }
     }
 
     fn formula(&self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
@@ -562,7 +595,7 @@ fn flow(blocks: &[Block], paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
     out
 }
 
-fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
+fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
     let mut reg = Registry::new(f.book.clone());
     let mincho = reg.add(&f.body.0, "serif");
     let mincho_p = reg.add(&f.body.1, "serif");
@@ -605,6 +638,8 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let mut comp = Composer { fonts: f, reg, decos: Vec::new(), objects: Vec::new(), images: Vec::new() };
     let area = text_area(doc.page_setup(), body_text);
     let blocks = doc.blocks();
+    // Per paragraph ID, a table for finding the original position from the laid-out string
+    let mut origin: HashMap<String, Vec<(usize, usize)>> = HashMap::new();
     let paras = doc
         .blocks()
         .iter()
@@ -656,6 +691,7 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 Some(p) => comp.picture(p, area),
                 None => comp.content(b, style.text, room),
             };
+            origin.insert(b.id.to_string(), c.from);
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
@@ -664,12 +700,20 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let opts = yk::Options::default();
     let Composer { reg, decos, objects, images, .. } = comp;
     let set = reg.set;
-    let pages = yk::layout_flow(&set, &flow, &spec, &opts);
     // Page numbers are 10pt whatever the size of the body text
     let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
-    let mut out = pw_page::Document { title, fonts: reg.page, missing: reg.missing, images, ..Default::default() };
-    for (i, p) in pages.into_iter().enumerate() {
-        let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
+    let out = pw_page::Document { fonts: reg.page, missing: reg.missing, images, ..base };
+    if !emit(Step::Start(out.clone())) {
+        return;
+    }
+    let mut i = 0;
+    yk::layout_flow_each(&set, &flow, &spec, &opts, |p| {
+        let spots = p.spots.iter().map(|s| {
+            let from = &origin[&p.block_ids[s.block]];
+            let offset = source_offset(from, s.at);
+            pw_page::Spot { block: s.block as u32, offset: offset as u32, x: s.x, y: s.y, w: s.width, h: s.height }
+        });
+        let mut pg = pw_page::Page { width: p.width, height: p.height, spots: spots.collect(), items: Vec::new(), block_ids: p.block_ids };
         for c in p.cells {
             pg.items.push(pw_page::Item::Rect {
                 x: c.x,
@@ -701,9 +745,15 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
             let y = (spec.height - spec.margin_bottom + 14.0).min(spec.height - 14.0);
             place_runs(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs, &decos, &out.fonts, &mut pg.items);
         }
-        out.pages.push(pg);
-    }
-    out
+        i += 1;
+        emit(Step::Page(pg))
+    });
+}
+
+/// The position in the original paragraph for byte position `at` of the laid-out string. The start for things
+/// without an original character, such as the space standing in for an empty paragraph.
+fn source_offset(from: &[(usize, usize)], at: usize) -> usize {
+    from.partition_point(|f| f.0 <= at).checked_sub(1).map_or(0, |i| from[i].1)
 }
 
 /// Text shown in the frame of a picture that cannot be shown (a notice and the file name). Placed at the
@@ -729,6 +779,8 @@ fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk
 #[derive(Default)]
 struct GenkoPara {
     text: String,
+    /// Byte position in `text`, and position in the original paragraph (grapheme number).
+    from: Vec<(usize, usize)>,
     fonts: Vec<(std::ops::Range<usize>, String)>,
     ruby: Vec<(std::ops::Range<usize>, String)>,
 }
@@ -748,8 +800,16 @@ fn genko_para(b: &Block) -> GenkoPara {
         }
         match seg.math {
             // Math cannot be typeset on manuscript paper, so show the LaTeX as is
-            Some((latex, _)) => out.text.push_str(latex),
-            None => out.text.extend(seg.text.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT))),
+            Some((latex, _)) => {
+                out.from.push((start, seg.at));
+                out.text.push_str(latex);
+            }
+            None => {
+                for (i, g) in pw_model::text::graphemes(&seg.text).into_iter().enumerate() {
+                    out.from.push((out.text.len(), seg.at + i));
+                    out.text.extend(g.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT)));
+                }
+            }
         }
         for k in &seg.kinds {
             if let MarkKind::Font(f) = k {
@@ -763,7 +823,7 @@ fn genko_para(b: &Block) -> GenkoPara {
     out
 }
 
-fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
+fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
     let spec = GridSpec::default();
     let sources: Vec<GenkoPara> = doc.blocks().iter().map(genko_para).collect();
     let paras: Vec<genko_grid::Paragraph> = sources.iter().map(|s| genko_grid::Paragraph::new(s.text.clone())).collect();
@@ -774,9 +834,38 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let mut reg = Registry::new(f.book.clone());
     let fid = reg.add(&f.body.0, "serif");
     let base = yk::TextStyle { cjk_font: fid, latin_font: fid, size: font_pt };
-    let mut pages = Vec::new();
+    // Decide the fonts to use first (so that pages can be passed in order)
+    let mut pick = |p: &genko_grid::Placement, c: char| {
+        let family = sources[p.para].fonts.iter().find(|(r, _)| r.contains(&p.bytes.start)).map(|x| x.1.as_str());
+        let st = reg.apply(base, family, false);
+        let st = reg.rescue(st, c).unwrap_or(st);
+        if reg.has(st.cjk_font, c) && !c.is_ascii() { st.cjk_font } else { st.latin_font }
+    };
+    let fonts: Vec<[usize; 2]> = laid
+        .placements
+        .iter()
+        .map(|p| {
+            let mut c = p.text.chars();
+            let first = pick(p, c.next().unwrap_or(' '));
+            [first, if p.kind == UnitKind::Pair { c.next().map_or(first, |c| pick(p, c)) } else { first }]
+        })
+        .collect();
+    let out = pw_page::Document { fonts: reg.page, missing: reg.missing, ..head };
+    if !emit(Step::Start(out.clone())) {
+        return;
+    }
     let grid = pw_page::Color(0xc8, 0x55, 0x3d);
     let c = pt(geo.cell_mm);
+    // Paragraphs with furigana, and their runs of characters (the characters are in paragraph order)
+    let ruby: Vec<(usize, &[genko_grid::Placement])> = sources
+        .iter()
+        .enumerate()
+        .filter(|(_, s)| !s.ruby.is_empty())
+        .map(|(i, _)| {
+            let at = |i: usize| laid.placements.partition_point(|p| p.para < i);
+            (i, &laid.placements[at(i)..at(i + 1)])
+        })
+        .collect();
     for page in 0..laid.page_count {
         let mut pg = pw_page::Page { width: pt(geo.paper.width_mm), height: pt(geo.paper.height_mm), ..Default::default() };
         for line in 0..u32::from(spec.lines_per_page) {
@@ -785,7 +874,9 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 pg.items.push(pw_page::Item::Rect { x: pt(x), y: pt(y), w: c, h: c, stroke: Some((grid, 0.45)), fill: None });
             }
         }
-        for p in laid.placements.iter().filter(|p| p.page == page) {
+        let on_page = laid.placements.partition_point(|p| p.page < page)..laid.placements.partition_point(|p| p.page <= page);
+        for at in on_page {
+            let p = &laid.placements[at];
             let id = doc.blocks()[p.para].id.to_string();
             if pg.block_ids.last() != Some(&id) {
                 pg.block_ids.push(id);
@@ -798,27 +889,31 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 let y = if p.position == SlotPosition::Shared { y + geo.cell_mm * 0.35 } else { y };
                 vec![(p.text.clone(), y)]
             };
-            let family = sources[p.para].fonts.iter().find(|(r, _)| r.contains(&p.bytes.start)).map(|x| x.1.clone());
-            for (text, y) in cells {
+            let offset = source_offset(&sources[p.para].from, p.bytes.start);
+            pg.spots.extend(cells.iter().enumerate().map(|(i, (_, y))| pw_page::Spot {
+                block: pg.block_ids.len() as u32 - 1,
+                offset: (offset + i) as u32,
+                x: pt(x),
+                y: pt(*y),
+                w: c,
+                h: c,
+            }));
+            for (i, (text, y)) in cells.into_iter().enumerate() {
                 let tcy = p.kind == UnitKind::Tcy;
                 let fs = if tcy { font_pt * 0.9 } else { font_pt };
-                let mut st = reg.apply(base, family.as_deref(), false);
-                let first = text.chars().next().unwrap_or(' ');
-                if let Some(other) = reg.rescue(st, first) {
-                    st = other;
-                }
-                let font = if reg.has(st.cjk_font, first) && !first.is_ascii() { st.cjk_font } else { st.latin_font };
-                pg.items.push(pw_page::Item::Cell(pw_page::cell(font, &reg.page[font], (pt(x), pt(y), c), fs, &text, tcy)));
+                let font = fonts[at][i];
+                pg.items.push(pw_page::Item::Cell(pw_page::cell(font, &out.fonts[font], (pt(x), pt(y), c), fs, &text, tcy)));
             }
         }
-        for (i, s) in sources.iter().enumerate() {
-            for (range, rt) in &s.ruby {
-                genko_ruby(&laid, &geo, i, page, range, rt, &reg.page[fid], fid, &mut pg.items);
+        for (i, chars) in ruby.iter().filter(|(_, c)| c.iter().any(|p| p.page == page)) {
+            for (range, rt) in &sources[*i].ruby {
+                genko_ruby(&laid, chars, &geo, page, range, rt, &out.fonts[fid], fid, &mut pg.items);
             }
         }
-        pages.push(pg);
+        if !emit(Step::Page(pg)) {
+            return;
+        }
     }
-    pw_page::Document { title, fonts: reg.page, missing: reg.missing, pages, ..Default::default() }
 }
 
 /// Furigana on manuscript paper. Placed in the space to the right of the cells (between lines), aligned with
@@ -827,8 +922,8 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
 #[allow(clippy::too_many_arguments)]
 fn genko_ruby(
     laid: &genko_grid::GridLayout,
+    chars: &[genko_grid::Placement],
     geo: &Geometry,
-    para: usize,
     page: u32,
     range: &std::ops::Range<usize>,
     reading: &str,
@@ -836,7 +931,7 @@ fn genko_ruby(
     font_id: usize,
     out: &mut Vec<pw_page::Item>,
 ) {
-    let base: Vec<_> = laid.placements.iter().filter(|p| p.para == para && p.bytes.start < range.end && range.start < p.bytes.end).collect();
+    let base: Vec<_> = chars.iter().filter(|p| p.bytes.start < range.end && range.start < p.bytes.end).collect();
     let chars: Vec<&str> = pw_model::text::graphemes(reading);
     let (total, mut done) = (base.len().max(1), 0);
     let mut i = 0;
@@ -1162,6 +1257,44 @@ mod tests {
                 d.mode = mode;
                 std::fs::write(format!("{dir}/{name}.png"), pw_page::render_png(&layout(&d, "T").unwrap(), 0, 110.0).unwrap()).unwrap();
             }
+        }
+    }
+
+    /// The original position can be found from the place of a character (furigana, math, empty paragraphs,
+    /// manuscript paper).
+    #[cfg(windows)]
+    #[test]
+    fn places_on_the_page_lead_back_to_the_text() {
+        let mut d = marked(&[("式は $x+1$ と、漢字、終わり。", vec![]), ("", vec![]), ("次の\n行", vec![])]);
+        let id = d.blocks()[0].id.clone();
+        let len = d.blocks()[0].len();
+        for mode in [Mode::Yokogaki, Mode::Genko] {
+            d.mode = mode;
+            let out = layout(&d, "t").unwrap();
+            let p = &out.pages[0];
+            let vertical = mode == Mode::Genko;
+            // Every place refers to a position within the paragraph
+            let of = |b: usize| {
+                let id = d.blocks()[b].id.as_str();
+                p.spots.iter().filter(move |s| p.block_ids[s.block as usize] == id)
+            };
+            assert!(of(0).all(|s| (s.offset as usize) < len), "{mode:?}");
+            let seen: std::collections::BTreeSet<u32> = of(0).map(|s| s.offset).collect();
+            assert!(seen.len() >= len - 2, "{mode:?} {seen:?}");
+            // Pressing the top left of a character gives the position before it; pressing after the last
+            // character gives the end of the paragraph
+            for s in of(0).filter(|s| s.w > 1.0 && s.h > 1.0) {
+                let (b, o) = p.hit(s.x + 0.3, s.y + 0.3, vertical).unwrap();
+                assert_eq!((b, o), (id.as_str(), s.offset as usize), "{mode:?}");
+            }
+            // An empty paragraph gives the start
+            if !vertical {
+                assert_eq!(of(1).map(|s| s.offset).collect::<Vec<_>>(), [0]);
+            }
+            assert_eq!(of(2).map(|s| s.offset as usize).max(), Some(d.blocks()[2].len() - 1));
+            let last = of(0).max_by_key(|s| s.offset).unwrap();
+            let end = if vertical { (last.x + 1.0, last.y + last.h * 0.9) } else { (last.x + last.w + 5.0, last.y + 1.0) };
+            assert_eq!(p.hit(end.0, end.1, vertical).unwrap().1, len, "{mode:?}");
         }
     }
 }

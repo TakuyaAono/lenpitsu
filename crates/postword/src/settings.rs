@@ -12,8 +12,18 @@ pub struct Settings {
     /// Tag of the UI language (`ja`, `en` and so on). `None` follows the display language of Windows.
     pub language: Option<String>,
     pub panels: PanelWidths,
+    pub pages: PagePrefs,
     /// Font categories chosen by the user (by English family name).
     pub font_classes: BTreeMap<String, FontClass>,
+}
+
+/// The way of viewing "See as pages".
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PagePrefs {
+    /// Spreads (if false, one page at a time).
+    pub spread: bool,
+    /// Show the whole page (if false, fit the width).
+    pub whole: bool,
 }
 
 /// A font category the user checked and chose.
@@ -49,6 +59,7 @@ impl Settings {
         Self {
             language: table.get("language").and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty()),
             panels: PanelWidths { outline: width(&table, "outline"), right: width(&table, "right") },
+            pages: PagePrefs { spread: flag(&table, "spread"), whole: flag(&table, "whole") },
             font_classes: classes(&table),
         }
     }
@@ -83,6 +94,17 @@ impl Settings {
         if !panels.is_empty() {
             table.insert("panels".into(), toml::Value::Table(panels));
         }
+        let mut pages = table.remove("pages").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
+        for (key, on) in [("spread", self.pages.spread), ("whole", self.pages.whole)] {
+            if on {
+                pages.insert(key.into(), toml::Value::Boolean(true));
+            } else {
+                pages.remove(key);
+            }
+        }
+        if !pages.is_empty() {
+            table.insert("pages".into(), toml::Value::Table(pages));
+        }
         if self.font_classes.is_empty() {
             table.remove("font_classes");
         } else {
@@ -107,6 +129,11 @@ fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
         _ => None,
     })
     .collect()
+}
+
+/// On/off values of "See as pages".
+fn flag(table: &toml::Table, key: &str) -> bool {
+    table.get("pages").and_then(|p| p.get(key)).and_then(|v| v.as_bool()).unwrap_or(false)
 }
 
 /// Remembered widths. Strange values count as none.

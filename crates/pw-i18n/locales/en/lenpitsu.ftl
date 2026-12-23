@@ -309,6 +309,8 @@ status-paragraphs = { $count ->
    *[other] { $count } paragraphs
 }
 status-mode-yokogaki = Horizontal (writing view)
+status-mode-pages = Horizontal (page view)
+status-mode-pages-genko = Manuscript paper (page view)
 status-saved = Saved: { $file }
 status-unsaved-changes = Unsaved changes: { $file }
 status-never-saved = Not saved yet
@@ -1028,3 +1030,39 @@ file-exported-pictures = { $count ->
     [one] One picture that cannot be shown was exported as an empty frame
    *[other] { $count } pictures that cannot be shown were exported as empty frames
 }
+
+# Page view
+page-view-back = Back to writing
+page-view-paper = { $name } { $side ->
+    [portrait] portrait
+   *[landscape] landscape
+}
+page-view-of = / { $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+}
+page-view-one = One page
+page-view-two = Two pages
+page-view-fit = Fit width
+page-view-whole = Whole page
+page-view-prev = Previous page
+page-view-next = Next page
+page-view-go = Go to page (Ctrl+G)
+page-view-page = Page { $page }
+page-view-read-only = You cannot write here. Double-click the place you want to change.
+page-view-holes = { $count ->
+    [one] 1 picture cannot be shown (page { $page }).
+   *[other] { $count } pictures cannot be shown (first on page { $page }).
+}
+page-view-holes-go = Go to that page
+page-view-making = Making pages… ({ $count } so far)
+page-view-waiting = { $count ->
+    [one] 1 waiting suggestion is not shown on these pages.
+   *[other] { $count } waiting suggestions are not shown on these pages.
+}
+page-view-waiting-go = See suggestions
+page-view-reflow = These pages show how it looks in print and PDF.
+page-view-reflow-go = Document settings
+page-view-failed = The pages could not be made.
+page-view-save-failed = The page view choice could not be saved: { $error }
+only-in-writing = Available in the writing view.

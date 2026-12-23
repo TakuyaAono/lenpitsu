@@ -294,6 +294,8 @@ fn first_family(style: &str) -> Option<String> {
 
 /// A run of characters with the same marks.
 pub(crate) struct Segment<'a> {
+    /// Starting position (grapheme number).
+    pub at: usize,
     pub text: String,
     /// The marks applied (from the outside, in the order of [`order`]). Does not include furigana and math.
     pub kinds: Vec<&'a MarkKind>,
@@ -337,6 +339,7 @@ pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
                 _ => None,
             });
             Segment {
+                at: a,
                 text: g[a..z].concat(),
                 kinds,
                 math: if g[a].starts_with(OBJECT) { b.math_at(a) } else { None },

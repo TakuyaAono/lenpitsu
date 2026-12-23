@@ -302,6 +302,8 @@ proposal-apply-failed = 提案を入れられない: { $error }
 status-chars = { $count } 字
 status-paragraphs = { $count } 段落
 status-mode-yokogaki = 横書き（書く画面）
+status-mode-pages = 横書き（ページで見る）
+status-mode-pages-genko = 原稿用紙（ページで見る）
 status-saved = 保存済み: { $file }
 status-unsaved-changes = 未保存の変更あり: { $file }
 status-never-saved = まだ保存していない
@@ -956,3 +958,33 @@ picture-not-in-table = 表の中には、画像を入れられません。
 picture-spoken = 画像: { $alt }
 picture-spoken-none = 画像（説明なし）
 file-exported-pictures = 表示できない画像 { $count } 枚は、枠だけを書き出しました
+
+# See as pages
+page-view-back = 書く画面に戻る
+page-view-paper = { $name } { $side ->
+    [portrait] 縦
+   *[landscape] 横
+}
+page-view-of = / { $count } ページ
+page-view-one = 1 ページ
+page-view-two = 見開き
+page-view-fit = 幅に合わせる
+page-view-whole = 全体を見る
+page-view-prev = 前のページ
+page-view-next = 次のページ
+page-view-go = ページ番号（Ctrl+G）
+page-view-page = { $page } ページ目
+page-view-read-only = ここでは書けません。直したい所をダブルクリックしてください。
+page-view-holes = 表示できない画像が { $count } 枚あります（{ $count ->
+    [1] { $page } ページ
+   *[other] 最初は { $page } ページ
+}）。
+page-view-holes-go = そのページへ
+page-view-making = ページを作っています（{ $count } ページまで）
+page-view-waiting = 承認待ちの提案 { $count } 件は、このページに入っていません。
+page-view-waiting-go = 提案を見る
+page-view-reflow = ここに出るのは、印刷と PDF の見え方です。
+page-view-reflow-go = 文書の設定
+page-view-failed = ページを作れませんでした。
+page-view-save-failed = ページの見方を設定に残せない: { $error }
+only-in-writing = 書く画面で使えます。

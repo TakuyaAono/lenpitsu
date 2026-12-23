@@ -270,6 +270,31 @@ pub struct Page {
     pub objects: Vec<PlacedObject>,
     /// IDs of the paragraphs on this page.
     pub block_ids: Vec<String>,
+    /// Places of characters (without list marks and ruby).
+    pub spots: Vec<Spot>,
+}
+
+/// The place of one character on the page (for finding the character at a point pressed on screen).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// Paragraph (number in [`Page::block_ids`]).
+    pub block: usize,
+    /// Position in the string of the paragraph (bytes).
+    pub at: usize,
+    pub x: f32,
+    pub width: f32,
+    /// Top and height of the line.
+    pub y: f32,
+    pub height: f32,
+}
+
+/// The place of one character in the line.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Stop {
+    /// Position in the string of the paragraph (bytes).
+    pub at: usize,
+    pub x: f32,
+    pub width: f32,
 }
 
 /// Layout result of one line (also used for tests and checking).
@@ -293,6 +318,8 @@ pub struct Line {
     /// Largest height and depth of the things in the line.
     pub object_ascent: f32,
     pub object_descent: f32,
+    /// Place of a character (x is the distance from the start of the line).
+    pub stops: Vec<Stop>,
 }
 
 // ---------------------------------------------------------------------------
@@ -873,6 +900,7 @@ fn set_line(
         objects: Vec::new(),
         object_ascent: 0.0,
         object_descent: 0.0,
+        stops: Vec::new(),
     };
     if s >= e {
         return line;
@@ -960,6 +988,11 @@ fn set_line(
     let mut x = units[s].aki_before;
     for k in s..e {
         let u = &units[k];
+        if u.base.is_empty() {
+            push_stops(&mut line.stops, u, x);
+        } else {
+            u.base.iter().for_each(|(at, b)| push_stops(&mut line.stops, b, x + at));
+        }
         if u.first == Class::Space {
             let w = spaces.iter().find(|sp| sp.0 == k).map(|sp| sp.1).unwrap_or(u.width);
             // Place spaces as glyphs too (so that words do not run together on text extraction)
@@ -994,6 +1027,26 @@ fn set_line(
 
 fn place(glyphs: &[ShapedGlyph], x: f32) -> Vec<PlacedGlyph> {
     glyphs.iter().map(|g| PlacedGlyph { id: g.id, x: x + g.x, text: g.text.clone(), advance: g.advance }).collect()
+}
+
+/// Adds the places of the characters when the unit `u` is placed at `x`.
+fn push_stops(stops: &mut Vec<Stop>, u: &Unit, x: f32) {
+    let first = stops.len();
+    let mut at = u.bytes.start;
+    for g in u.glyphs.iter().filter(|g| !g.text.is_empty()) {
+        let left = if stops.len() == first { x } else { x + g.x };
+        if let Some(prev) = stops[first..].last_mut() {
+            prev.width = left - prev.x;
+        }
+        stops.push(Stop { at, x: left, width: 0.0 });
+        at += g.text.len();
+    }
+    if stops.len() == first {
+        stops.push(Stop { at, x, width: 0.0 });
+    }
+    if let Some(last) = stops.last_mut() {
+        last.width = x + u.width - last.x;
+    }
 }
 
 /// Adds glyphs of the text to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced
@@ -1035,6 +1088,7 @@ pub fn layout_paragraph(fonts: &FontSet, para: &Paragraph, measure: f32, opts: &
             objects: Vec::new(),
             object_ascent: 0.0,
             object_descent: 0.0,
+            stops: vec![Stop { at: 0, x: 0.0, width: 0.0 }],
         }];
     }
     let glues: Vec<Glue> = units.windows(2).map(|w| glue_between(&w[0], &w[1])).collect();
@@ -1137,6 +1191,16 @@ pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
     layout_paragraph(fonts, &para, f32::MAX / 4.0, &Options::default())[0].width
 }
 
+/// Adds the places of the characters of a line to the list of the page. Call it after adding the ID of the
+/// paragraph to the page.
+fn push_spots(pg: &mut Page, para: &Paragraph, line: &Line, x0: f32, y: f32, height: f32) {
+    if para.id.is_none() {
+        return;
+    }
+    let block = pg.block_ids.len() - 1;
+    pg.spots.extend(line.stops.iter().map(|s| Spot { block, at: s.at, x: x0 + s.x, width: s.width, y, height }));
+}
+
 /// Something stacked vertically.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Flow {
@@ -1158,7 +1222,19 @@ pub fn layout(fonts: &FontSet, paras: &[Paragraph], page: &PageSpec, opts: &Opti
 
 /// Lays out a sequence of paragraphs and tables and divides it into pages.
 pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Options) -> Vec<Page> {
-    let blocks: Vec<Built> = flow
+    let mut pages = Vec::new();
+    layout_flow_each(fonts, flow, page, opts, |p| {
+        pages.push(p);
+        true
+    });
+    pages
+}
+
+/// Lays out like [`layout_flow`] and passes pages one at a time as they are finished. Stops when `emit`
+/// returns false.
+pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Options, mut emit: impl FnMut(Page) -> bool) {
+    // A heading is placed by looking at the height of the next thing, so proceed while laying out one ahead
+    let mut blocks = flow
         .iter()
         .map(|f| match f {
             Flow::Paragraph(p) => {
@@ -1166,14 +1242,20 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
             }
             Flow::Table(t) => Built::Table(t, t.sheet(fonts, page.measure(), opts)),
         })
-        .collect();
+        .peekable();
     let bottom = page.height - page.margin_bottom;
     let new_page = || Page { width: page.width, height: page.height, ..Page::default() };
     let mut pages = vec![new_page()];
     let mut y = page.margin_top;
     let mut at_top = true;
-    for (bi, built) in blocks.iter().enumerate() {
-        let (p, lines) = match built {
+    while let Some(built) = blocks.next() {
+        // Pass on the finished pages (the last one still receives more)
+        while pages.len() > 1 {
+            if !emit(pages.remove(0)) {
+                return;
+            }
+        }
+        let (p, lines) = match &built {
             Built::Lines(p, lines) => (*p, lines),
             Built::Table(t, sheet) => {
                 if !at_top {
@@ -1194,7 +1276,7 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
                 // A line grows taller by the things in it (display math, pictures)
                 let tall = |l: &Line, st: &ParaStyle| st.line_height.max(l.object_ascent + l.object_descent);
                 let mut h: f32 = lines.iter().map(|l| tall(l, st)).sum();
-                h += match blocks.get(bi + 1) {
+                h += match blocks.peek() {
                     Some(Built::Lines(np, nl)) => {
                         st.space_after + np.style.space_before + nl.iter().take(2).map(|l| tall(l, &np.style)).sum::<f32>()
                     }
@@ -1235,13 +1317,18 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
                 pg.runs.extend(place_line(fonts, &ml[0], st, opts, mx, y, at_top).runs);
             }
             push_objects(pg, p, &placed.objects);
+            push_spots(pg, p, line, x0, y, placed.height);
             pg.runs.extend(placed.runs);
             y += placed.height;
             at_top = false;
         }
         y += st.space_after;
     }
-    pages
+    for p in pages {
+        if !emit(p) {
+            return;
+        }
+    }
 }
 
 #[cfg(test)]

@@ -27,6 +27,7 @@ mod font_use;
 pub mod fonts;
 mod math;
 mod recover;
+mod page_view;
 mod picture;
 mod ruby;
 mod settings_window;
@@ -47,6 +48,9 @@ pub struct App {
     session: Session,
     canvas: Canvas,
     canvas_fonts: Option<fonts::Used>,
+    /// "See as pages" (`None` in the writing view).
+    page_view: Option<page_view::PageView>,
+    page_prefs: crate::settings::PagePrefs,
     ribbon: Ribbon,
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
@@ -203,6 +207,8 @@ impl App {
             session: Session::new(doc),
             canvas,
             canvas_fonts: None,
+            page_view: None,
+            page_prefs: Default::default(),
             ribbon: Ribbon::new(),
             #[cfg(windows)]
             ime,
@@ -437,7 +443,9 @@ impl App {
         use crate::ai::PanelAction;
         if let PanelAction::Jump(id) = &a {
             let doc = self.session.doc();
-            if doc.block(id).is_some() {
+            if let Some(v) = self.page_view.as_mut().filter(|_| doc.block(id).is_some()) {
+                v.go_to(id.clone());
+            } else if doc.block(id).is_some() {
                 self.canvas
                     .set_selection(doc, Selection::caret(Position::new(id.clone(), 0)));
                 self.canvas.focus();
@@ -557,7 +565,12 @@ impl App {
         let dirty = self.is_dirty();
         let doc = self.session.doc();
         let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
-        let zoom = self.canvas.zoom();
+        let zoom = self.page_view.as_ref().map_or(self.canvas.zoom(), |v| v.zoom());
+        let mode = match (&self.page_view, doc.mode) {
+            (None, _) => t!("status-mode-yokogaki"),
+            (Some(_), pw_model::Mode::Yokogaki) => t!("status-mode-pages"),
+            (Some(_), pw_model::Mode::Genko) => t!("status-mode-pages-genko"),
+        };
         let msg = self.message.as_ref().and_then(|(m, t, warn)| {
             (self.start.elapsed().as_secs_f64() - t < 6.0).then(|| (m.clone(), *warn))
         });
@@ -570,7 +583,7 @@ impl App {
                     ui.separator();
                     ui.label(small(t!("status-paragraphs", count = doc.blocks().len())));
                     ui.separator();
-                    ui.label(small(t!("status-mode-yokogaki")));
+                    ui.label(small(mode));
                     ui.separator();
                     ui.label(small(self.ime_status.text()));
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -603,6 +616,7 @@ impl App {
         // Left: outline (moves the caret to the clicked heading; unrelated to switching ribbon tabs)
         if self.show_outline {
             let mut jump = None;
+            let here = self.page_view.as_ref().and_then(|v| v.heading(self.session.doc()));
             let edge = t!("outline-edge");
             let panel = SidePanel {
                 id: "pw-outline",
@@ -628,10 +642,14 @@ impl App {
                                 let label = b.label();
                                 let t = if label.is_empty() { empty.as_str() } else { label.as_ref() };
                                 let size = if l == 1 { 13.5 } else { 12.5 };
-                                if ui
-                                    .add(egui::Button::new(RichText::new(t).size(size)).frame(false))
-                                    .clicked()
-                                {
+                                let back = ui.painter().add(egui::Shape::Noop);
+                                let r = ui.add(egui::Button::new(RichText::new(t).size(size)).frame(false));
+                                if here.as_ref() == Some(&b.id) {
+                                    // Heading of the page being viewed
+                                    let area = r.rect.expand2(egui::vec2(6.0, 1.0));
+                                    ui.painter().set(back, egui::Shape::rect_filled(area, theme::RADIUS, theme::AI_TINT));
+                                }
+                                if r.clicked() {
                                     jump = Some(b.id.clone());
                                 }
                             });
@@ -650,7 +668,9 @@ impl App {
                 self.save_panel_widths();
                 self.canvas.focus();
             }
-            if let Some(id) = jump {
+            if let Some(v) = self.page_view.as_mut().filter(|_| jump.is_some()) {
+                jump.into_iter().for_each(|id| v.go_to(id));
+            } else if let Some(id) = jump {
                 let doc = self.session.doc();
                 self.canvas
                     .set_selection(doc, Selection::caret(Position::new(id, 0)));
@@ -692,6 +712,10 @@ impl App {
             .frame(egui::Frame::new())
             .show(ui, |ui| {
                 view = ui.max_rect();
+                if self.page_view.is_some() {
+                    self.page_view_body(ui);
+                    return;
+                }
                 let now = self.now_ms();
                 let busy = self.busy_block(now);
                 let doc = self.session.doc();
@@ -727,8 +751,10 @@ impl App {
                     self.ai_action(a);
                 }
             });
-        self.table_bar(ui.ctx(), view);
-        self.picture_bar(ui.ctx(), view);
+        if self.page_view.is_none() {
+            self.table_bar(ui.ctx(), view);
+            self.picture_bar(ui.ctx(), view);
+        }
 
         if let Some(c) = clicked {
             self.commit_ime();
@@ -825,7 +851,8 @@ impl App {
                 i.events.retain(|e| !matches!(e, egui::Event::Text(_)));
             }
         });
-        let text_edit_focused = !self.canvas.is_focused() && ctx.memory(|m| m.focused().is_some());
+        // There is no canvas in page view, so only check whether the focus is in the number box and the like
+        let text_edit_focused = if self.page_view.is_some() { ctx.text_edit_focused() } else { !self.canvas.is_focused() && ctx.memory(|m| m.focused().is_some()) };
         let mut list: Vec<_> = command::COMMANDS
             .iter()
             .filter_map(|c| c.shortcut.map(|s| (c.id, s)))
@@ -878,6 +905,9 @@ impl App {
             checked,
             why: None,
         };
+        if self.page_view.is_some() && edits_text(c) {
+            return CmdState { enabled: false, checked: false, why: Some("only-in-writing") };
+        }
         match c {
             ids::UNDO => CmdState {
                 enabled: self.session.can_undo(),
@@ -914,7 +944,8 @@ impl App {
             },
             ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT => on(false),
             ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
-            ids::VIEW_EDIT => on(true),
+            ids::VIEW_EDIT => on(self.page_view.is_none()),
+            ids::VIEW_PAGE => on(self.page_view.is_some()),
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
             ids::USED_FONTS => on(self.fonts_shown()),
@@ -1053,6 +1084,24 @@ impl App {
                 if !self.paste_files_command() {
                     ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
                 }
+                return;
+            }
+            ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 if self.page_view.is_some() => {
+                if let Some(v) = &mut self.page_view {
+                    v.set_zoom(match c {
+                        ids::ZOOM_IN => v.zoom() + 0.1,
+                        ids::ZOOM_OUT => v.zoom() - 0.1,
+                        _ => 1.0,
+                    });
+                }
+                return;
+            }
+            ids::VIEW_EDIT => {
+                self.close_page_view(None);
+                return;
+            }
+            ids::VIEW_PAGE => {
+                self.open_page_view(ctx);
                 return;
             }
             ids::ZOOM_IN => {
@@ -1209,6 +1258,37 @@ impl App {
             self.canvas.set_selection(self.session.doc(), s);
         }
     }
+}
+
+/// Commands that change the text (or use its selection). Not available in page view.
+fn edits_text(c: CommandId) -> bool {
+    matches!(
+        c,
+        ids::PASTE
+            | ids::CUT
+            | ids::COPY
+            | ids::SELECT_ALL
+            | ids::HOME_FONT
+            | ids::BOLD
+            | ids::ITALIC
+            | ids::UNDERLINE
+            | ids::STRIKE
+            | ids::SUPERSCRIPT
+            | ids::SUBSCRIPT
+            | ids::BULLETS
+            | ids::NUMBERING
+            | ids::INDENT_LESS
+            | ids::INDENT_MORE
+            | ids::STYLE_BODY
+            | ids::HEADING1
+            | ids::HEADING2
+            | ids::HEADING3
+            | ids::INSERT_TABLE
+            | ids::INSERT_IMAGE
+            | ids::INSERT_MATH
+            | ids::INSERT_RUBY
+            | ids::AI_PROTECT
+    )
 }
 
 /// State of Japanese input (shown in the status bar. Held as a kind, not as text, so that it can be shown

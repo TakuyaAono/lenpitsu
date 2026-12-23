@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, SLANT};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, Page, SLANT};
 
 struct Outline(PathBuilder);
 
@@ -91,7 +91,11 @@ fn picture(bytes: &[u8], need: u32) -> Option<Pixmap> {
 
 /// Draws one page. `dpi` is the resolution (at 72, 1pt = 1px).
 pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
-    let pg = doc.pages.get(page)?;
+    render_one(doc, doc.pages.get(page)?, dpi)
+}
+
+/// Draws page `pg` with the fonts and images of `doc`.
+pub fn render_one(doc: &Document, pg: &Page, dpi: f32) -> Option<Pixmap> {
     let scale = dpi / 72.0;
     let mut pm = Pixmap::new((pg.width * scale).ceil() as u32, (pg.height * scale).ceil() as u32)?;
     pm.fill(tiny_skia::Color::WHITE);

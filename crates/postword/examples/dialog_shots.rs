@@ -449,6 +449,117 @@ fn picture_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// "See as pages".
+fn page_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::ids;
+    use pw_i18n::tr;
+    use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mode, Picture};
+    let ja = lang == "ja";
+    let texts: [(u8, &str); 9] = if ja {
+        [
+            (1, "夏の図書室だより"),
+            (0, "夏休みのあいだも、図書室は月曜と木曜に開いています。涼しい部屋で、ゆっくり本を選んでください。"),
+            (2, "夏休みの貸し出し"),
+            (0, "夏休みの前には、一人五冊まで本を借りられます。借りる本は、図書館の入り口の台で受け付けます。混み合うのは昼休みなので、急がない人は放課後に来てください。"),
+            (2, "おすすめの本"),
+            (0, "図鑑と冒険の本から先になくなり、詩集は最後まで残っていました。去年いちばん多く借りられたのは、星座の図鑑です。今年は同じ図鑑を三冊に増やしました。"),
+            (0, "北の海を行く船の話も、高い学年の人に人気があります。物語の棚の、上から二段目にまとめてあります。"),
+            (2, "返す日"),
+            (0, "読み終えた本は、次に待っている人のために、早めに返してください。返す日は、八月三十一日の夕方までです。"),
+        ]
+    } else {
+        [
+            (1, "Summer library news"),
+            (0, "The library stays open on Mondays and Thursdays during the holidays. Take your time and choose a book in a cool room."),
+            (2, "Borrowing over the summer"),
+            (0, "You can borrow up to five books before the holidays. Bring them to the desk by the door. Lunch breaks are busy, so come after school if you are not in a hurry."),
+            (2, "Books we recommend"),
+            (0, "Field guides and adventure stories go first; poetry is usually left until the end. Last year the most borrowed book was a guide to the stars, so we now have three copies."),
+            (0, "Stories about ships in the northern sea are popular with older students. They are on the second shelf from the top."),
+            (2, "When to return"),
+            (0, "Please return books early for the next reader. The last day is the afternoon of August 31."),
+        ]
+    };
+    for name in ["", "-spread", "-spread-genko", "-genko", "-waiting", "-reflow", "-holes", "-typed", "-small"] {
+        let genko = name.ends_with("genko");
+        if genko && !ja {
+            continue;
+        }
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let mut blocks = Vec::new();
+        for turn in 0..3 {
+            for (level, t) in &texts[if turn == 0 { 0 } else { 2 }..] {
+                let kind = if *level == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*level) };
+                blocks.push(m.new_block(BlockAttrs::new(kind), t));
+                if *level == 0 && !genko {
+                    blocks.push(m.new_block(BlockAttrs::new(kind), t));
+                }
+            }
+        }
+        if name == "-holes" {
+            let p = Picture::new(pw_export::images::image_data("map.svg", None, b"<svg/>".to_vec()), 600);
+            blocks.insert(3, m.new_block(BlockAttrs::picture(p), ""));
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.title = texts[0].1.into();
+        if genko {
+            doc.mode = Mode::Genko;
+        }
+        let mut app = App::new(doc.clone(), None);
+        app.replace_document(doc, None);
+        app.set_autosave_root(None);
+        if name == "-waiting" {
+            let (session, ai) = app.session_and_ai();
+            let ids: Vec<_> = session.doc().blocks().iter().take(3).map(|b| b.id.clone()).collect();
+            for id in ids {
+                let rev = session.doc().rev();
+                let edit = Edit::block(id, EditKind::InsertAfter, "提案の文。");
+                ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![edit], "", "", 0).expect("提案");
+            }
+        }
+        if name == "-reflow" {
+            app.set_reflow_only(true);
+        }
+        let mut h = harness(app, scale);
+        if name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.run_steps(3);
+        h.state_mut().ribbon_mut().set_active_tab("view");
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::VIEW_PAGE, &ctx);
+        let wait = |h: &mut Harness<'static, App>| {
+            for _ in 0..400 {
+                h.run_steps(2);
+                if h.state().pages_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            h.run_steps(3);
+        };
+        wait(&mut h);
+        if name.starts_with("-spread") {
+            h.get_by_label(&tr("page-view-two")).click();
+            h.run_steps(2);
+            // Hidden away when space is tight
+            if let Some(n) = h.query_by_label(&tr("page-view-whole")) {
+                n.click();
+            }
+            wait(&mut h);
+        }
+        if !name.contains("genko") && name != "-holes" {
+            h.key_press(egui::Key::PageDown);
+            wait(&mut h);
+        }
+        if name == "-typed" {
+            h.event(egui::Event::Text("あ".into()));
+            h.run_steps(3);
+        }
+        save(&mut h, dir, &format!("{lang}-pages{name}{suffix}.png"));
+    }
+}
+
 fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     let ja = lang == "ja";
@@ -686,6 +797,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("picture") {
                 picture_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("pages") {
+                page_shots(&dir, lang, scale, suffix);
+            }
             if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
                 ribbon_shots(&dir, lang);
             }
@@ -694,7 +808,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

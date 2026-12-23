@@ -129,5 +129,8 @@ pub fn apply(ctx: &egui::Context) {
     v.widgets.noninteractive.bg_stroke = egui::Stroke::new(1.0, RULE);
     v.hyperlink_color = AI_BLUE;
     style.spacing.item_spacing = egui::vec2(6.0, 4.0);
+    // Stop at the end without bouncing (as in other Windows applications. Even when a position is specified,
+    // the bounce pulls it back based on the height of the contents in the previous frame)
+    style.spacing.scroll.kinetic.rubber_band = false;
     ctx.set_global_style(style);
 }

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use yokogumi::{Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
+use yokogumi::{Flow, Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
 
 fn font() -> Option<FontSet> {
     let path = std::env::var("YOKOGUMI_TEST_FONT").unwrap_or_else(|_| "C:/Windows/Fonts/BIZ-UDMinchoM.ttc".into());
@@ -111,4 +111,40 @@ fn styles_inside_a_ruby_base() {
     let base: Vec<_> = lines[0].runs.iter().filter(|r| r.baseline >= 0.0).collect();
     assert!(base.iter().any(|r| r.font == other && r.tag == 3 && r.glyphs.len() == 1), "{base:?}");
     assert!(base.iter().any(|r| r.font == 0 && r.glyphs.len() == 2));
+}
+
+#[test]
+fn every_character_has_a_place() {
+    let Some(fonts) = font() else { return };
+    let mut p = plain("夏休みの本「図鑑」は word と、漢字。");
+    p.id = Some("p".into());
+    let at = p.text.find("漢字").unwrap();
+    p.ruby = vec![yokogumi::Ruby { base: at..at + 6, text: "かんじ".into() }];
+    let page = yokogumi::PageSpec { width: 140.0, height: 300.0, margin_top: 10.0, margin_bottom: 10.0, margin_left: 20.0, margin_right: 20.0 };
+    let pages = yokogumi::layout(&fonts, std::slice::from_ref(&p), &page, &Options::default());
+    let spots = &pages[0].spots;
+    // The characters in a line are lined up from the left without gaps
+    for w in spots.windows(2).filter(|w| w[0].y == w[1].y) {
+        assert!(w[0].at < w[1].at && w[0].x + w[0].width <= w[1].x + 0.01, "{w:?}");
+    }
+    // Every character has a place, except spaces at the start of a line
+    for (i, c) in p.text.char_indices().filter(|(_, c)| *c != ' ') {
+        assert!(spots.iter().any(|s| s.at == i), "{i} {c}");
+    }
+    assert!(spots.iter().all(|s| s.block == 0 && s.width >= 0.0 && s.height > 0.0));
+    assert!(spots.last().unwrap().y > spots[0].y);
+}
+
+#[test]
+fn pages_can_be_taken_one_by_one() {
+    let Some(fonts) = font() else { return };
+    let flow: Vec<Flow> = (0..40).map(|_| Flow::Paragraph(plain("一行の文。"))).collect();
+    let page = yokogumi::PageSpec { width: 200.0, height: 100.0, margin_top: 10.0, margin_bottom: 10.0, margin_left: 10.0, margin_right: 10.0 };
+    let all = yokogumi::layout_flow(&fonts, &flow, &page, &Options::default());
+    let mut some = Vec::new();
+    yokogumi::layout_flow_each(&fonts, &flow, &page, &Options::default(), |p| {
+        some.push(p);
+        some.len() < 3
+    });
+    assert_eq!(some, all[..3]);
 }

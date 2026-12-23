@@ -28,6 +28,10 @@ pub enum Icon {
     /// Previous, next.
     Up,
     Down,
+    Left,
+    Right,
+    /// Notice.
+    Info,
     Portrait,
     Landscape,
     /// Pages with a fixed layout (2 pages).
@@ -39,8 +43,8 @@ pub enum Icon {
 impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
-            Icon::Check | Icon::Warn | Icon::Error => vec2(14.0, 14.0),
-            Icon::Close | Icon::Up | Icon::Down => vec2(12.0, 12.0),
+            Icon::Check | Icon::Warn | Icon::Error | Icon::Info => vec2(14.0, 14.0),
+            Icon::Close | Icon::Up | Icon::Down | Icon::Left | Icon::Right => vec2(12.0, 12.0),
             Icon::Folded | Icon::Unfolded => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
             Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
@@ -86,6 +90,17 @@ impl Icon {
             }
             Icon::Down => {
                 p.line(vec![pt(2.0, 4.0), pt(6.0, 8.0), pt(10.0, 4.0)], Stroke::new(1.5, color));
+            }
+            Icon::Left => {
+                p.line(vec![pt(8.0, 2.0), pt(4.0, 6.0), pt(8.0, 10.0)], Stroke::new(1.5, color));
+            }
+            Icon::Right => {
+                p.line(vec![pt(4.0, 2.0), pt(8.0, 6.0), pt(4.0, 10.0)], Stroke::new(1.5, color));
+            }
+            Icon::Info => {
+                p.circle_stroke(pt(7.0, 7.0), 6.0, Stroke::new(1.4, color));
+                line((7.0, 3.3), (7.0, 4.8), 1.5);
+                line((7.0, 6.5), (7.0, 10.5), 1.5);
             }
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
@@ -162,6 +177,27 @@ pub fn small_button(ui: &mut Ui, text: &str) -> Response {
 /// Width of [`small_button`].
 pub fn small_button_width(ui: &Ui, text: &str) -> f32 {
     text_width(ui, text, 14.0) + 24.0
+}
+
+/// [`small_button`] with a mark and text. Without `text`, only the mark (`name` is the name for screen
+/// readers).
+pub fn small_icon_button(ui: &mut Ui, icon: Icon, text: Option<&str>, name: &str) -> Response {
+    let w = text.map_or(theme::CONTROL_HEIGHT, |t| small_icon_button_width(ui, t));
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    paint_button(ui, rect, &resp, true, ButtonKind::Normal, "");
+    let x = if text.is_some() { rect.left() + 12.0 } else { rect.center().x - icon.size().x / 2.0 };
+    icon.paint(ui.painter(), pos2(x, rect.center().y - icon.size().y / 2.0), theme::INK);
+    if let Some(t) = text {
+        let at = pos2(x + icon.size().x + 6.0, rect.center().y);
+        ui.painter().text(at, Align2::LEFT_CENTER, t, egui::FontId::proportional(14.0), theme::INK);
+    }
+    resp
+}
+
+/// Width of [`small_icon_button`] with a mark and text.
+pub fn small_icon_button_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, 14.0) + 12.0 + 6.0 + 24.0
 }
 
 /// A check box without its name shown (the name is only for screen readers; for when the text of the name is
@@ -282,12 +318,16 @@ pub(crate) fn track_keyboard(ctx: &egui::Context, opened: bool) {
 
 /// A button with only a mark ("Close" of a dialog). `name` is the name for screen readers.
 pub fn icon_button(ui: &mut Ui, icon: Icon, name: &str) -> Response {
-    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), Sense::click());
-    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
-    if resp.hovered() {
+    icon_button_enabled(ui, true, icon, name)
+}
+
+pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, name: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(vec2(32.0, 32.0), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, name));
+    if enabled && resp.hovered() {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
     }
-    icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, theme::INK_SOFT);
+    icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, if enabled { theme::INK_SOFT } else { theme::RULE_STRONG });
     if resp.has_focus() {
         focus_ring(ui, rect.shrink(2.0));
     }
@@ -663,6 +703,11 @@ pub fn segmented_enabled(
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
     segmented_widths(ui, &vec![width / items.len() as f32; items.len()], selected, items, enabled)
+}
+
+/// Width of [`segmented_fit`].
+pub fn segmented_fit_width(ui: &Ui, items: &[&str]) -> f32 {
+    items.iter().map(|t| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil() + 20.0).sum()
 }
 
 /// [`segmented`] with widths following the length of the text. If `selected` is out of range, it looks as if

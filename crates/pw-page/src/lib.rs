@@ -19,7 +19,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 pub use pdf::write_pdf;
-pub use raster::{decode_png, render_line, render_page, render_png};
+pub use raster::{decode_png, render_line, render_one, render_page, render_png};
 pub use license::{Embedding, License};
 pub use xhtml::{epub_fonts, font_subset, font_file, local_names, to_frame_pages};
 
@@ -230,6 +230,39 @@ pub struct Page {
     pub items: Vec<Item>,
     /// IDs of the text blocks on this page.
     pub block_ids: Vec<String>,
+    /// Places of the characters of the text (in layout order). Used to find the character at a point pressed
+    /// on screen.
+    pub spots: Vec<Spot>,
+}
+
+/// The place on the page of one character of the text.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Spot {
+    /// Paragraph (number in [`Page::block_ids`]).
+    pub block: u32,
+    /// Position in the paragraph (grapheme number).
+    pub offset: u32,
+    pub x: f32,
+    pub y: f32,
+    pub w: f32,
+    pub h: f32,
+}
+
+impl Page {
+    /// Paragraph ID and position of the character closest to `(x, y)`. `None` for a page without characters.
+    /// `vertical` means vertical writing (pressing the second half of a character returns the position before
+    /// the next one).
+    pub fn hit(&self, x: f32, y: f32, vertical: bool) -> Option<(&str, usize)> {
+        // Prefer one whose line contains the point, and otherwise choose the closest
+        let far = |a: f32, from: f32, len: f32| (from - a).max(a - from - len).max(0.0);
+        let key = |s: &Spot| {
+            let (dx, dy) = (far(x, s.x, s.w), far(y, s.y, s.h));
+            if vertical { (dx, dy) } else { (dy, dx) }
+        };
+        let s = self.spots.iter().min_by(|a, b| key(a).partial_cmp(&key(b)).unwrap_or(std::cmp::Ordering::Equal))?;
+        let after = if vertical { y > s.y + s.h / 2.0 } else { x > s.x + s.w / 2.0 };
+        Some((self.block_ids.get(s.block as usize)?, s.offset as usize + usize::from(after)))
+    }
 }
 
 /// Document.

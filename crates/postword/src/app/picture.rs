@@ -167,7 +167,11 @@ impl App {
     /// Files being dragged in. Shows a line at the insertion point while dragging, and inserts on release.
     pub(super) fn picture_drop(&mut self, ctx: &egui::Context) {
         let (hovered, dropped) = ctx.input(|i| (i.raw.hovered_files.clone(), i.raw.dropped_files.clone()));
-        let blocked = self.dialog_open() || self.popup_open();
+        if let Some(v) = self.page_view.as_mut().filter(|_| !dropped.is_empty()) {
+            v.refuse();
+            return;
+        }
+        let blocked = self.dialog_open() || self.popup_open() || self.page_view.is_some();
         let could = |p: &Path| p.extension().is_some_and(|e| EXTENSIONS.iter().any(|x| e.eq_ignore_ascii_case(x)));
         let show = !hovered.is_empty() && !blocked && self.session.doc().mode == Mode::Yokogaki && hovered.iter().any(|f| f.path.as_deref().is_none_or(could));
         let at = (show || !dropped.is_empty()).then(|| self.drag_point(ctx)).flatten();

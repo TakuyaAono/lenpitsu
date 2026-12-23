@@ -3,6 +3,8 @@
 ## 0.3.0 (unreleased)
 
 - Added a `tag` to things placed in lines (`InlineObject`), and their places are given in `Page::objects` (in table cells too)
+- Finished pages can be received one at a time (`layout_flow_each`)
+- The places of characters can be looked up (`Page::spots`, `Line::stops`)
 - Paragraphs can be centered (`ParaStyle::center`)
 
 ## 0.2.0 (unreleased)

@@ -85,6 +85,7 @@ impl App {
         let s = path.as_deref().map(Settings::load_from).unwrap_or_default();
         self.panels = s.panels;
         self.font_classes = s.font_classes;
+        self.page_prefs = s.pages;
         self.settings_path = path;
     }
 
@@ -119,6 +120,16 @@ impl App {
             && let Err(e) = self.update_settings(|s| s.panels = panels)
         {
             self.notify(t!("panel-width-save-failed", error = e.to_string()));
+        }
+    }
+
+    /// Keeps the way of viewing "See as pages".
+    pub(super) fn save_page_prefs(&mut self) {
+        let pages = self.page_prefs;
+        if self.settings_path.is_some()
+            && let Err(e) = self.update_settings(|s| s.pages = pages)
+        {
+            self.notify(t!("page-view-save-failed", error = e.to_string()));
         }
     }
 

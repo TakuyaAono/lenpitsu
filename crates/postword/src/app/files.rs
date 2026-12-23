@@ -259,6 +259,8 @@ impl App {
         doc.meta.title_from_file = doc.meta.title.is_empty();
         self.canvas = Canvas::new(&doc);
         self.canvas_fonts = None;
+        // Always start in the writing view when opening
+        self.page_view = None;
         self.font_panel = None;
         self.session = Session::new(doc);
         self.check_missing_fonts();
