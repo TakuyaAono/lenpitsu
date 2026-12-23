@@ -14,7 +14,8 @@ the layout rules of [MathML Core](https://www.w3.org/TR/mathml-core/).
 - Operator names (`\sin` `\log` `\lim` `\det` `\operatorname{...}`)
 - Stretchy delimiters (`\left( ... \right)`), matrices (`matrix` `pmatrix` `bmatrix` `vmatrix` `cases` and so on)
 - The same spacing as TeX, by kind of atom (ordinary, operator, binary, relation, opening, closing, punctuation)
-- `\text{...}`, explicit spaces (`\,` `\;` `\quad` and so on)
+- Accents above and below characters (`\hat` `\bar` `\vec` `\tilde` `\dot` `\overline` `\underline` and so on)
+- `\text{...}` (Japanese and so on can be typeset by passing a font for words with `MathFont::with_text_font`), explicit spaces (`\,` `\;` `\quad` and so on)
 
 The output is a sequence of glyph IDs and positions (`MathBox`); it does not draw or make PDF.
 
@@ -29,11 +30,29 @@ for item in &b.items {
 }
 ```
 
+## Simple notation
+
+A notation for people who do not know LaTeX, readable as typed (based on [AsciiMath](https://asciimath.org/)).
+`parse_simple` returns the same syntax tree as for LaTeX, and `simple_to_latex` and `latex_to_simple` convert between the two
+(for LaTeX that cannot be written in the simple notation, `latex_to_simple` returns `None`).
+
+| Simple notation | LaTeX |
+| --- | --- |
+| `1/2` | `\frac{1}{2}` |
+| `(a+b)/c` | `\frac{a+b}{c}` |
+| `sqrt(x)` | `\sqrt{x}` |
+| `sum_(i=0)^n i` | `\sum_{i=0}^{n}i` |
+| `alpha <= beta` | `\alpha \leq \beta` |
+| `vec(x)` | `\vec{x}` |
+| `[[a,b],[c,d]]` | `\begin{bmatrix} a & b \\ c & d \end{bmatrix}` |
+
+There are three differences from AsciiMath. A run of Japanese is read as one word. Full-width alphanumerics and symbols are read the same as half-width ones.
+Unclosed brackets, and formulas without a denominator or script, are errors instead of being turned into something (the kind is `ErrorKind`, the place is `at`).
+
 ## What it cannot do yet
 
-- Accents (`\hat` `\bar` `\vec`), braces above and below (`\overbrace`), `\overline`
+- Braces above and below (`\overbrace` and so on)
 - Horizontally stretching glyphs (long arrows and so on), `\stackrel`, `\substack`
-- Drawing characters missing from the math font (Japanese and so on; the caller has to use another font)
 - Kerning of the MATH table (tucking in scripts), `ssty` (glyphs for scripts)
 - Breaking a formula in the middle of a line
 

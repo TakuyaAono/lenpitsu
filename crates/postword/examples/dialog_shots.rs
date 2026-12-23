@@ -682,6 +682,7 @@ fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let cases: &[(&str, &str, Option<&str>, Option<&str>)] = &[
         ("", "x = (-b +- sqrt(b^2 - 4ac))/(2a)", None, None),
         ("-empty", "", None, None),
+        ("-small", "x = (-b +- sqrt(b^2 - 4ac))/(2a)", None, None),
         ("-error", " + (a", Some(r"x=\frac{a}{b}"), Some("math-group-brackets")),
         ("-word", word, None, Some("math-group-greek")),
         ("-latex", "", Some(old), Some("math-group-relations")),
@@ -701,6 +702,9 @@ fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         let mut a = App::new(doc, None);
         a.set_autosave_root(None);
         let mut h = harness(a, scale);
+        if *name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
         h.run_steps(3);
         let doc = h.state().session().doc().clone();
         let at = |i| pw_model::Position::new(id.clone(), i);
