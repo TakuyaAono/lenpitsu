@@ -106,9 +106,6 @@ impl App {
             pw_ui::fonts::install_ui_font(ctx);
         }
         self.title_changed = true;
-        if self.path.is_none() && self.session.doc().meta.title.is_empty() {
-            self.title = t!("untitled");
-        }
         saved.map_err(|e| t!("language-save-failed", error = e.to_string()))
     }
 

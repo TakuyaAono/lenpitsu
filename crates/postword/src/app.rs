@@ -33,9 +33,6 @@ pub struct App {
     ime: Option<pw_canvas::ImeBridge>,
     ime_status: ImeStatus,
     title: String,
-    /// The title was taken from the file name (saving under another name changes the title too). False if the
-    /// author set the title.
-    title_from_file: bool,
     show_outline: bool,
     show_proposals: bool,
     /// The copy being changed in the "Document settings" window (only while open).
@@ -142,8 +139,7 @@ impl App {
             #[cfg(windows)]
             ime,
             ime_status,
-            title: t!("untitled"),
-            title_from_file: true,
+            title: pw_export::UNTITLED.into(),
             show_outline: true,
             show_proposals: false,
             doc_settings: None,
@@ -176,7 +172,8 @@ impl App {
             message: None,
             log: None,
         };
-        app.title_from_file = app.session.doc().meta.title.is_empty();
+        let meta = &mut app.session.doc_for_ops().meta;
+        meta.title_from_file = meta.title.is_empty();
         app.saved_rev = saved_rev;
         app.autosaved_rev = saved_rev;
         app.ai_seen_rev = saved_rev;
@@ -329,6 +326,7 @@ impl App {
         let rev = self.session.doc().rev();
         if rev != self.ai_seen_rev {
             self.ai_seen_rev = rev;
+            self.sync_title();
             self.ai.refresh(self.session.doc());
         }
     }
@@ -365,11 +363,11 @@ impl App {
     }
 
     /// The pending change for the paragraph with the caret, or else the first pending change.
-    fn current_pending(&self) -> Option<(String, usize, pw_model::BlockId)> {
+    fn current_pending(&self) -> Option<(String, usize, Option<pw_model::BlockId>)> {
         let list = self.ai.pending_edits();
         let caret = &self.canvas.selection().focus.block;
         list.iter()
-            .find(|(_, _, b)| b == caret)
+            .find(|(_, _, b)| b.as_ref() == Some(caret))
             .cloned()
             .or_else(|| list.first().cloned())
     }
@@ -384,7 +382,20 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some()
+        self.pending.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some()
+    }
+
+    /// Window that compares a rewrite side by side. Closing it returns to the text.
+    fn compare_window(&mut self, ctx: &egui::Context) {
+        if self.ai.comparing.is_none() || self.pending.is_some() {
+            return;
+        }
+        if let Some(a) = self.ai.compare_window(ctx) {
+            self.ai_action(a);
+        }
+        if self.ai.comparing.is_none() {
+            self.canvas.focus();
+        }
     }
 
     /// The screen of one frame.
@@ -470,7 +481,9 @@ impl App {
         // Left: outline (moves the caret to the clicked heading; unrelated to switching ribbon tabs)
         if self.show_outline {
             let mut jump = None;
-            egui::Panel::left("pw-outline")
+            // The width shrinks to fit the contents, so remember it per UI language (so that it does not stay
+            // narrow when the language is switched back)
+            egui::Panel::left(format!("pw-outline-{}", pw_i18n::language()))
                 .default_size(220.0)
                 .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::same(10)))
                 .show(ui, |ui| {
@@ -522,9 +535,6 @@ impl App {
                 self.ai_action(a);
             }
         }
-        if let Some(a) = self.ai.compare_window(ui.ctx()) {
-            self.ai_action(a);
-        }
         // Center: text
         egui::CentralPanel::default()
             .frame(egui::Frame::new())
@@ -564,6 +574,7 @@ impl App {
             }
         }
 
+        self.compare_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
@@ -867,7 +878,7 @@ impl App {
                 let caret = doc.index_of(&sel.focus.block).unwrap_or(0);
                 let mut targets: Vec<(usize, pw_model::BlockId)> = list
                     .into_iter()
-                    .filter_map(|(_, _, b)| doc.index_of(&b).map(|i| (i, b)))
+                    .filter_map(|(_, _, b)| b.and_then(|b| doc.index_of(&b).map(|i| (i, b))))
                     .collect();
                 targets.sort_by_key(|t| t.0);
                 targets.dedup_by_key(|t| t.0);

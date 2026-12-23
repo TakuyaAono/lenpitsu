@@ -455,3 +455,24 @@ fn revert_only_ai_transactions() {
     assert!(matches!(s.revert_where(is_pr1, 40), Err(RevertError::Conflict(_))));
     assert_eq!(s.doc().plain_text(), "人がAI の文\n二人の文");
 }
+
+/// Title changes can be undone and redone too. A title a person set in between is not overwritten.
+#[test]
+fn title_op_undoes_without_overwriting_a_human_title() {
+    let mut s = Session::new(Document::new());
+    s.doc_for_ops().meta.title = "甲".into();
+    s.doc_for_ops().meta.title_from_file = true;
+    let op = s.doc().set_title_op("春の記録");
+    s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 0).unwrap();
+    assert_eq!(s.doc().meta.title, "春の記録");
+    assert!(!s.doc().meta.title_from_file);
+    s.undo().unwrap();
+    assert_eq!((s.doc().meta.title.as_str(), s.doc().meta.title_from_file), ("甲", true));
+    // Redo works even if the save location changed and the title from the file name with it
+    s.doc_for_ops().meta.title = "乙".into();
+    s.redo().unwrap();
+    assert_eq!(s.doc().meta.title, "春の記録");
+    s.doc_for_ops().meta.title = "人が付けた題名".into();
+    s.undo().unwrap();
+    assert_eq!(s.doc().meta.title, "人が付けた題名");
+}

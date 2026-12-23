@@ -293,7 +293,7 @@ fn list_documents_shows_the_saved_path() {
     };
     let first = list(&mut h);
     assert!(first.contains("path: (not saved)"), "{first}");
-    // A document without a title is passed as having no title, not as "Untitled" in the UI language (text
+    // A document without a title is passed as having no title, not as the temporary "NewDocument" (text
     // passed to the AI is English)
     assert!(first.contains("title: (none)"), "{first}");
     let dir = std::env::temp_dir().join(format!("pw-ai-path-{}", std::process::id()));
@@ -354,4 +354,95 @@ fn pending_proposal_is_confirmed_before_leaving_document() {
     assert_eq!(h.state().ai().queue.pending_count(), 0);
     assert_eq!(h.state().session().doc().plain_text(), "");
     assert!(!h.state().needs_confirm());
+}
+
+/// The AI proposes a title. Once accepted it becomes the title, and for an unsaved document the initial file
+/// name too. Ctrl+Z reverts it.
+#[test]
+fn title_proposal_becomes_the_first_file_name() {
+    use postword::Export;
+    let mut h = harness();
+    let t = client(&h, |c| async move {
+        let r = c
+            .call_tool(call("propose_title", serde_json::json!({"doc_id": "doc-1", "title": "連筆の使い方: 入門", "reason": "内容から"})))
+            .await
+            .unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    h.get_by_label("#1 題名");
+    assert_eq!(h.state().export_name(Export::Pdf), "NewDocument.pdf");
+    // It does not appear in the text, so the only "Accept" is in the panel
+    h.get_by_label("承認").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().meta.title, "連筆の使い方: 入門");
+    assert_eq!(h.state().export_name(Export::Pdf), "連筆の使い方： 入門.pdf");
+    assert!(h.state().is_dirty());
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().meta.title, "");
+    assert_eq!(h.state().export_name(Export::Pdf), "NewDocument.pdf");
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+}
+
+/// An accepted title does not change when saving under another name. Undoing it goes back to following the
+/// current file name.
+#[test]
+fn accepted_title_survives_saving_and_undo_follows_the_file() {
+    let dir = std::env::temp_dir().join(format!("pw-ai-title-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness();
+    assert!(h.state_mut().save_as(&dir.join("甲.epub"), true));
+    h.run_steps(2);
+    let (session, ai) = h.state_mut().session_and_ai();
+    let rev = session.doc().rev();
+    let edit = vec![pw_core::Edit::title("春の記録")];
+    ai.queue
+        .propose(session, pw_core::AiPolicy::Auto, pw_core::DeleteGuard::default(), "c#1", rev, edit, "", "", 0)
+        .unwrap();
+    h.run_steps(2);
+    assert!(h.state_mut().save_as(&dir.join("乙.epub"), true));
+    assert_eq!(h.state().session().doc().meta.title, "春の記録");
+    h.state_mut().canvas_mut().focus();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().meta.title, "乙", "取り消しても前のファイル名「甲」には戻さない");
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// Window that compares a rewrite side by side: while open, no input reaches the text. Closing with Esc keeps
+/// the proposal, and Enter accepts it.
+#[test]
+fn compare_window_accepts_from_the_keyboard() {
+    let mut h = harness();
+    let new = "まったく別の言い方に書き換えた提案です。";
+    let (session, ai) = h.state_mut().session_and_ai();
+    let (rev, id) = (session.doc().rev(), session.doc().blocks()[1].id.clone());
+    let edit = vec![pw_core::Edit::block(id, pw_core::EditKind::Replace, new)];
+    ai.queue
+        .propose(session, ai.policy, pw_core::DeleteGuard::default(), "Claude Desktop#1", rev, edit, "書き直す", "読みやすく", 0)
+        .unwrap();
+    ai.arrived = true;
+    h.run_steps(3);
+    let before = h.state().session().doc().plain_text();
+    let open = |h: &mut Harness<'static, App>| {
+        h.get_by_label("並べて見る").click();
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "書き換えを並べて見る");
+    };
+    open(&mut h);
+    h.event(egui::Event::Text("漏れ".into()));
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().ai().comparing.is_none());
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+    assert_eq!(h.state().session().doc().plain_text(), before);
+    open(&mut h);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert!(h.state().ai().comparing.is_none());
+    assert_eq!(h.state().session().doc().blocks()[1].text(), new);
 }

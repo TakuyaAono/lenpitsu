@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 
 use pw_canvas::Canvas;
 use pw_core::AiPolicy;
+use pw_export::UNTITLED;
 use pw_model::{Document, Session};
 use pw_ui::theme;
 
@@ -105,8 +106,41 @@ pub(super) fn title_is_from_file(title: &str, manifest: Option<&pw_export::AppMa
     let Some(m) = manifest else { return false };
     m.title_from_file.unwrap_or_else(|| {
         let stem = path.and_then(Path::file_stem).map(|s| s.to_string_lossy());
-        stem.is_some_and(|s| s == title) || ["ja", "en"].iter().any(|l| crate::lang::untitled_for(l) == title)
+        // 「無題」 and "Untitled" are temporary titles set by versions up to 2026-12-22
+        stem.is_some_and(|s| s == title) || ["無題", "Untitled", UNTITLED].contains(&title)
     })
+}
+
+/// Turns a title into a form usable as a Windows file name (characters not allowed become full-width ones or
+/// `_`).
+fn file_stem_for(title: &str) -> String {
+    let s: String = title
+        .chars()
+        .map(|c| match c {
+            '\\' => '＼',
+            '/' => '／',
+            ':' => '：',
+            '*' => '＊',
+            '?' => '？',
+            '"' => '”',
+            '<' => '＜',
+            '>' => '＞',
+            '|' => '｜',
+            c if c.is_control() => '_',
+            c => c,
+        })
+        .take(120)
+        .collect();
+    let s = s.trim().trim_end_matches(['.', ' ']);
+    let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
+    let numbered = |p: &str| base.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
+    if s.is_empty() {
+        UNTITLED.into()
+    } else if ["CON", "PRN", "AUX", "NUL"].contains(&base.as_str()) || numbered("COM") || numbered("LPT") {
+        format!("_{s}")
+    } else {
+        s.to_string()
+    }
 }
 
 /// Whether they are the same file (regardless of case and notation).
@@ -159,7 +193,7 @@ impl App {
     }
 
     /// Replaces the document (new, open). Proposals are discarded.
-    pub fn replace_document(&mut self, doc: Document, path: Option<PathBuf>) {
+    pub fn replace_document(&mut self, mut doc: Document, path: Option<PathBuf>) {
         // Delete the autosave of the discarded document too
         self.discard_autosave();
         self.save_hint = None;
@@ -168,8 +202,8 @@ impl App {
             .and_then(|p| p.file_stem())
             .map(|s| s.to_string_lossy().to_string())
             .or_else(|| (!doc.meta.title.is_empty()).then(|| doc.meta.title.clone()))
-            .unwrap_or_else(|| t!("untitled"));
-        self.title_from_file = doc.meta.title.is_empty();
+            .unwrap_or_else(|| UNTITLED.into());
+        doc.meta.title_from_file = doc.meta.title.is_empty();
         self.canvas = Canvas::new(&doc);
         self.session = Session::new(doc);
         self.layout_cache = pw_export::LayoutCache::default();
@@ -253,7 +287,7 @@ impl App {
                 let policy = l.manifest.as_ref().and_then(|m| m.ai_policy.as_deref()).and_then(policy_from);
                 let from_file = title_is_from_file(&l.doc.meta.title, l.manifest.as_ref(), Some(path));
                 self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
-                self.title_from_file = from_file;
+                self.session.doc_for_ops().meta.title_from_file = from_file;
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
@@ -282,7 +316,7 @@ impl App {
             (Some(p), false) => (p.clone(), self.reflow_only),
             _ => {
                 let request = crate::save_dialog::Request {
-                    file_name: format!("{}.epub", self.title),
+                    file_name: format!("{}.epub", file_stem_for(&self.title)),
                     dir: self.save_hint.as_ref().or(self.path.as_ref()).and_then(|h| h.parent()).map(Path::to_path_buf),
                     reflow_only: self.reflow_only,
                     parent: self.hwnd,
@@ -333,7 +367,7 @@ impl App {
         // For a document whose title the author did not set, uses the destination file name as the title.
         // Saving under another name changes the title too (a title set by the author does not change).
         let before = (self.title.clone(), self.session.doc().meta.title.clone());
-        if self.title_from_file
+        if self.session.doc().meta.title_from_file
             && let Some(stem) = path.file_stem()
         {
             self.title = stem.to_string_lossy().to_string();
@@ -352,9 +386,42 @@ impl App {
         Ok(())
     }
 
+    /// Whether the document has a name (it has a file, or a title was set).
+    fn is_named(&self) -> bool {
+        self.path.is_some() || self.title != UNTITLED
+    }
+
+    /// The file name first shown in the export dialog. EPUB gets a mark of its form so that it can be told
+    /// from the original document (the same in every UI language).
+    pub fn export_name(&self, form: Export) -> String {
+        let mark = match form {
+            Export::EpubFixed if self.is_named() => "-fixed",
+            Export::EpubReflow if self.is_named() => "-reflow",
+            _ => "",
+        };
+        format!("{}{mark}.{}", file_stem_for(&self.title), form.extension())
+    }
+
+    /// Matches the file name and the window title after the title changed through undo or an AI proposal.
+    pub(super) fn sync_title(&mut self) {
+        let stem = self.path.as_deref().and_then(Path::file_stem).map(|s| s.to_string_lossy().to_string());
+        let meta = &mut self.session.doc_for_ops().meta;
+        match stem {
+            // A title restored by undo may be the previous file name
+            Some(s) if meta.title_from_file => meta.title = s,
+            Some(_) => {}
+            None if self.save_hint.is_none() => {
+                let title = if meta.title.is_empty() { UNTITLED.to_string() } else { meta.title.clone() };
+                self.title_changed |= title != self.title;
+                self.title = title;
+            }
+            None => {}
+        }
+    }
+
     fn export_dialog(&mut self, form: Export) {
         let ext = form.extension();
-        let mut d = self.file_dialog(form.filter_name(), ext).set_file_name(format!("{}.{ext}", self.title));
+        let mut d = self.file_dialog(form.filter_name(), ext).set_file_name(self.export_name(form));
         if let Some(dir) = self.path.as_deref().and_then(Path::parent) {
             d = d.set_directory(dir);
         }
@@ -372,6 +439,9 @@ impl App {
             return Err(t!("file-export-onto-self"));
         }
         let title = match self.session.doc().meta.title.as_str() {
+            // For a document without a name, use the name of the exported file as the title (do not leave
+            // "NewDocument" as the title)
+            "" if !self.is_named() => path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
             "" => self.title.clone(),
             s => s.to_string(),
         };
@@ -383,7 +453,7 @@ impl App {
                 let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
                 pw_export::save_fixed(self.session.doc_for_ops(), &opts)?
             }
-            Export::EpubReflow => self.serialize_as(true, false)?,
+            Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
         write_atomic(path, &bytes).map_err(|e| e.to_string())
     }
@@ -392,20 +462,21 @@ impl App {
     /// the reflowable version. Otherwise includes the author's layout version too (laid out again only if the
     /// text changed).
     fn serialize(&mut self, draft: bool) -> Result<Vec<u8>, String> {
-        self.serialize_as(self.reflow_only, draft)
+        self.serialize_as(self.reflow_only, draft, UNTITLED.into())
     }
 
-    fn serialize_as(&mut self, reflow_only: bool, draft: bool) -> Result<Vec<u8>, String> {
+    fn serialize_as(&mut self, reflow_only: bool, draft: bool, untitled: String) -> Result<Vec<u8>, String> {
         let opts = pw_export::SaveOptions {
             app_version: env!("CARGO_PKG_VERSION").into(),
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
             reflow_only,
             draft,
-            title_from_file: self.title_from_file,
-            untitled: crate::lang::untitled_for(&self.session.doc().meta.language),
+            title_from_file: self.session.doc().meta.title_from_file,
+            untitled,
         };
+        let named = self.is_named();
         let doc = self.session.doc_for_ops();
-        if doc.meta.title.is_empty() && self.title != t!("untitled") {
+        if doc.meta.title.is_empty() && named {
             doc.meta.title = self.title.clone();
         }
         pw_export::save_with(doc, &opts, &mut self.layout_cache)
@@ -562,3 +633,18 @@ impl App {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn titles_become_usable_file_names() {
+        assert_eq!(file_stem_for("春の記録"), "春の記録");
+        assert_eq!(file_stem_for("A/B: なぜ?"), "A／B： なぜ？");
+        assert_eq!(file_stem_for("終わり... "), "終わり");
+        assert_eq!(file_stem_for("con"), "_con");
+        assert_eq!(file_stem_for("COM1.txt"), "_COM1.txt");
+        assert_eq!(file_stem_for("Company"), "Company");
+        assert_eq!(file_stem_for(" . "), UNTITLED);
+    }
+}

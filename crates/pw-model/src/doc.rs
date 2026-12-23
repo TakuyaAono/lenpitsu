@@ -24,11 +24,41 @@ pub enum Mode {
 #[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Metadata {
     pub title: String,
+    /// The title follows the file name (the author has not set one).
+    pub title_from_file: bool,
     pub author: String,
     /// Identifier of the document (`dc:identifier` of the EPUB, `urn:uuid:…`). Created at the first save.
     pub identifier: String,
     /// Language (BCP 47; the default is `ja`).
     pub language: String,
+}
+
+impl Metadata {
+    /// The title and how it was set.
+    pub fn title_state(&self) -> TitleState {
+        TitleState { text: self.title.clone(), from_file: self.title_from_file }
+    }
+}
+
+/// The title, and how it was set.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct TitleState {
+    pub text: String,
+    /// Follows the file name.
+    pub from_file: bool,
+}
+
+impl TitleState {
+    /// A title set by the author (or by an accepted AI proposal).
+    pub fn authored(text: impl Into<String>) -> Self {
+        Self { text: text.into(), from_file: false }
+    }
+
+    /// Whether it is the same title. While following the file name, it counts as the same even if the text
+    /// changes with the save location.
+    pub fn same(&self, other: &Self) -> bool {
+        self.from_file == other.from_file && (self.from_file || self.text == other.text)
+    }
 }
 
 /// Why an Op could not be applied. Whichever happens, the document does not change.
@@ -165,6 +195,11 @@ impl Document {
 
     pub fn index_of(&self, id: &BlockId) -> Option<usize> {
         self.blocks.iter().position(|b| &b.id == id)
+    }
+
+    /// Op that changes the title.
+    pub fn set_title_op(&self, title: &str) -> Op {
+        Op::SetTitle { before: self.meta.title_state(), after: TitleState::authored(title) }
     }
 
     /// A new block ID (unique within the document).
@@ -321,7 +356,7 @@ impl Document {
             .ops
             .iter()
             .filter(|op| !matches!(op, Op::MoveBlock { .. }))
-            .map(|op| op.block_id().clone())
+            .filter_map(|op| op.block_id().cloned())
             .collect();
         for id in touched {
             self.changed.insert(id, self.rev + 1);
@@ -476,6 +511,17 @@ impl Document {
                     return Err(ModelError::Mismatch(block.clone()));
                 }
                 b.attrs = after.clone();
+            }
+            Op::SetTitle { before, after } => {
+                if after.text.contains(['\n', '\r']) {
+                    return Err(ModelError::Invalid("題名に改行は入れられない".into()));
+                }
+                // If the title was changed in "Document settings" in between, keep that (undo and redo do not
+                // overwrite it)
+                if self.meta.title_state().same(before) {
+                    self.meta.title = after.text.clone();
+                    self.meta.title_from_file = after.from_file;
+                }
             }
         }
         Ok(op.inverse())

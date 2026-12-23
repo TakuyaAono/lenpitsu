@@ -142,13 +142,16 @@ pub fn diff(old: &str, new: &str) -> Diff {
 
     // Widen into the equal parts on both sides, up to phrase boundaries. The equal parts have the same
     // characters in both texts, so decide the width on the old text and widen the new text by the same number
-    // of characters
+    // of characters. Positions in the two texts do not correspond inside a neighboring change, so widen only
+    // within the equal part (when it is used up to the end, join with the neighboring change)
     let mut hunks: Vec<(Range<usize>, Range<usize>)> = Vec::new();
-    for (o, n) in raw {
+    for (i, (o, n)) in raw.iter().cloned().enumerate() {
+        let same_before = o.start - if i == 0 { 0 } else { raw[i - 1].0.end };
+        let same_after = raw.get(i + 1).map_or(og.len(), |next| next.0.start) - o.end;
         let first_changed = og.get(o.start).or_else(|| ng.get(n.start)).copied();
         let last_changed = if o.is_empty() { ng.get(n.end.wrapping_sub(1)) } else { og.get(o.end - 1) }.copied();
         let mut left = 0;
-        while left < MAX_EXPAND && o.start > left && n.start > left {
+        while left < MAX_EXPAND && left < same_before {
             let a = og[o.start - left - 1];
             let b = if left == 0 { first_changed.unwrap_or("") } else { og[o.start - left] };
             if b.is_empty() || is_break(a, b) {
@@ -157,7 +160,7 @@ pub fn diff(old: &str, new: &str) -> Diff {
             left += 1;
         }
         let mut right = 0;
-        while right < MAX_EXPAND && o.end + right < og.len() && n.end + right < ng.len() {
+        while right < MAX_EXPAND && right < same_after {
             let a = if right == 0 { last_changed.unwrap_or("") } else { og[o.end + right - 1] };
             let b = og[o.end + right];
             if a.is_empty() || is_break(a, b) {
@@ -255,6 +258,37 @@ mod tests {
         let d = diff("今日は晴れです。", "明日の天気は雨の予報だ。");
         assert!(d.rewrite);
         assert!(!diff("今日は晴れです。", "今日は雨です。").rewrite);
+    }
+
+    /// Outside the changes the two texts have the same characters, and the ranges are in order and do not
+    /// overlap.
+    fn check(old: &str, new: &str) {
+        let (og, ng): (Vec<&str>, Vec<&str>) = (old.graphemes(true).collect(), new.graphemes(true).collect());
+        let (mut o, mut n) = (0, 0);
+        for h in &diff(old, new).hunks {
+            assert!(o <= h.old.start && n <= h.new.start, "範囲が重なる: {old} → {new}");
+            assert_eq!(og[o..h.old.start], ng[n..h.new.start], "{old} → {new}");
+            (o, n) = (h.old.end, h.new.end);
+        }
+        assert_eq!(og[o..], ng[n..], "{old} → {new}");
+    }
+
+    #[test]
+    fn expansion_stays_inside_the_unchanged_text() {
+        let d = diff("添削してもらいながら仕上げるためのワープロです。", "添削してもらえるワープロです。");
+        assert_eq!(pairs(&d), vec![("添削してもらいながら仕上げるための", "添削してもらえる")]);
+        check("finishing your writing while an AI edits it", "that lets an AI edit your writing");
+        // Tries many pairs of short texts with mixed scripts, using random numbers from a fixed seed
+        let letters: Vec<&str> = "あいるの漢字アロab 。".graphemes(true).collect();
+        let mut seed = 1u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        for _ in 0..20_000 {
+            let mut text = || (0..next(16)).map(|_| letters[next(letters.len())]).collect::<String>();
+            check(&text(), &text());
+        }
     }
 
     #[test]

@@ -144,11 +144,11 @@ impl App {
         let mut loaded = pw_export::load(&bytes)?;
         let from_file = title_is_from_file(&loaded.doc.meta.title, loaded.manifest.as_ref(), r.original.as_deref());
         if from_file && r.original.is_none() {
-            // The "Untitled" of a document not saved yet is a temporary title used for writing the file
+            // The "NewDocument" of a document not saved yet is a temporary title used for writing the file
             loaded.doc.meta.title.clear();
         }
         self.replace_document(with_language(loaded.doc), None);
-        self.title_from_file = from_file;
+        self.session.doc_for_ops().meta.title_from_file = from_file;
         // An autosave always has only the reflowable version, but the save format the user chose is kept in
         // the manifest
         self.reflow_only = loaded.manifest.as_ref().is_some_and(|m| m.reflow_only);

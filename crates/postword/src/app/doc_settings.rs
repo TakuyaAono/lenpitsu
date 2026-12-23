@@ -64,7 +64,7 @@ impl App {
             reflow_only: self.reflow_only,
             language: doc.meta.language.clone(),
             page: doc.page,
-            title: (!self.title_from_file).then(|| doc.meta.title.clone()),
+            title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
         }
     }
@@ -100,13 +100,13 @@ impl App {
     pub fn set_document_title(&mut self, title: &str) {
         let title = title.trim();
         let file = self.path.as_deref().and_then(|p| p.file_stem()).map(|s| s.to_string_lossy().to_string());
-        self.title_from_file = title.is_empty();
+        self.session.doc_for_ops().meta.title_from_file = title.is_empty();
         self.session.doc_for_ops().meta.title =
             if title.is_empty() { file.clone().unwrap_or_default() } else { title.to_string() };
         // For a document without a file yet, show the title in the window too (it is also the initial name in
         // the save dialog). A recovered document has its original file name, so leave it
         if file.is_none() && self.save_hint.is_none() {
-            self.title = if title.is_empty() { t!("untitled") } else { title.to_string() };
+            self.title = if title.is_empty() { pw_export::UNTITLED.into() } else { title.to_string() };
         }
     }
 

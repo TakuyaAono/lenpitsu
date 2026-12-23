@@ -290,7 +290,6 @@ command-with-shortcut = { $label }（{ $shortcut }）
 
 ## Main window
 
-untitled = 無題
 # Window title. $dirty is "● " when there are unsaved changes
 window-title = { $dirty }{ $title } - { -brand }
 proposal-apply-failed = 提案を入れられない: { $error }
@@ -346,7 +345,7 @@ ai-proposal = AI の提案
 panel-policy-read-only = AI は読むだけです。変更の提案は断ります。
 panel-policy-approval = AI の変更は、承認するまで本文に入りません。
 panel-policy-auto = AI の変更はすぐ本文に入ります（Ctrl+Z で戻せます）。
-panel-empty = まだ提案はありません。AI（MCP クライアント）から propose_edit で届きます。
+panel-empty = まだ提案はありません。AI アプリから書き換えの提案が届くと、ここに出ます。
 panel-reject-reason = 却下の理由
     .hint = 任意。AI に伝わります
 panel-accept-all-but-delete = 削除以外をすべて承認
@@ -367,6 +366,9 @@ accept = 承認
 reject = 却下
 compare-title = 書き換えを並べて見る
 compare-current = いまの本文
+compare-by = { $app } の提案
+compare-by-reason = { $app } の提案。理由: { $reason }
+compare-note = 承認した変更は Ctrl+Z で戻せます
 ai-log-empty = まだ AI の操作はありません。
 seconds-ago = { $count } 秒前
 minutes-ago = { $count } 分前
@@ -399,6 +401,7 @@ log-sent-to-ai = AI に返した文: { $text }
 edit-replace = 置き換え
 edit-insert = 挿入
 edit-delete = 削除
+edit-title = 題名
 kind-change = { $from }を{ $to }にする
 block-paragraph = 段落
 block-heading = 見出し{ $level }
@@ -605,4 +608,5 @@ log-did-read = 本文を読んだ
 log-did-search = 本文を探した
 log-did-layout = ページの体裁を見た
 log-did-propose = 書き換えを提案した
+log-did-title = 題名を提案した
 log-did-status = 提案の状態を見た

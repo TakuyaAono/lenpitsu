@@ -80,17 +80,42 @@ pub enum EditKind {
     InsertAfter,
     /// Deletes the target block.
     Delete,
+    /// Changes the title of the document (there is no target block).
+    Title,
 }
 
 /// One change requested by the AI.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Edit {
-    pub target: BlockId,
+    /// The target block. A title change has none.
+    pub target: Option<BlockId>,
     pub kind: EditKind,
     /// Text for Replace and InsertAfter. Line breaks separate paragraphs. At the start of a line, `# ` to
     /// `###### ` is a heading, `- ` a bulleted list item, and `1. ` a numbered list item (for InsertAfter,
-    /// and from the 2nd paragraph on for Replace).
+    /// and from the 2nd paragraph on for Replace). For Title, the new title.
     pub text: String,
+}
+
+impl Edit {
+    /// A change to a block.
+    pub fn block(target: BlockId, kind: EditKind, text: impl Into<String>) -> Self {
+        Self { target: Some(target), kind, text: text.into() }
+    }
+
+    /// A title change.
+    pub fn title(text: impl Into<String>) -> Self {
+        Self { target: None, kind: EditKind::Title, text: text.into() }
+    }
+}
+
+/// Upper limit on the characters of a title.
+pub const TITLE_MAX_CHARS: usize = 200;
+
+/// Normalizes a title to one line (control characters such as line breaks become spaces, and surrounding
+/// spaces are removed). `None` if empty or too long.
+pub fn clean_title(s: &str) -> Option<String> {
+    let t: String = s.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    (!t.is_empty() && text::grapheme_len(&t) <= TITLE_MAX_CHARS).then_some(t)
 }
 
 /// State of one change.
@@ -192,6 +217,10 @@ pub enum ProposeError {
     Changed(BlockId),
     /// The same set tried to change the same block more than once.
     Duplicate(BlockId),
+    /// The title is empty or too long.
+    BadTitle,
+    /// A change to a block without a target.
+    NoTarget,
 }
 
 impl fmt::Display for ProposeError {
@@ -206,6 +235,8 @@ impl fmt::Display for ProposeError {
                 "block {id} changed after you read it; read it again with read_range and propose with the new rev"
             ),
             ProposeError::Duplicate(id) => write!(f, "the proposal changes block {id} more than once"),
+            ProposeError::BadTitle => write!(f, "the title must be one line of 1 to {TITLE_MAX_CHARS} characters"),
+            ProposeError::NoTarget => write!(f, "an edit has no target block"),
         }
     }
 }
@@ -284,19 +315,31 @@ impl ProposalQueue {
         }
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::with_capacity(edits.len());
-        for e in edits {
+        for mut e in edits {
+            if e.kind == EditKind::Title {
+                e.text = clean_title(&e.text).ok_or(ProposeError::BadTitle)?;
+                items.push(ProposedEdit {
+                    base_text: doc.meta.title.clone(),
+                    base_kind: BlockKind::Paragraph,
+                    edit: e,
+                    state: EditState::Pending,
+                    original_text: None,
+                });
+                continue;
+            }
+            let target = e.target.clone().ok_or(ProposeError::NoTarget)?;
             let b = doc
-                .block(&e.target)
-                .ok_or_else(|| ProposeError::NoBlock(e.target.clone()))?;
+                .block(&target)
+                .ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
             if e.kind != EditKind::InsertAfter {
                 if b.attrs.protected {
-                    return Err(ProposeError::Protected(e.target.clone()));
+                    return Err(ProposeError::Protected(target));
                 }
-                if doc.changed_at(&e.target) > base_rev {
-                    return Err(ProposeError::Changed(e.target.clone()));
+                if doc.changed_at(&target) > base_rev {
+                    return Err(ProposeError::Changed(target));
                 }
-                if !seen.insert(e.target.clone()) {
-                    return Err(ProposeError::Duplicate(e.target.clone()));
+                if !seen.insert(target.clone()) {
+                    return Err(ProposeError::Duplicate(target));
                 }
             }
             items.push(ProposedEdit {
@@ -479,11 +522,21 @@ impl ProposalQueue {
                 if e.state != EditState::Pending {
                     continue;
                 }
-                let gone = doc.block(&e.edit.target).is_none();
+                if e.edit.kind == EditKind::Title {
+                    // The title was set again after the proposal. While it follows the file name, a change of
+                    // name does not make it stale
+                    if !doc.meta.title_from_file && doc.meta.title != e.base_text {
+                        e.state = EditState::Stale;
+                        changed = true;
+                    }
+                    continue;
+                }
+                let block = e.edit.target.as_ref().and_then(|t| doc.block(t));
+                let gone = block.is_none();
                 // If the text is the same as when proposed, it is not stale even if there were changes in
                 // between (such as one reverted by undo)
                 let moved = e.edit.kind != EditKind::InsertAfter
-                    && doc.block(&e.edit.target).is_some_and(|b| b.text() != e.base_text);
+                    && block.is_some_and(|b| b.text() != e.base_text);
                 if gone || moved {
                     e.state = EditState::Stale;
                     changed = true;
@@ -610,7 +663,7 @@ impl ProposalQueue {
                     let (_, first, _) = split_replace(&e.edit.text);
                     text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
                 }
-                EditKind::InsertAfter => 0,
+                EditKind::InsertAfter | EditKind::Title => 0,
             })
             .sum();
         deleted > guard.chars || (total > 0 && deleted as f32 / total as f32 > guard.ratio)
@@ -695,16 +748,24 @@ fn parse_marks(line: &str) -> (BlockKind, &str) {
 
 /// Turns one change into Ops.
 fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), ModelError> {
+    if e.kind == EditKind::Title {
+        // A title edited by a person is normalized to one line here too
+        let title = clean_title(&e.text).ok_or_else(|| ModelError::Invalid("題名が空か、長すぎる".into()))?;
+        ops.push(doc.set_title_op(&title));
+        return Ok(());
+    }
+    let target = e.target.as_ref().ok_or_else(|| ModelError::Invalid("対象のブロックがない".into()))?;
     let b = doc
-        .block(&e.target)
-        .ok_or_else(|| ModelError::NoBlock(e.target.clone()))?
+        .block(target)
+        .ok_or_else(|| ModelError::NoBlock(target.clone()))?
         .clone();
     match e.kind {
-        EditKind::Delete => ops.push(doc.delete_block_op(&e.target)?),
+        EditKind::Title => {}
+        EditKind::Delete => ops.push(doc.delete_block_op(target)?),
         EditKind::Replace => {
             let (kind, first, lines) = split_replace(&e.text);
             if kind != b.attrs.kind {
-                ops.push(doc.set_attrs_op(&e.target, BlockAttrs { kind, ..b.attrs.clone() })?);
+                ops.push(doc.set_attrs_op(target, BlockAttrs { kind, ..b.attrs.clone() })?);
             }
             // Keep the equal parts at the start and end of the text and replace only the middle (preserves
             // the marks of the equal parts)
@@ -720,15 +781,15 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
                 .take_while(|(a, b)| a == b)
                 .count();
             if old.len() - suf > pre {
-                ops.push(doc.delete_text_op(&e.target, pre..old.len() - suf)?);
+                ops.push(doc.delete_text_op(target, pre..old.len() - suf)?);
             }
             let ins: String = new[pre..new.len() - suf].concat();
             if !ins.is_empty() {
                 // Inserted characters do not take over the marks of the preceding character (excluding
                 // links). Text by the AI goes in as plain characters
-                ops.push(doc.insert_text_op(&e.target, pre, &ins, &[]));
+                ops.push(doc.insert_text_op(target, pre, &ins, &[]));
             }
-            let mut after = e.target.clone();
+            let mut after = target.clone();
             for line in lines {
                 let (kind, t) = parse_line(line);
                 let nb = doc.new_block(BlockAttrs::new(kind), t);
@@ -741,7 +802,7 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
             }
         }
         EditKind::InsertAfter => {
-            let mut after = e.target.clone();
+            let mut after = target.clone();
             for line in e.text.split('\n') {
                 let (kind, t) = parse_line(line);
                 let nb = doc.new_block(BlockAttrs::new(kind), t);
@@ -789,11 +850,41 @@ mod tests {
     }
 
     fn edit(target: BlockId, kind: EditKind, text: &str) -> Edit {
-        Edit {
-            target,
-            kind,
-            text: text.into(),
-        }
+        Edit::block(target, kind, text)
+    }
+
+    /// A title proposal: accepting applies it, and undoing goes back to pending. It goes stale if a person
+    /// sets the title again.
+    #[test]
+    fn title_proposal_follows_policy_and_undo() {
+        let mut s = Session::new(doc(&["本文"]));
+        s.doc_for_ops().meta.title_from_file = true;
+        let mut q = ProposalQueue::new();
+        let go = |q: &mut ProposalQueue, s: &mut Session, p: AiPolicy, t: &str| {
+            let rev = s.doc().rev();
+            q.propose(s, p, DeleteGuard::default(), "c#1", rev, vec![Edit::title(t)], "", "", 0)
+        };
+        assert_eq!(go(&mut q, &mut s, AiPolicy::ReadOnly, "題"), Err(ProposeError::ReadOnly));
+        assert_eq!(go(&mut q, &mut s, AiPolicy::Approval, " \n "), Err(ProposeError::BadTitle));
+        assert_eq!(go(&mut q, &mut s, AiPolicy::Approval, &"長".repeat(201)), Err(ProposeError::BadTitle));
+        let id = go(&mut q, &mut s, AiPolicy::Approval, " 春の\n記録 ").unwrap().id().to_string();
+        assert_eq!(s.doc().meta.title, "");
+        // While it follows the file name, a change of name by saving does not make it stale
+        s.doc_for_ops().meta.title = "保存先".into();
+        q.refresh(s.doc());
+        assert_eq!(q.pending_count(), 1);
+        q.accept(&mut s, &id, None, 0).unwrap();
+        assert_eq!(s.doc().meta.title, "春の 記録");
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        assert_eq!((s.doc().meta.title.as_str(), q.pending_count()), ("保存先", 1));
+        s.doc_for_ops().meta.title = "人の題名".into();
+        s.doc_for_ops().meta.title_from_file = false;
+        q.refresh(s.doc());
+        assert_eq!(q.get(&id).unwrap().status(), ProposalStatus::Stale);
+        // With automatic approval it goes in at once
+        assert!(matches!(go(&mut q, &mut s, AiPolicy::Auto, "自動"), Ok(Submitted::Applied(_))));
+        assert_eq!(s.doc().meta.title, "自動");
     }
 
     #[test]

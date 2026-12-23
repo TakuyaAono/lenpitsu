@@ -20,6 +20,7 @@ impl Host for H {
         vec![DocEntry {
             id: "doc-1".into(),
             title: "確認用の見本".into(),
+            title_from_file: false,
             path: None,
             mode: Mode::Yokogaki,
             policy: AiPolicy::Approval,

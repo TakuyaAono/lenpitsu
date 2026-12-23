@@ -56,6 +56,8 @@ pub enum Op {
         before: BlockAttrs,
         after: BlockAttrs,
     },
+    /// Changes the title.
+    SetTitle { before: crate::TitleState, after: crate::TitleState },
 }
 
 impl Op {
@@ -118,18 +120,20 @@ impl Op {
                 before: after,
                 after: before,
             },
+            Op::SetTitle { before, after } => Op::SetTitle { before: after, after: before },
         }
     }
 
-    /// The main target block.
-    pub fn block_id(&self) -> &BlockId {
+    /// The main target block (a title change has none).
+    pub fn block_id(&self) -> Option<&BlockId> {
         match self {
             Op::InsertText { block, .. }
             | Op::DeleteText { block, .. }
             | Op::SetMarks { block, .. }
             | Op::MoveBlock { block, .. }
-            | Op::SetAttrs { block, .. } => block,
-            Op::InsertBlock { block, .. } | Op::DeleteBlock { block, .. } => &block.id,
+            | Op::SetAttrs { block, .. } => Some(block),
+            Op::InsertBlock { block, .. } | Op::DeleteBlock { block, .. } => Some(&block.id),
+            Op::SetTitle { .. } => None,
         }
     }
 }

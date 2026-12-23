@@ -11,5 +11,5 @@ pub mod flow;
 pub mod layout;
 pub mod markdown;
 
-pub use epub::{AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_with};
+pub use epub::{UNTITLED, AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_with};
 pub use flow::ReadNotes;

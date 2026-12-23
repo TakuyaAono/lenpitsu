@@ -24,6 +24,7 @@ impl Host for AppHost {
         vec![DocEntry {
             id: "doc-1".into(),
             title: "見本".into(),
+            title_from_file: false,
             path: None,
             mode: Mode::Yokogaki,
             policy: AiPolicy::Approval,
@@ -222,6 +223,7 @@ fn client_reads_and_proposes_over_named_pipe() {
             "get_proposal_status",
             "list_documents",
             "propose_edit",
+            "propose_title",
             "read_range",
             "search"
         ]

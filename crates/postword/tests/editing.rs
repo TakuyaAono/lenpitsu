@@ -465,7 +465,7 @@ fn export_reflow_writes_a_copy() {
     let mut h = harness();
     text(&mut h, "書き出しの確認");
     h.state_mut().save_to(&path).unwrap();
-    // A document without a title takes the file name as its title on the first save ("Untitled" is not
+    // A document without a title takes the file name as its title on the first save ("NewDocument" is not
     // written)
     assert_eq!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().doc.meta.title, "本体");
     h.state_mut().open_path(&path);
@@ -660,8 +660,8 @@ fn authors_title_is_kept() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A document that ended before being saved and was recovered does not keep the temporary "Untitled" as its
-/// title.
+/// A document that ended before being saved and was recovered does not keep the temporary "NewDocument" as
+/// its title.
 #[test]
 fn recovered_untitled_document_takes_file_name() {
     let root = std::env::temp_dir().join(format!("lenpitsu-title-recover-{}", std::process::id()));
@@ -758,7 +758,7 @@ fn confirm_dialog_takes_the_keyboard() {
     h.state_mut().run(pw_core::ids::NEW, &ctx);
     h.run_steps(3);
     // For screen readers it appears as a window with a title
-    h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "「無題」を保存しますか");
+    h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "「NewDocument」を保存しますか");
     assert!(h.get_by_label("保存して新しく作る").accesskit_node().is_focused(), "初めの選択は主なボタン");
     text(&mut h, "漏れ");
     key(&mut h, Key::Backspace, Modifiers::NONE);
@@ -944,4 +944,28 @@ fn unlisted_language_uses_the_tag_field() {
     key(&mut h, Key::Enter, Modifiers::NONE);
     h.run_steps(2);
     assert_eq!(h.state().format().language, "nl");
+}
+
+/// Initial file name for saving and exporting. "NewDocument" for a document without a name; the EPUB of a
+/// named document gets a mark of its form.
+#[test]
+fn first_file_names() {
+    let dir = std::env::temp_dir().join(format!("lenpitsu-names-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut h = harness();
+    text(&mut h, "本文");
+    let names = |h: &Harness<'static, App>| {
+        [Export::Pdf, Export::Docx, Export::Markdown, Export::EpubFixed, Export::EpubReflow].map(|f| h.state().export_name(f))
+    };
+    assert_eq!(names(&h), ["NewDocument.pdf", "NewDocument.docx", "NewDocument.md", "NewDocument.epub", "NewDocument.epub"]);
+    // The copy of a document without a name takes the name of the exported file as its title
+    for (form, name) in [(Export::EpubFixed, "固定の写し"), (Export::EpubReflow, "流し込みの写し")] {
+        let p = dir.join(format!("{name}.epub"));
+        h.state_mut().export(form, &p).unwrap();
+        assert_eq!(title_of(&p), name);
+    }
+    assert_eq!(h.state().session().doc().meta.title, "", "書き出しは文書の題名を変えない");
+    assert!(h.state_mut().save_as(&dir.join("乙.epub"), false));
+    assert_eq!(names(&h), ["乙.pdf", "乙.docx", "乙.md", "乙-fixed.epub", "乙-reflow.epub"]);
+    let _ = std::fs::remove_dir_all(&dir);
 }

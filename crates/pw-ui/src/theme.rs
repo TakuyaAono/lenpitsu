@@ -37,6 +37,10 @@ pub const FOOTER: Color32 = Color32::from_rgb(0xFA, 0xF9, 0xF6);
 pub const INSERT_TINT: Color32 = Color32::from_rgb(0xED, 0xF6, 0xF0);
 /// Background for reporting loss or failure.
 pub const DELETE_TINT: Color32 = Color32::from_rgb(0xFB, 0xF1, 0xF0);
+/// Background of deleted characters in the side-by-side window.
+pub const DELETE_MARK: Color32 = Color32::from_rgb(0xF6, 0xE1, 0xDF);
+/// Background of added characters in the side-by-side window.
+pub const INSERT_MARK: Color32 = Color32::from_rgb(0xDD, 0xF0, 0xE4);
 /// Warning (mark).
 pub const WARN: Color32 = Color32::from_rgb(0x8A, 0x5A, 0x00);
 /// Warning (text).

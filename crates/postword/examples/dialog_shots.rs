@@ -1,8 +1,9 @@
 //! Screenshots for checking windows: the list of shared widgets and the rebuilt windows (Japanese and
 //! English, at 100% and 150% scale). No window is opened.
 //!
-//! `cargo run -p postword --example dialog_shots -- <output folder> [settings]` (default `out/dialog-shots`;
-//! with `settings`, only the "Settings" window)
+//! `cargo run -p postword --example dialog_shots -- <output folder> [settings|proposals]` (default
+//! `out/dialog-shots`; with `settings`, only the "Settings" window; with `proposals`, only the proposal panel
+//! and the side-by-side window)
 
 use egui::{Color32, Vec2};
 use egui_kittest::Harness;
@@ -129,7 +130,7 @@ fn app(title: &str, dirty: bool, proposals: usize) -> App {
     let (session, ai) = app.session_and_ai();
     let ids: Vec<_> = session.doc().blocks().iter().map(|b| b.id.clone()).collect();
     for i in 0..proposals {
-        let edit = Edit { target: ids[i + 1].clone(), kind: EditKind::InsertAfter, text: "提案の文。".into() };
+        let edit = Edit::block(ids[i + 1].clone(), EditKind::InsertAfter, "提案の文。");
         let rev = session.doc().rev();
         ai.queue
             .propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![edit], "段落を足す", "", 0)
@@ -227,6 +228,60 @@ fn sample_log() -> Vec<(&'static str, u64, pw_mcp::LogResult)> {
     ]
 }
 
+/// The proposal panel and the side-by-side window.
+fn proposal_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let ja = lang == "ja";
+    let pick = |j: &'static str, e: &'static str| if ja { j } else { e };
+    let old = pick(
+        "連筆は、書いた文章を AI に添削してもらいながら仕上げるためのワープロです。本文はリフロー版として保存され、ページの体裁は筆者レイアウト版として同じ EPUB に収まります。",
+        "Lenpitsu is a word processor for finishing your writing while an AI edits it. The text is saved as a reflowable version, and the page layout goes into the same EPUB as a fixed version.",
+    );
+    let new = pick(
+        "連筆は、書いた文章を AI に添削してもらえるワープロです。本文はリフロー版として保存され、ページの体裁は筆者レイアウト版として一つの EPUB に入ります。",
+        "Lenpitsu is a word processor that lets an AI edit your writing. The text is saved as a reflowable version, and the page layout is stored in one EPUB as a fixed version.",
+    );
+    let rewrite = pick(
+        "この段落は、まったく別の言い方に書き換えた提案の例です。左右に並べると、元の文と見比べやすくなります。\n後ろに足した段落です。",
+        "Here is a paragraph put in entirely different words. Side by side, the two are easier to compare.\nA paragraph added after it.",
+    );
+    for (name, long) in [("", 1), ("-long", 14)] {
+        let mut a = app(pick("原稿", "Draft"), false, 0);
+        let (session, ai) = a.session_and_ai();
+        let ids: Vec<_> = session.doc().blocks().iter().map(|b| b.id.clone()).collect();
+        let len = session.doc().blocks()[1].len();
+        let op = session.doc_for_ops().delete_text_op(&ids[1], 0..len).unwrap();
+        let ins = session.doc_for_ops().insert_text_op(&ids[1], 0, &old.repeat(long), &[]);
+        let tx = pw_model::Transaction { ops: vec![op, ins], ..pw_model::Transaction::user() };
+        session.commit(tx, pw_model::Coalesce::Never, 0).unwrap();
+        let mut go = |edits: Vec<Edit>, summary: &str, reason: &str| {
+            let rev = session.doc().rev();
+            let r = ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, edits, summary, reason, 0);
+            r.unwrap().id().to_string()
+        };
+        go(vec![Edit::title(pick("連筆の使い方", "How to use Lenpitsu"))], "", pick("内容から付けた", "Named after the content"));
+        go(vec![Edit::block(ids[3].clone(), EditKind::Replace, rewrite)], pick("段落を書き直す", "Rewrite the paragraph"), "");
+        let id = go(
+            vec![Edit::block(ids[1].clone(), EditKind::Replace, new.repeat(long))],
+            pick("言い回しを整える", "Smooth the wording"),
+            pick("読みやすくするため", "To make it easier to read"),
+        );
+        ai.arrived = true;
+        let mut h = harness(a, scale);
+        h.run_steps(4);
+        if long == 1 {
+            save(&mut h, dir, &format!("{lang}-proposals{suffix}.png"));
+        }
+        h.state_mut().ai_mut().comparing = Some((id, 0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-compare{name}{suffix}.png"));
+        if long == 1 {
+            h.state_mut().ai_mut().comparing = Some(("pr_2".into(), 0));
+            h.run_steps(4);
+            save(&mut h, dir, &format!("{lang}-compare-rewrite{suffix}.png"));
+        }
+    }
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -241,11 +296,18 @@ fn main() {
     h.run_steps(3);
     save(&mut h, &dir, "parts.png");
 
-    let only_settings = std::env::args().nth(2).is_some_and(|a| a == "settings");
+    let only = std::env::args().nth(2);
+    let only_settings = only.as_deref() == Some("settings");
     let root = std::env::temp_dir().join(format!("pw-dialog-shots-{}", std::process::id()));
     for (lang, title) in [("ja", "原稿"), ("en", "Draft")] {
         postword::lang::set(lang);
         for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
+            if only.is_none() || only.as_deref() == Some("proposals") {
+                proposal_shots(&dir, lang, scale, suffix);
+            }
+            if only.as_deref() == Some("proposals") {
+                continue;
+            }
             settings_shots(&dir, lang, scale, suffix);
             if only_settings {
                 continue;

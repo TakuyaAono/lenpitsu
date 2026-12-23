@@ -16,7 +16,8 @@ use pw_core::{
 use pw_mcp::{Bridge, DocEntry, DocServer, FailReason, Host, ListenState, LogEntry, LogResult, Proposed};
 use pw_model::{BlockId, Document, Session, text};
 use pw_ui::theme;
-use pw_ui::widgets::{Cell, Icon, table};
+use pw_ui::dialog::{Dialog, FooterButton, Header};
+use pw_ui::widgets::{ButtonKind, Cell, Icon, button, button_width, table, text_field};
 
 /// ID of the open document (only one document for now).
 pub const DOC_ID: &str = "doc-1";
@@ -296,8 +297,9 @@ impl Ai {
         }
     }
 
-    /// Changes waiting for approval (proposal ID, number, target), in order.
-    pub fn pending_edits(&self) -> Vec<(String, usize, BlockId)> {
+    /// Changes waiting for approval (proposal ID, number, target block), in order. A title change has no
+    /// target.
+    pub fn pending_edits(&self) -> Vec<(String, usize, Option<BlockId>)> {
         self.queue
             .proposals()
             .iter()
@@ -317,10 +319,12 @@ impl Ai {
         let mut out = Vec::new();
         for p in self.queue.proposals() {
             for (i, e) in p.edits.iter().enumerate() {
-                if e.state != EditState::Pending || hold == Some(&e.edit.target) {
+                // A title change is not shown in the text (only in the panel)
+                let Some(target) = &e.edit.target else { continue };
+                if e.state != EditState::Pending || hold == Some(target) {
                     continue;
                 }
-                let Some(b) = doc.block(&e.edit.target) else { continue };
+                let Some(b) = doc.block(target) else { continue };
                 if b.text() != e.base_text {
                     continue;
                 }
@@ -329,6 +333,7 @@ impl Ai {
                 let mut after = Vec::new();
                 match e.edit.kind {
                     EditKind::Delete => strike.push(0..n),
+                    EditKind::Title => continue,
                     EditKind::InsertAfter => after.push((e.edit.text.clone(), true)),
                     EditKind::Replace => {
                         let (_, first, lines) = split_replace(&e.edit.text);
@@ -360,7 +365,7 @@ impl Ai {
                 let change = kind_change(e).map(|c| t!("in-parens", text = c)).unwrap_or_default();
                 out.push(pw_canvas::Suggestion {
                     key: (p.id.clone(), i),
-                    block: e.edit.target.clone(),
+                    block: target.clone(),
                     strike,
                     label: format!("{} #{} {}{change}{summary}", t!("ai-proposal"), i + 1, kind_label(e.edit.kind)),
                     after,
@@ -385,9 +390,18 @@ impl Ai {
         );
         ui.add_space(6.0);
         let pending = self.queue.pending_count();
+        let (rest, all) = (t!("panel-accept-all-but-delete"), t!("panel-reject-all"));
+        // Height of the rejection reason and the buttons at the bottom. Two rows if the buttons do not fit in
+        // one
+        let one_line = button_width(ui, ButtonKind::Normal, &rest) + 8.0 + button_width(ui, ButtonKind::Normal, &all) <= ui.available_width();
+        let below = match (pending, one_line) {
+            (0, _) => 0.0,
+            (_, true) => 118.0,
+            (_, false) => 158.0,
+        };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - if pending > 0 { 92.0 } else { 0.0 })
+            .max_height(ui.available_height() - below)
             .show(ui, |ui| {
                 let mut any = false;
                 for p in self.queue.proposals().iter().rev() {
@@ -407,17 +421,19 @@ impl Ai {
             });
         if pending > 0 {
             ui.separator();
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(t!("panel-reject-reason")).size(12.0));
-                let r = ui.add(egui::TextEdit::singleline(&mut self.comment).hint_text(t!("panel-reject-reason.hint")).desired_width(f32::INFINITY));
-                // Name for screen readers (the text on the left is a separate widget, so name the box itself)
-                ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(t!("panel-reject-reason")));
+            ui.label(theme::note(t!("panel-reject-reason")));
+            ui.scope(|ui| {
+                theme::apply_dialog(ui.style_mut());
+                let (hint, name) = (t!("panel-reject-reason.hint"), t!("panel-reject-reason"));
+                text_field(ui, ui.available_width(), &mut self.comment, &hint, &name, false);
             });
+            ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
-                if ui.button(t!("panel-accept-all-but-delete")).clicked() {
+                ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+                if button(ui, ButtonKind::Normal, &rest).clicked() {
                     out = Some(PanelAction::AcceptAllButDelete);
                 }
-                if ui.button(t!("panel-reject-all")).clicked() {
+                if button(ui, ButtonKind::Normal, &all).clicked() {
                     out = Some(PanelAction::RejectAll);
                 }
             });
@@ -425,43 +441,66 @@ impl Ai {
         out
     }
 
-    /// Window that compares a large rewrite side by side.
+    /// Window that compares a large rewrite side by side. Only the changed parts are colored.
     pub fn compare_window(&mut self, ctx: &egui::Context) -> Option<PanelAction> {
         let (id, i) = self.comparing.clone()?;
-        let Some(e) = self.queue.get(&id).and_then(|p| p.edits.get(i)).cloned() else {
+        let found = self.queue.get(&id).and_then(|p| Some((p, p.edits.get(i)?)));
+        // Close a change that was decided or went stale while open, since it can no longer be chosen
+        let Some((p, e)) = found.filter(|(_, e)| e.state == EditState::Pending) else {
             self.comparing = None;
             return None;
         };
-        let mut open = true;
-        let mut out = None;
-        egui::Window::new(t!("compare-title"))
-            .id(egui::Id::unique("pw-compare"))
-            .open(&mut open)
-            .default_width(820.0)
-            .show(ctx, |ui| {
-                ui.columns(2, |cols| {
-                    cols[0].label(RichText::new(t!("compare-current")).strong());
-                    egui::ScrollArea::vertical().id_salt("cmp-old").max_height(380.0).show(&mut cols[0], |ui| {
-                        ui.label(RichText::new(&e.base_text).size(14.0).color(theme::DELETE_RED));
-                    });
-                    cols[1].label(RichText::new(t!("ai-proposal")).strong());
-                    egui::ScrollArea::vertical().id_salt("cmp-new").max_height(380.0).show(&mut cols[1], |ui| {
-                        ui.label(RichText::new(&e.edit.text).size(14.0).color(theme::INSERT_GREEN));
-                    });
-                });
-                if e.state == EditState::Pending {
-                    ui.separator();
-                    ui.horizontal(|ui| {
-                        if ui.button(t!("accept")).clicked() {
-                            out = Some(PanelAction::Accept(id.clone(), Some(i)));
-                        }
-                        if ui.button(t!("reject")).clicked() {
-                            out = Some(PanelAction::Reject(id.clone(), Some(i)));
-                        }
-                    });
+        const PAD: f32 = 24.0;
+        let width = 960.0_f32.min(ctx.content_rect().width() - 32.0);
+        let half = width / 2.0;
+        let about = about_job(p, e, width - PAD * 2.0);
+        let (old, new) = compare_jobs(&e.base_text, &e.edit.text, half - PAD * 2.0);
+        let height = |job: &LayoutJob| ctx.fonts_mut(|f| f.layout_job(job.clone())).size().y.ceil();
+        let about_h = height(&about) + 24.0;
+        let columns_h = (height(&old).max(height(&new)) + 20.0 * 2.0 + 32.0).max(264.0);
+
+        let (title, close, note) = (t!("compare-title"), t!("dialog-close"), t!("compare-note"));
+        let (accept, reject) = (t!("accept"), t!("reject"));
+        let d = Dialog {
+            id: egui::Id::unique("pw-compare"),
+            title: &title,
+            header: Header::Closable(&close),
+            width,
+            body: Some(about_h + columns_h),
+            note: &note,
+            buttons: &[
+                FooterButton { kind: ButtonKind::Primary, text: &accept, enabled: true },
+                FooterButton { kind: ButtonKind::Normal, text: &reject, enabled: true },
+            ],
+            focus_button: Some(0),
+        };
+        let shown = pw_ui::dialog::show(ctx, &d, |ui, _| {
+            let all = ui.max_rect();
+            let (head, body) = all.split_top_bottom_at_y(all.top() + about_h);
+            let mut h = ui.new_child(egui::UiBuilder::new().max_rect(head.shrink2(egui::vec2(PAD, 12.0))));
+            h.add(egui::Label::new(about));
+            ui.painter().hline(head.x_range(), head.bottom(), egui::Stroke::new(1.0, theme::RULE));
+            let mut b = ui.new_child(egui::UiBuilder::new().max_rect(body));
+            b.painter().rect_filled(body.with_max_x(body.left() + half), 0.0, theme::KINARI);
+            // Scroll left and right together (so that the lines being compared stay aligned)
+            egui::ScrollArea::vertical().id_salt("pw-compare-body").auto_shrink([false, false]).show(&mut b, |ui| {
+                let (rect, _) = ui.allocate_exact_size(egui::vec2(width, columns_h), egui::Sense::hover());
+                for (n, (name, job)) in [(t!("compare-current"), old), (t!("ai-proposal"), new)].into_iter().enumerate() {
+                    let left = rect.left() + half * n as f32;
+                    let at = egui::Rect::from_min_size(egui::pos2(left, rect.top()), egui::vec2(half, columns_h));
+                    let mut c = ui.new_child(egui::UiBuilder::new().id_salt(n).max_rect(at.shrink2(egui::vec2(PAD, 20.0))));
+                    c.spacing_mut().item_spacing.y = 12.0;
+                    c.label(theme::heading(name));
+                    c.add(egui::Label::new(job));
                 }
             });
-        if !open || out.is_some() {
+        });
+        let out = match shown.button {
+            Some(0) => Some(PanelAction::Accept(id, Some(i))),
+            Some(_) => Some(PanelAction::Reject(id, Some(i))),
+            None => None,
+        };
+        if shown.cancelled || out.is_some() {
             self.comparing = None;
         }
         out
@@ -485,7 +524,7 @@ impl Ai {
             .rev()
             .take(LOG_SHOWN)
             .map(|l| {
-                let app = l.entry.client.rsplit_once('#').map_or(l.entry.client.as_str(), |(name, _)| name);
+                let app = app_name(&l.entry.client);
                 let tip = match &l.entry.result {
                     LogResult::Failed { message, .. } => Some(t!("log-sent-to-ai", text = message.as_str())),
                     _ => None,
@@ -516,6 +555,11 @@ impl Ai {
     }
 }
 
+/// Name of the AI app (without the connection number).
+fn app_name(client: &str) -> &str {
+    client.rsplit_once('#').map_or(client, |(name, _)| name)
+}
+
 /// Number of lines shown in the activity log (newest first).
 const LOG_SHOWN: usize = 200;
 
@@ -538,6 +582,7 @@ fn log_action_text(tool: &str) -> String {
         "search" => t!("log-did-search"),
         "get_layout_info" => t!("log-did-layout"),
         "propose_edit" => t!("log-did-propose"),
+        "propose_title" => t!("log-did-title"),
         "get_proposal_status" => t!("log-did-status"),
         other => other.to_string(),
     }
@@ -558,7 +603,7 @@ struct AppHost<'a> {
 
 impl Host for AppHost<'_> {
     fn documents(&self) -> Vec<DocEntry> {
-        // A document without a title is passed as empty, not as "Untitled" in the UI language (the AI sees
+        // A document without a title is passed as empty, not as the temporary "NewDocument" (the AI sees
         // "(none)"; text passed to the AI is English). For a document that has been saved, pass the window
         // title (the file name)
         let meta = &self.session.doc().meta.title;
@@ -572,6 +617,7 @@ impl Host for AppHost<'_> {
         vec![DocEntry {
             id: DOC_ID.into(),
             title,
+            title_from_file: self.session.doc().meta.title_from_file,
             path: self.path.map(|p| p.display().to_string()),
             mode: self.session.doc().mode,
             policy: self.policy,
@@ -595,7 +641,7 @@ impl Host for AppHost<'_> {
             return Err(format!("document {doc_id} is not open"));
         }
         let policy = if self.policy == AiPolicy::Auto
-            && self.busy.is_some_and(|b| edits.iter().any(|e| &e.target == b))
+            && self.busy.is_some_and(|b| edits.iter().any(|e| e.target.as_ref() == Some(b)))
         {
             AiPolicy::Approval
         } else {
@@ -657,10 +703,20 @@ fn kind_label(k: EditKind) -> String {
         EditKind::Replace => t!("edit-replace"),
         EditKind::InsertAfter => t!("edit-insert"),
         EditKind::Delete => t!("edit-delete"),
+        EditKind::Title => t!("edit-title"),
     }
 }
 
 /// Shows one proposal (set).
+/// Buttons are laid out in a row (wrapping if they do not fit).
+fn button_row(ui: &mut Ui, add: impl FnOnce(&mut Ui)) {
+    ui.add_space(4.0);
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = egui::vec2(8.0, 8.0);
+        add(ui);
+    });
+}
+
 fn proposal_card(
     ui: &mut Ui,
     p: &Proposal,
@@ -677,9 +733,8 @@ fn proposal_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(&p.id).size(11.0).color(theme::INK_SOFT));
                 ui.label(RichText::new(st).size(11.0).color(color).strong());
-                ui.label(RichText::new(&p.client).size(11.0).color(theme::INK_SOFT));
+                ui.label(RichText::new(app_name(&p.client)).size(11.0).color(theme::INK_SOFT));
             });
             if !p.summary.is_empty() {
                 ui.label(RichText::new(&p.summary).size(13.0).strong());
@@ -691,12 +746,16 @@ fn proposal_card(
                 ui.separator();
                 ui.horizontal(|ui| {
                     let head = format!("#{} {}", i + 1, kind_label(e.edit.kind));
-                    if ui
-                        .add(egui::Button::new(RichText::new(head).size(12.0).strong()).frame(false))
-                        .on_hover_text(t!("panel-jump"))
-                        .clicked()
-                    {
-                        out = Some(PanelAction::Jump(e.edit.target.clone()));
+                    let head = RichText::new(head).size(12.0).strong();
+                    match &e.edit.target {
+                        Some(target) => {
+                            if ui.add(egui::Button::new(head).frame(false)).on_hover_text(t!("panel-jump")).clicked() {
+                                out = Some(PanelAction::Jump(target.clone()));
+                            }
+                        }
+                        None => {
+                            ui.label(head);
+                        }
                     }
                     let st = match e.state {
                         EditState::Pending => String::new(),
@@ -719,13 +778,16 @@ fn proposal_card(
                     // Edit and accept
                     let mut done = None;
                     if let Some((_, _, t)) = editing.as_mut() {
-                        let r = ui.add(egui::TextEdit::multiline(t).desired_rows(3).desired_width(f32::INFINITY));
+                        let r = ui.scope(|ui| {
+                            theme::apply_dialog(ui.style_mut());
+                            ui.add(egui::TextEdit::multiline(t).desired_rows(if e.edit.kind == EditKind::Title { 1 } else { 3 }).desired_width(f32::INFINITY))
+                        }).inner;
                         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(t!("panel-amend-text")));
-                        ui.horizontal(|ui| {
-                            if ui.button(t!("panel-accept-amended")).clicked() {
+                        button_row(ui, |ui| {
+                            if button(ui, ButtonKind::Accent, &t!("panel-accept-amended")).clicked() {
                                 done = Some(Some(t.clone()));
                             }
-                            if ui.button(t!("panel-cancel-amend")).clicked() {
+                            if button(ui, ButtonKind::Normal, &t!("panel-cancel-amend")).clicked() {
                                 done = Some(None);
                             }
                         });
@@ -736,19 +798,19 @@ fn proposal_card(
                         None => {}
                     }
                 } else if e.state == EditState::Pending {
-                    ui.horizontal(|ui| {
-                        if ui.button(t!("accept")).clicked() {
+                    button_row(ui, |ui| {
+                        if button(ui, ButtonKind::Accent, &t!("accept")).clicked() {
                             out = Some(PanelAction::Accept(p.id.clone(), Some(i)));
                         }
-                        if ui.button(t!("reject")).clicked() {
+                        if button(ui, ButtonKind::Normal, &t!("reject")).clicked() {
                             out = Some(PanelAction::Reject(p.id.clone(), Some(i)));
                         }
-                        if e.edit.kind != EditKind::Delete && ui.button(t!("panel-amend")).on_hover_text(t!("panel-amend.tip")).clicked() {
+                        if e.edit.kind != EditKind::Delete && button(ui, ButtonKind::Quiet, &t!("panel-amend")).on_hover_text(t!("panel-amend.tip")).clicked() {
                             *editing = Some((p.id.clone(), i, e.edit.text.clone()));
                         }
                         let big = e.edit.kind == EditKind::Replace
                             && cached_diff(&e.base_text, split_replace(&e.edit.text).1).rewrite;
-                        if big && ui.button(t!("panel-compare")).on_hover_text(t!("panel-compare.tip")).clicked() {
+                        if big && button(ui, ButtonKind::Quiet, &t!("panel-compare")).on_hover_text(t!("panel-compare.tip")).clicked() {
                             *comparing = Some((p.id.clone(), i));
                         }
                     });
@@ -756,17 +818,17 @@ fn proposal_card(
             }
             if p.edits.iter().any(|e| e.state == EditState::Accepted) {
                 ui.separator();
-                if ui.button(t!("panel-revert")).clicked() {
+                if button(ui, ButtonKind::Normal, &t!("panel-revert")).clicked() {
                     out = Some(PanelAction::Revert(Some(p.id.clone())));
                 }
             }
             if p.status() == ProposalStatus::Pending && p.edits.len() > 1 {
                 ui.separator();
-                ui.horizontal(|ui| {
-                    if ui.button(t!("panel-accept-proposal")).clicked() {
+                button_row(ui, |ui| {
+                    if button(ui, ButtonKind::Accent, &t!("panel-accept-proposal")).clicked() {
                         out = Some(PanelAction::Accept(p.id.clone(), None));
                     }
-                    if ui.button(t!("panel-reject-all")).clicked() {
+                    if button(ui, ButtonKind::Normal, &t!("panel-reject-all")).clicked() {
                         out = Some(PanelAction::Reject(p.id.clone(), None));
                     }
                 });
@@ -801,6 +863,73 @@ pub fn cached_diff(old: &str, new: &str) -> std::rc::Rc<ja_diff::Diff> {
         c.entry(key).or_default().push((old.to_string(), new.to_string(), d.clone()));
         d
     })
+}
+
+/// Top row of the side-by-side window: the summary of the proposal, the app it came from, and the reason.
+fn about_job(p: &Proposal, e: &pw_core::ProposedEdit, width: f32) -> LayoutJob {
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let by = if p.reason.is_empty() {
+        t!("compare-by", app = app_name(&p.client))
+    } else {
+        t!("compare-by-reason", app = app_name(&p.client), reason = p.reason.as_str())
+    };
+    let soft = TextFormat { font_id: FontId::proportional(13.0), color: theme::INK_SOFT, valign: egui::Align::BOTTOM, ..Default::default() };
+    if !p.summary.is_empty() {
+        let bold = TextFormat { font_id: theme::bold(14.0), color: theme::INK, valign: egui::Align::BOTTOM, ..Default::default() };
+        job.append(&p.summary, 0.0, bold);
+    }
+    job.append(&by, if p.summary.is_empty() { 0.0 } else { 16.0 }, soft.clone());
+    if let Some(change) = kind_change(e) {
+        job.append(&change, 16.0, soft);
+    }
+    job
+}
+
+/// Left (current text) and right (AI proposal) of the side-by-side window. Only the changed parts get color
+/// and lines; the text is shown in full, not shortened.
+fn compare_jobs(old: &str, new: &str, width: f32) -> (LayoutJob, LayoutJob) {
+    let plain = TextFormat {
+        font_id: FontId::new(16.0, pw_ui::fonts::serif_family()),
+        color: theme::INK,
+        line_height: Some(31.0),
+        valign: egui::Align::Center,
+        ..Default::default()
+    };
+    let del = TextFormat {
+        color: theme::DELETE_RED,
+        background: theme::DELETE_MARK,
+        strikethrough: egui::Stroke::new(1.0, theme::DELETE_RED),
+        ..plain.clone()
+    };
+    let ins = TextFormat {
+        color: theme::INSERT_GREEN,
+        background: theme::INSERT_MARK,
+        underline: egui::Stroke::new(1.0, theme::INSERT_GREEN),
+        ..plain.clone()
+    };
+    let (_, first, lines) = split_replace(new);
+    let d = cached_diff(old, first);
+    let build = |text: &str, marks: Vec<std::ops::Range<usize>>, mark: &TextFormat| {
+        let g = text::graphemes(text);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width;
+        let mut pos = 0;
+        for r in marks.into_iter().filter(|r| !r.is_empty()) {
+            job.append(&g[pos..r.start].concat(), 0.0, plain.clone());
+            job.append(&g[r.clone()].concat(), 0.0, mark.clone());
+            pos = r.end;
+        }
+        job.append(&g[pos..].concat(), 0.0, plain.clone());
+        job
+    };
+    let left = build(old, d.hunks.iter().map(|h| h.old.clone()).collect(), &del);
+    let mut right = build(first, d.hunks.iter().map(|h| h.new.clone()).collect(), &ins);
+    for l in lines {
+        right.append("\n", 0.0, plain.clone());
+        right.append(l, 0.0, ins.clone());
+    }
+    (left, right)
 }
 
 /// "Make the paragraph Heading 1" if the replacement changes the kind of the block, `None` if it does not.
@@ -859,6 +988,13 @@ pub fn diff_job(kind: EditKind, old: &str, new: &str, width: f32) -> LayoutJob {
     match kind {
         EditKind::Delete => job.append(&cut(old, 120), 0.0, del),
         EditKind::InsertAfter => job.append(&cut(new, 200), 0.0, ins),
+        EditKind::Title => {
+            if !old.is_empty() {
+                job.append(old, 0.0, del);
+                job.append("\n", 0.0, plain);
+            }
+            job.append(new, 0.0, ins);
+        }
         EditKind::Replace => {
             let (_, first, lines) = split_replace(new);
             let d = cached_diff(old, first);

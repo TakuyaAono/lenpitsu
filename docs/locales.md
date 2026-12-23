@@ -29,7 +29,6 @@ The text on Lenpitsu's screen comes from language files (Fluent, `.ftl`). Japane
 | `{ $name }` などの変数 | **そのまま残す**（語順は変えてよい） |
 | `-brand`（製品名） | 英語の画面では「Lenpitsu (連筆)」。ほかの言語もこのままを勧める |
 | `language-name` | その言語での、その言語の名前（例: `Français`）。「画面の言語」の一覧に出る |
-| `untitled` | 題名のない文書の題名。画面だけでなく、**その言語で書かれた文書を保存するときの題名**にも使う（EPUB の `dc:language` がその言語の文書） |
 | `#` で始まる行 | 説明のコメント。訳さなくてよい |
 
 数で言い分ける文は、Fluent の書き方で書く（英語の言語ファイルの `seconds-ago` などが見本）。分け方（`[one]`、`[few]`、`[many]`、`*[other]`）は言語ごとに Unicode CLDR の決まりに従う。日本語・中国語のように分けない言語は 1 つの文でよい。
@@ -90,7 +89,6 @@ Copy [`crates/pw-i18n/locales/en/lenpitsu.ftl`](../crates/pw-i18n/locales/en/len
 | Variables such as `{ $name }` | **Keep them as they are** (you may move them within the sentence) |
 | `-brand` (product name) | The English screen uses "Lenpitsu (連筆)". Keeping it for other languages is recommended |
 | `language-name` | The name of the language in that language (e.g. `Français`). Shown in the language list |
-| `untitled` | The title of a document without a title. Also used **when saving a document written in that language** (a document whose EPUB `dc:language` is that language) |
 | Lines starting with `#` | Comments for translators. No need to translate |
 
 Write plural forms in Fluent's syntax (see `seconds-ago` in the English file). The categories (`[one]`, `[few]`, `[many]`, `*[other]`) follow Unicode CLDR for each language.

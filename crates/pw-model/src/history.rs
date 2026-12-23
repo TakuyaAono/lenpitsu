@@ -244,7 +244,7 @@ impl Session {
         let picked_seq: Vec<u64> = picked.iter().map(|&i| self.undo[i].seq).collect();
         let mut conflicts: Vec<crate::BlockId> = Vec::new();
         for &i in &picked {
-            let mine: std::collections::HashSet<&crate::BlockId> = self.undo[i].ops.iter().map(Op::block_id).collect();
+            let mine: std::collections::HashSet<&crate::BlockId> = self.undo[i].ops.iter().filter_map(Op::block_id).collect();
             for later in &self.undo[i + 1..] {
                 // Transactions being reverted do not conflict with one another, nor does a reverted
                 // transaction with the one that reverted it
@@ -255,7 +255,7 @@ impl Session {
                     continue;
                 }
                 for op in &later.ops {
-                    let b = op.block_id();
+                    let Some(b) = op.block_id() else { continue };
                     if mine.contains(b) && !conflicts.contains(b) {
                         conflicts.push(b.clone());
                     }

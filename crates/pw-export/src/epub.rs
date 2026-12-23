@@ -102,13 +102,13 @@ pub struct SaveOptions {
     pub draft: bool,
     /// The title was taken from the file name (kept in the manifest).
     pub title_from_file: bool,
-    /// Title for a document without one (in the document language, not the UI language). If empty,
-    /// [`UNTITLED`].
+    /// Title for a document without one. If empty, [`UNTITLED`].
     pub untitled: String,
 }
 
-/// Title when there is neither a title nor [`SaveOptions::untitled`].
-pub const UNTITLED: &str = "Untitled";
+/// What a document without a name or title is called (window title, initial file name, `dc:title` of an EPUB
+/// without a title). The same whatever the UI or document language.
+pub const UNTITLED: &str = "NewDocument";
 
 /// The laid-out author's layout version (reused in the next save if the flow_hash is the same).
 #[derive(Clone, Debug, Default)]
@@ -589,8 +589,7 @@ mod tests {
         assert_eq!(d.meta.identifier, id);
     }
 
-    /// The title of a document without one comes from the save options (looked up in the document language).
-    /// English if there is neither.
+    /// The title of a document without one comes from the save options. "NewDocument" if there is neither.
     #[test]
     fn untitled_document_gets_the_given_title() {
         let mut d = doc();

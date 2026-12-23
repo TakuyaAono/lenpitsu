@@ -31,6 +31,14 @@ fn is_japanese(lang: &str) -> bool {
     lang == "ja" || lang.starts_with("ja-")
 }
 
+/// The Mincho family (used where document text is shown; installed by [`install_ui_font_for`]).
+pub fn serif_family() -> egui::FontFamily {
+    egui::FontFamily::Name("pw-serif".into())
+}
+
+/// Candidates for Mincho (in the same order as the editing canvas).
+const SERIF_CANDIDATES: &[&str] = &["Yu Mincho", "Noto Serif JP", "MS Mincho"];
+
 /// The bold family (installed by [`install_ui_font_for`]).
 pub fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name("pw-bold".into())
@@ -89,6 +97,16 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     }
     bold.extend(order.iter().cloned());
     defs.families.insert(bold_family(), bold);
+    // Without a Mincho font, use the UI font instead
+    let mut serif = order.clone();
+    if let Some((name, mut fd)) = SERIF_CANDIDATES.iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f))) {
+        // Yu Mincho sits high in the line. Lower it so that colored backgrounds and strikethroughs come at
+        // the middle of the characters
+        fd.tweak.y_offset_factor = 0.2;
+        defs.font_data.insert(name.to_string(), fd.into());
+        serif.insert(0, name.to_string());
+    }
+    defs.families.insert(serif_family(), serif);
     defs.families.insert(egui::FontFamily::Proportional, order.clone());
     defs.families.insert(egui::FontFamily::Monospace, order);
     ctx.set_fonts(defs);

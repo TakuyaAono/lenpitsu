@@ -44,14 +44,6 @@ pub const DOCUMENT_LANGUAGES: &[(&str, &str)] = &[
     ("pt", "Português"),
 ];
 
-/// The title given to a document without one. Looked up in the document language, not the UI language (so
-/// that a document made in the English UI does not get the title 「無題」). English if there is no language file
-/// for that language.
-pub fn untitled_for(doc_language: &str) -> String {
-    let tag = if doc_language.is_empty() { "ja" } else { doc_language };
-    catalog().localizer(tag).get("untitled", None)
-}
-
 /// Decides the language and makes it available. Returns the tag of the language.
 pub fn init(requested: Option<&str>) -> String {
     let wanted = requested
@@ -79,17 +71,6 @@ pub fn languages() -> Vec<Language> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The word used in place of a title is looked up in the document language. English for languages without
-    /// a language file.
-    #[test]
-    fn untitled_follows_document_language() {
-        assert_eq!(untitled_for("ja"), "無題");
-        assert_eq!(untitled_for("ja-JP"), "無題");
-        assert_eq!(untitled_for("en"), "Untitled");
-        assert_eq!(untitled_for("en-US"), "Untitled");
-        assert_eq!(untitled_for(""), "無題", "言語のない文書は、保存のときと同じく日本語として扱う");
-    }
 
     /// The language of a new document is that of the OS locale. Changing the UI language does not change it
     /// (the UI language is used only when the OS gives none).

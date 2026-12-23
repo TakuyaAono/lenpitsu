@@ -291,7 +291,6 @@ command-with-shortcut = { $label } ({ $shortcut })
 
 ## Main window
 
-untitled = Untitled
 # Window title. $dirty is "● " when there are unsaved changes
 window-title = { $dirty }{ $title } - { -brand }
 proposal-apply-failed = Could not apply the proposal: { $error }
@@ -353,7 +352,7 @@ ai-proposal = AI proposal
 panel-policy-read-only = The AI only reads. Proposed changes are refused.
 panel-policy-approval = AI changes do not go into the text until you approve them.
 panel-policy-auto = AI changes go into the text right away (Ctrl+Z takes them back).
-panel-empty = No proposals yet. They arrive from the AI (MCP client) through propose_edit.
+panel-empty = No proposals yet. When an AI app proposes a change, it appears here.
 panel-reject-reason = Reason for rejecting
     .hint = Optional. The AI will see it
 panel-accept-all-but-delete = Accept all but deletions
@@ -374,6 +373,9 @@ accept = Accept
 reject = Reject
 compare-title = Compare the rewrite side by side
 compare-current = Current text
+compare-by = Proposed by { $app }
+compare-by-reason = Proposed by { $app }. Reason: { $reason }
+compare-note = Ctrl+Z takes back an accepted change
 ai-log-empty = No AI activity yet.
 seconds-ago = { $count ->
     [one] { $count } second ago
@@ -426,6 +428,7 @@ log-sent-to-ai = Returned to the AI: { $text }
 edit-replace = Replace
 edit-insert = Insert
 edit-delete = Delete
+edit-title = Title
 kind-change = make { $from } into { $to }
 block-paragraph = paragraph
 block-heading = heading { $level }
@@ -650,4 +653,5 @@ log-did-read = Read the text
 log-did-search = Searched the text
 log-did-layout = Checked the page layout
 log-did-propose = Proposed a rewrite
+log-did-title = Proposed a title
 log-did-status = Checked a proposal

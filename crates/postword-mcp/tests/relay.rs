@@ -19,7 +19,7 @@ struct H {
 
 impl Host for H {
     fn documents(&self) -> Vec<DocEntry> {
-        vec![DocEntry { id: "doc-1".into(), title: "中継の確認".into(), path: None, mode: Mode::Yokogaki, policy: AiPolicy::Approval }]
+        vec![DocEntry { id: "doc-1".into(), title: "中継の確認".into(), title_from_file: false, path: None, mode: Mode::Yokogaki, policy: AiPolicy::Approval }]
     }
     fn document(&self, id: &str) -> Option<&Document> {
         (id == "doc-1").then(|| self.session.doc())
@@ -77,7 +77,7 @@ fn relay_carries_mcp_over_stdio() {
             // read, for example Codex)
             for t in &tools {
                 let read_only = t.annotations.as_ref().and_then(|a| a.read_only_hint);
-                assert_eq!(read_only, Some(t.name != "propose_edit"), "{}", t.name);
+                assert_eq!(read_only, Some(!t.name.starts_with("propose_")), "{}", t.name);
             }
             let tools = tools.len();
             let prompts = c.list_all_prompts().await.unwrap().len();
@@ -109,7 +109,7 @@ fn relay_carries_mcp_over_stdio() {
         std::thread::sleep(Duration::from_millis(2));
     }
     let (text, exited, tools, prompts) = client.join().unwrap();
-    assert_eq!(tools, 7);
+    assert_eq!(tools, 8);
     assert_eq!(prompts, 4);
     assert_eq!(before_call, Some(0), "一覧を答えるだけなら連筆につながない");
     assert_eq!(bridge.connections(), 1, "ツールを呼んだときにつなぐ");
