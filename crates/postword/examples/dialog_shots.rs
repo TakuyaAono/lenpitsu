@@ -205,6 +205,41 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         save(&mut h, dir, &format!("{lang}-settings-{name}{suffix}.png"));
     }
 
+    // Instructions for the extension
+    let gone = Some("Z:/none/lenpitsu.mcpb".into());
+    let file = Some("lenpitsu.mcpb".into());
+    for (name, state, open_it, file) in [
+        ("ext-closed", Status::NotRegistered, false, file.clone()),
+        ("ext-install", Status::NotRegistered, true, file.clone()),
+        ("ext-switch", Status::Registered, true, file.clone()),
+        ("ext-reinstall", Status::Extension, true, file.clone()),
+        ("ext-off", Status::ExtensionOff, false, file),
+        ("ext-missing", Status::NotRegistered, true, None),
+        ("ext-reinstall-missing", Status::Extension, true, None),
+        ("ext-folder-failed", Status::NotRegistered, true, gone),
+    ] {
+        let one = |id: &str| if id == "claude-desktop" { state.clone() } else { usual(id) };
+        let mut panel = Panel::sample(clients(&one), None).0;
+        panel.set_extension_file(file);
+        if open_it {
+            panel.open_guide("claude-desktop");
+        }
+        let mut h = harness(open(SettingsTab::Connect), scale);
+        h.state_mut().set_clients(panel);
+        h.run_steps(4);
+        if name == "ext-folder-failed" {
+            let text = pw_i18n::tr("client-open-folder");
+            h.get_by_label(&format!("Claude Desktop: {text}")).click();
+            h.run_steps(4);
+        }
+        save(&mut h, dir, &format!("{lang}-settings-{name}{suffix}.png"));
+        if name == "ext-install" && scale == 1.0 {
+            h.set_size(Vec2::new(640.0, 400.0));
+            h.run_steps(6);
+            save(&mut h, dir, &format!("{lang}-settings-{name}-640.png"));
+        }
+    }
+
     let mut h = harness(open(SettingsTab::Log), scale);
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-settings-log-empty{suffix}.png"));

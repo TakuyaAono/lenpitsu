@@ -555,6 +555,23 @@ client-disconnect = Disconnect
 client-button-name = { $client }: { $action }
 client-none = No AI app that works with Lenpitsu was found on this PC.
 client-changing = Changing the settings…
+# Guide to installing the extension. $client is the name of the app
+client-extension-off = The extension is installed but turned off. Turn it on in { $client }, under Settings, Extensions.
+client-extension-install = Install as an extension
+client-extension-switch = Switch to the extension
+client-extension-reinstall = Reinstall or remove
+client-extension-optional = You do not need the extension if you use Connect.
+client-extension-find = Open the folder and find this file.
+client-extension-drag = Open { $client } and drag the file into its window.
+client-extension-confirm = When { $client } asks, check the details and install it.
+client-extension-after = When it is installed, this row changes to “Connected as an extension”.
+client-extension-disconnect-first = Choose Disconnect first. If both are set up, every tool is listed twice.
+client-extension-remove = In { $client }, open Settings, then Extensions, and remove Lenpitsu. To only remove it, stop here.
+client-extension-quit = Quit { $client } (also from the notification area icon).
+client-extension-drag-again = Open { $client } and drag this file into its window.
+client-extension-missing = Cannot find the extension file ({ $file }). Extract the Lenpitsu zip again, or use Connect.
+client-open-folder = Open folder
+client-folder-failed = Could not open the folder: { $error }
 
 ## Editing surface
 

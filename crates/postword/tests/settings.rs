@@ -1,6 +1,8 @@
 //! The "Settings" window (not shown on screen). Does not touch the settings of this PC or of the AI apps.
 //! Some tests switch the UI language, so they are in a file of their own and run one after another.
 
+use std::cell::RefCell;
+use std::rc::Rc;
 use std::sync::{Mutex, MutexGuard};
 
 use egui::accesskit::Role;
@@ -94,6 +96,117 @@ fn connection_states_are_shown_per_app() {
     h.run_steps(1);
     key(&mut h, Key::Enter);
     h.get_by_label("設定をコピー");
+}
+
+/// A sample that sets only the state of Claude Desktop. Reading again returns the current `state`.
+fn desktop(state: &Rc<RefCell<Status>>, changing: bool) -> (Panel, std::sync::mpsc::Sender<Result<(), String>>) {
+    let state = state.clone();
+    let read = move || {
+        let of = |id: &str| if id == "claude-desktop" { state.borrow().clone() } else { Status::NotRegistered };
+        def::load(None).0.into_iter().map(|d| (d.clone(), of(&d.id))).collect()
+    };
+    Panel::sample_from(read, changing.then_some("claude-desktop"))
+}
+
+fn focus_window(h: &mut Harness<'static, App>, on: bool) {
+    h.input_mut().focused = on;
+    h.run_steps(2);
+}
+
+/// The extension instructions start collapsed and show contents that match the state. Not shown for apps
+/// without `[extension]` in their definition.
+#[test]
+fn extension_guide_follows_the_state() {
+    let (_g, mut h) = harness();
+    let cases = [
+        (Status::NotRegistered, Some(("拡張機能で入れる", "フォルダーを開いて、このファイルを見つけます。"))),
+        (Status::Registered, Some(("拡張機能に替える", "先に「外す」を押してください。両方あると、同じ道具が 2 つずつ並びます。"))),
+        (Status::Elsewhere("x".into()), Some(("拡張機能に替える", "先に「外す」を押してください。両方あると、同じ道具が 2 つずつ並びます。"))),
+        (Status::Extension, Some(("入れ直す、外す", "Claude Desktop を終了します（通知領域のアイコンからも）。"))),
+        (Status::ExtensionOff, None),
+        (Status::Doubled, None),
+        (Status::Unreadable("x".into()), None),
+    ];
+    let names = ["拡張機能で入れる", "拡張機能に替える", "入れ直す、外す"];
+    for (state, guide) in cases {
+        h.state_mut().open_settings(SettingsTab::Connect);
+        h.state_mut().set_clients(desktop(&Rc::new(RefCell::new(state.clone())), false).0);
+        h.run_steps(3);
+        let shown: Vec<_> =
+            names.iter().filter(|n| h.query_all_by_label(&format!("Claude Desktop: {n}")).count() > 0).copied().collect();
+        assert_eq!(shown, guide.iter().map(|g| g.0).collect::<Vec<_>>(), "{state:?}");
+        assert_eq!(h.query_all_by_label("LM Studio: 拡張機能で入れる").count(), 0);
+        if let Some((name, text)) = guide {
+            assert_eq!(h.query_all_by_label(text).count(), 0, "初めは閉じている: {state:?}");
+            h.get_by_label(&format!("Claude Desktop: {name}")).click();
+            h.run_steps(3);
+            h.get_by_label(text);
+        }
+        if state == Status::ExtensionOff {
+            assert_eq!(h.query_all_by_label("Claude Desktop: つなぐ").count(), 0);
+        }
+    }
+}
+
+/// After "Remove", it stays open and switches to the installation steps. Returning to the Lenpitsu window
+/// reads the state again; if installed, it closes and says so.
+#[test]
+fn extension_guide_after_disconnecting_and_installing() {
+    let (_g, mut h) = harness();
+    h.state_mut().open_settings(SettingsTab::Connect);
+    let state = Rc::new(RefCell::new(Status::Registered));
+    let (mut panel, tx) = desktop(&state, true);
+    panel.open_guide("claude-desktop");
+    h.state_mut().set_clients(panel);
+    h.run_steps(3);
+    let (step, done) = ("フォルダーを開いて、このファイルを見つけます。", "外しました。Claude Desktop を開き直すと反映されます");
+    assert_eq!(h.query_all_by_label("Claude Desktop: 拡張機能に替える").count(), 0, "変更中は出さない");
+    *state.borrow_mut() = Status::NotRegistered;
+    tx.send(Ok(())).unwrap();
+    h.run_steps(3);
+    h.get_by_label(step);
+    h.get_by_label(done);
+    // If it is not installed yet, "Removed" and the steps stay after returning
+    focus_window(&mut h, false);
+    focus_window(&mut h, true);
+    h.get_by_label(step);
+    h.get_by_label(done);
+    focus_window(&mut h, false);
+    *state.borrow_mut() = Status::Extension;
+    h.run_steps(2);
+    assert_eq!(h.query_all_by_label("拡張機能でつないであります").count(), 0);
+    focus_window(&mut h, true);
+    h.get_by_label("拡張機能でつないであります");
+    h.get_by_label("Claude Desktop: 入れ直す、外す");
+    assert_eq!(h.query_all_by_label("Claude Desktop を終了します（通知領域のアイコンからも）。").count(), 0, "閉じる");
+}
+
+/// The steps are not shown when there is no extension file. If the folder cannot be opened, the reason is
+/// shown.
+#[test]
+fn extension_file_problems_are_told() {
+    let (_g, mut h) = harness();
+    h.state_mut().open_settings(SettingsTab::Connect);
+    let missing = "拡張機能のファイル（lenpitsu.mcpb）が見つかりません。連筆の zip を展開し直すか、「つなぐ」を使ってください。";
+    let show = |h: &mut Harness<'static, App>, state: Status, file: Option<&str>| {
+        let (mut panel, _tx) = desktop(&Rc::new(RefCell::new(state)), false);
+        panel.set_extension_file(file.map(Into::into));
+        panel.open_guide("claude-desktop");
+        h.state_mut().set_clients(panel);
+        h.run_steps(3);
+    };
+    show(&mut h, Status::NotRegistered, None);
+    h.get_by_label(missing);
+    assert_eq!(h.query_all_by_label("Claude Desktop: フォルダーを開く").count(), 0);
+    assert_eq!(h.query_all_by_label("確認の画面が出たら、内容を見て入れます。").count(), 0);
+    show(&mut h, Status::Extension, None);
+    h.get_by_label(missing);
+    h.get_by_label("Claude Desktop を終了します（通知領域のアイコンからも）。");
+    // The file does not exist, so this fails without opening Explorer
+    show(&mut h, Status::NotRegistered, Some("Z:/ない/lenpitsu.mcpb"));
+    h.get_by_label("Claude Desktop: フォルダーを開く").click();
+    h.run_steps(3);
+    h.get_by_label_contains("フォルダーを開けませんでした: ");
 }
 
 /// Choosing a language switches at once and is kept in the settings file.

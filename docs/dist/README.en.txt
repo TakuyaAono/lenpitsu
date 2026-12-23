@@ -33,8 +33,8 @@ What is inside
 lenpitsu.exe              The word processor
 lenpitsu-mcp.exe          Connects AI apps to Lenpitsu (you do not open this yourself)
 lenpitsu.mcpb             Extension for Claude Desktop. Not needed if you use Connect.
-                          To use it, open Lenpitsu once, then drag this file onto the
-                          Extensions page in the Claude Desktop settings. Do not use both.
+                          To use it, open Lenpitsu once, then drag this file into the
+                          Claude Desktop window. Do not use both.
 languages\                How to add a display language, with the English file as a sample
 LICENSE.txt               License of Lenpitsu
 THIRD-PARTY-LICENSES.txt  Licenses of other software contained in Lenpitsu

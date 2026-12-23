@@ -53,7 +53,10 @@ To install it:
 
 1. Start Lenpitsu once (the extension finds Lenpitsu from the record of its location, which Lenpitsu writes at startup)
 2. If it was registered with the "Connect" button, remove that with "Remove"
-3. Open the "Extensions" page in the settings of Claude Desktop, and drag and drop `lenpitsu.mcpb` onto the window
+3. Open Claude Desktop and drag `lenpitsu.mcpb` into its window
+4. When a confirmation appears, read it and install
+
+The same steps are shown under "Install as an extension" in the Claude Desktop row of "Connecting AI" in "Settings" (`lenpitsu.mcpb` is looked for in the same folder as the running `lenpitsu.exe`).
 
 **To reinstall**, first remove the old extension, quit Claude Desktop (from the task tray too), and then install. Installing over the old one can leave the display name and so on as they were.
 
@@ -61,7 +64,7 @@ To install it:
 
 The display name of the extension (`display_name`) is also put before the tool names, with every character other than alphanumerics, `_` and `-` replaced with `_`. So it is "Lenpitsu", in letters only ("Lenpitsu (連筆)" gave `Lenpitsu_______list_documents`; "Lenpitsu" gives `Lenpitsu__list_documents`).
 
-Whether it is installed as an extension is judged by `[extension]` in the definition file (it is installed if a folder in `paths` exists, and the `enabled` key in the `.json` of the same name in the `settings` folder is not false). If installed, "Connect" is not shown, and if it is also registered in the settings file, the duplication is reported.
+Whether it is installed as an extension is judged by `[extension]` in the definition file (it is installed if a folder in `paths` exists, and the `enabled` key in the `.json` of the same name in the `settings` folder is not false). If false, it counts as installed but off, and the user is told to turn it on. In both cases "Connect" is not shown, and if it is also registered in the settings file, the duplication is reported.
 
 ## Clients that use the same folder
 

@@ -1,6 +1,7 @@
 //! The list of clients and the registration buttons ("Connecting AI" in "Settings").
 
-use std::path::PathBuf;
+use std::collections::BTreeSet;
+use std::path::{Path, PathBuf};
 use std::sync::mpsc::{Receiver, Sender, TryRecvError, channel};
 
 use pw_i18n::t;
@@ -8,12 +9,33 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon, NoticeKind};
 
 use super::def::{self, Definition};
-use super::{Status, register, relay_path, status, unregister};
+use super::{EXTENSION_FILE, Status, extension_file, register, relay_path, show_in_folder, status, unregister};
 
 /// The registration change being run (client commands take seconds, so they run on another thread).
 struct Busy {
     id: String,
     done: Receiver<Result<(), String>>,
+}
+
+/// How a sample list is read.
+type Sample = Box<dyn Fn() -> Vec<(Definition, Status)>>;
+
+/// Contents of the extension instructions.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Guide {
+    Install,
+    /// It is registered through "Connect", so have the user remove that first.
+    Switch,
+    Reinstall,
+}
+
+/// What was pressed in a row.
+enum Act {
+    Connect,
+    Disconnect,
+    /// Opens and closes the extension instructions.
+    Toggle,
+    OpenFolder,
 }
 
 #[derive(Default)]
@@ -26,43 +48,100 @@ pub struct Panel {
     busy: Option<Busy>,
     /// Result of the last operation (ID of the app, and the reason if it failed).
     result: Option<(String, Result<(), String>)>,
-    /// A sample list (does not read the real state again).
-    fixed: bool,
+    /// The app whose extension instructions are open.
+    open: BTreeSet<String>,
+    /// The extension file. `None` if not found.
+    file: Option<PathBuf>,
+    /// Why the folder could not be opened (ID of the app and reason).
+    folder_error: Option<(String, String)>,
+    /// Whether the Lenpitsu window was in front at the previous draw.
+    focused: bool,
+    /// A sample list (does not read the real state).
+    sample: Option<Sample>,
 }
 
 impl Panel {
     /// Makes a sample list (for tests and screenshots). The `changing` app is shown as changing, and ends
     /// when a result is sent to the returned sender.
     pub fn sample(clients: Vec<(Definition, Status)>, changing: Option<&str>) -> (Self, Sender<Result<(), String>>) {
+        Self::sample_from(move || clients.clone(), changing)
+    }
+
+    /// A sample that calls `read` every time it is read again.
+    pub fn sample_from(
+        read: impl Fn() -> Vec<(Definition, Status)> + 'static,
+        changing: Option<&str>,
+    ) -> (Self, Sender<Result<(), String>>) {
         let (tx, done) = channel();
         let busy = changing.map(|id| Busy { id: id.to_string(), done });
         let relay = Some(PathBuf::from("lenpitsu-mcp.exe"));
-        (Self { loaded: true, fixed: true, relay, clients, busy, ..Self::default() }, tx)
+        let file = Some(PathBuf::from(EXTENSION_FILE));
+        (Self { loaded: true, clients: read(), sample: Some(Box::new(read)), relay, busy, file, ..Self::default() }, tx)
     }
 
-    /// Read the state again on the next draw (a change in progress continues).
+    /// Sets the extension file of the sample (`None` gives the "not found" look).
+    pub fn set_extension_file(&mut self, file: Option<PathBuf>) {
+        self.file = file;
+    }
+
+    /// Keeps the extension instructions open.
+    pub fn open_guide(&mut self, id: &str) {
+        self.open.insert(id.to_string());
+    }
+
+    /// When the settings window opens. The state is read again on the next draw, and instructions start out
+    /// closed (a change in progress continues).
     pub fn reload(&mut self) {
         self.loaded = false;
         self.result = None;
+        self.open.clear();
+        self.folder_error = None;
     }
 
     /// Reads the definition files and the registration states again.
     fn refresh(&mut self) {
         self.loaded = true;
-        if self.fixed {
+        if let Some(read) = &self.sample {
+            let clients = read();
+            self.replace(clients);
             return;
         }
+        self.file = extension_file();
         self.relay = relay_path();
         let relay = self.relay.clone().unwrap_or_default();
         let (defs, errors) = def::load(def::user_dir().as_deref());
-        self.clients = defs
+        let clients = defs
             .into_iter()
             .map(|d| {
                 let s = status(&d, &relay);
                 (d, s)
             })
             .collect();
+        self.replace(clients);
         self.errors = errors;
+    }
+
+    /// Replaces the list. For apps where the extension got installed, closes the instructions and clears the
+    /// previous result.
+    fn replace(&mut self, clients: Vec<(Definition, Status)>) {
+        for (d, _) in clients.iter().filter(|(_, s)| *s == Status::Extension) {
+            let before = self.clients.iter().find(|(old, _)| old.id == d.id).map(|(_, s)| s);
+            if before.is_some_and(|s| *s != Status::Extension) {
+                self.open.remove(&d.id);
+                self.result.take_if(|(id, _)| *id == d.id);
+            }
+        }
+        self.clients = clients;
+    }
+
+    /// While the instructions are open, read the state again on returning to the Lenpitsu window (the text of
+    /// the previous result stays).
+    fn watch_focus(&mut self, ctx: &egui::Context) {
+        let focused = ctx.input(|i| i.focused);
+        if focused && !self.focused && !self.open.is_empty() && self.busy.is_none() {
+            self.refresh();
+        }
+        self.focused = focused;
     }
 
     fn poll(&mut self, ctx: &egui::Context) {
@@ -94,6 +173,7 @@ impl Panel {
             self.refresh();
         }
         self.poll(ui.ctx());
+        self.watch_focus(ui.ctx());
         let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
         let Some(relay) = self.relay.clone() else {
             widgets::notice(ui, NoticeKind::Error, &t!("client-relay-missing"));
@@ -101,7 +181,7 @@ impl Panel {
             return;
         };
         let found: Vec<&(Definition, Status)> = self.clients.iter().filter(|(_, s)| *s != Status::NotInstalled).collect();
-        let mut act: Option<(Definition, bool)> = None;
+        let mut act: Option<(Definition, Act)> = None;
         if found.is_empty() {
             wrap(ui, theme::body(t!("client-none")));
         } else {
@@ -109,8 +189,8 @@ impl Panel {
             ui.add_space(16.0);
             widgets::row_list(ui, |ui| {
                 for (i, (d, s)) in found.into_iter().enumerate() {
-                    if let Some(add) = self.row(ui, i == 0, d, s) {
-                        act = Some((d.clone(), add));
+                    if let Some(a) = self.row(ui, i == 0, d, s) {
+                        act = Some((d.clone(), a));
                     }
                 }
             });
@@ -126,22 +206,114 @@ impl Panel {
             let text = t!("client-definition-bad", file = file.as_str(), error = e.as_str());
             widgets::notice(ui, NoticeKind::Error, &text);
         }
-        if let Some((d, add)) = act {
-            let ctx = ui.ctx().clone();
-            self.start(&ctx, d, add, relay);
+        let ctx = ui.ctx().clone();
+        match act {
+            Some((d, Act::Connect)) => self.start(&ctx, d, true, relay),
+            Some((d, Act::Disconnect)) => self.start(&ctx, d, false, relay),
+            Some((d, Act::Toggle)) => {
+                self.folder_error = None;
+                if !self.open.remove(&d.id) {
+                    self.open.insert(d.id);
+                }
+            }
+            Some((d, Act::OpenFolder)) => {
+                let opened = show_in_folder(self.file.as_deref().unwrap_or(Path::new(EXTENSION_FILE)));
+                self.folder_error = opened.err().map(|e| (d.id, e.to_string()));
+            }
+            None => {}
         }
     }
 
-    /// One row per app: name and state on the left, actions on the right. `Some(true)` to connect,
-    /// `Some(false)` to remove.
-    fn row(&self, ui: &mut egui::Ui, first: bool, d: &Definition, s: &Status) -> Option<bool> {
+    /// The extension instructions. `None` when not shown.
+    fn guide(&self, d: &Definition, s: &Status) -> Option<Guide> {
+        if d.extension.is_none() || self.busy.as_ref().is_some_and(|b| b.id == d.id) {
+            return None;
+        }
+        match s {
+            Status::NotRegistered => Some(Guide::Install),
+            Status::Registered | Status::Elsewhere(_) => Some(Guide::Switch),
+            Status::Extension => Some(Guide::Reinstall),
+            Status::NotInstalled | Status::ExtensionOff | Status::Doubled | Status::Unreadable(_) => None,
+        }
+    }
+
+    /// The box with the extension instructions. `true` if "Open folder" was pressed.
+    fn guide_box(&self, ui: &mut egui::Ui, d: &Definition, guide: Guide) -> bool {
+        let client = d.name.as_str();
+        let mut open = false;
+        let missing = |ui: &mut egui::Ui| {
+            let text = theme::body(t!("client-extension-missing", file = EXTENSION_FILE));
+            widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, text);
+        };
+        let frame = egui::Frame::new().fill(theme::KINARI).corner_radius(8).inner_margin(16);
+        frame.show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            ui.spacing_mut().item_spacing.y = 12.0;
+            match guide {
+                Guide::Switch => {
+                    widgets::marked_text(ui, Icon::Warn, theme::WARN, theme::body(t!("client-extension-disconnect-first")));
+                }
+                Guide::Install if self.file.is_none() => missing(ui),
+                Guide::Install => {
+                    ui.add(egui::Label::new(theme::note(t!("client-extension-optional"))).wrap());
+                    step(ui, 1, |ui| {
+                        text(ui, t!("client-extension-find"));
+                        open = file_box(ui, client);
+                    });
+                    step(ui, 2, |ui| text(ui, t!("client-extension-drag", client = client)));
+                    step(ui, 3, |ui| text(ui, t!("client-extension-confirm", client = client)));
+                    ui.add(egui::Label::new(theme::note(t!("client-extension-after"))).wrap());
+                }
+                Guide::Reinstall => {
+                    step(ui, 1, |ui| text(ui, t!("client-extension-remove", client = client)));
+                    step(ui, 2, |ui| text(ui, t!("client-extension-quit", client = client)));
+                    step(ui, 3, |ui| {
+                        if self.file.is_none() {
+                            missing(ui);
+                        } else {
+                            text(ui, t!("client-extension-drag-again", client = client));
+                            open = file_box(ui, client);
+                        }
+                    });
+                }
+            }
+        });
+        if let Some((_, e)) = self.folder_error.as_ref().filter(|(id, _)| *id == d.id) {
+            ui.add_space(8.0);
+            let text = t!("client-folder-failed", error = e.as_str());
+            widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
+        }
+        open
+    }
+
+    /// One row per app: name and state on the left, actions on the right, extension instructions below.
+    fn row(&self, ui: &mut egui::Ui, first: bool, d: &Definition, s: &Status) -> Option<Act> {
         let changing = self.busy.as_ref().is_some_and(|b| b.id == d.id);
         let idle = self.busy.is_none();
         let id = egui::Id::unique(("pw-client", d.id.as_str()));
+        let guide = self.guide(d, s);
+        let opened = guide.filter(|_| self.open.contains(&d.id));
+        let mut toggled = false;
+        let folder = std::cell::Cell::new(false);
+        // There are several widgets with the same name, so tell screen readers which app each belongs to
+        let name = |ui: &egui::Ui, r: &egui::Response, text: &str| {
+            let name = t!("client-button-name", client = d.name.as_str(), action = text);
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        };
         let left = |ui: &mut egui::Ui| {
             ui.label(theme::heading(&d.name));
+            // Tell screen readers too when the state changes
+            let live = |ui: &egui::Ui, r: &egui::Response| {
+                ui.ctx().accesskit_node_builder(r.id, |n| n.set_live(egui::accesskit::Live::Polite));
+            };
             let soft = |ui: &mut egui::Ui, text: String| {
-                ui.add(egui::Label::new(theme::note(text)).wrap());
+                let r = ui.add(egui::Label::new(theme::note(text)).wrap());
+                live(ui, &r);
+            };
+            let mark = |ui: &mut egui::Ui, icon: Icon, color, text: String| {
+                let r = widgets::icon_text(ui, icon, color, theme::note(text));
+                live(ui, &r);
+                r
             };
             if changing {
                 soft(ui, t!("client-changing"));
@@ -156,53 +328,113 @@ impl Panel {
                 Status::Registered => {
                     let note = d.note(&pw_i18n::language()).unwrap_or_default();
                     let text = t!("client-registered", note = note);
-                    widgets::icon_text(ui, Icon::Check, theme::INSERT_GREEN, theme::note(text.trim_end()));
+                    mark(ui, Icon::Check, theme::INSERT_GREEN, text.trim_end().to_string());
                 }
                 Status::Elsewhere(path) => {
-                    widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(t!("client-elsewhere")))
-                        .on_hover_text(path);
+                    mark(ui, Icon::Warn, theme::WARN, t!("client-elsewhere")).on_hover_text(path);
                 }
                 Status::Extension => {
-                    widgets::icon_text(ui, Icon::Check, theme::INSERT_GREEN, theme::note(t!("client-extension")));
+                    mark(ui, Icon::Check, theme::INSERT_GREEN, t!("client-extension"));
+                }
+                Status::ExtensionOff => {
+                    mark(ui, Icon::Warn, theme::WARN, t!("client-extension-off", client = d.name.as_str()));
                 }
                 Status::Doubled => {
-                    widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(t!("client-doubled")));
+                    mark(ui, Icon::Warn, theme::WARN, t!("client-doubled"));
                 }
                 Status::Unreadable(e) => {
-                    let text = t!("client-unreadable", error = e.as_str());
-                    widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
+                    mark(ui, Icon::Error, theme::DELETE_RED, t!("client-unreadable", error = e.as_str()));
                 }
             }
             if let Some(Err(e)) = result {
-                let text = t!("client-change-failed", error = e.as_str());
-                widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
+                mark(ui, Icon::Error, theme::DELETE_RED, t!("client-change-failed", error = e.as_str()));
+            }
+            if let Some(g) = guide {
+                let text = match g {
+                    Guide::Install => t!("client-extension-install"),
+                    Guide::Switch => t!("client-extension-switch"),
+                    Guide::Reinstall => t!("client-extension-reinstall"),
+                };
+                let r = widgets::small_disclosure(ui, opened.is_some(), &text);
+                name(ui, &r, &text);
+                toggled = r.clicked();
             }
         };
-        widgets::row(ui, id, first, theme::PAPER, left, |ui| {
+        let below = opened.map(|g| {
+            let folder = &folder;
+            move |ui: &mut egui::Ui| folder.set(self.guide_box(ui, d, g))
+        });
+        let right = |ui: &mut egui::Ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let mut act = None;
-            let mut button = |ui: &mut egui::Ui, on: bool, kind: ButtonKind, text: String, add: bool| {
+            let mut button = |ui: &mut egui::Ui, on: bool, kind: ButtonKind, text: String, on_click: Act| {
                 let r = widgets::button_enabled(ui, on && idle, kind, &text);
-                // There are several buttons with the same name, so tell screen readers which app each belongs
-                // to
-                let name = t!("client-button-name", client = d.name.as_str(), action = text);
-                ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+                name(ui, &r, &text);
                 if r.clicked() {
-                    act = Some(add);
+                    act = Some(on_click);
                 }
             };
             match s {
-                Status::Registered | Status::Extension | Status::Doubled => {}
-                Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), true),
-                Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), true),
+                Status::Registered | Status::Extension | Status::ExtensionOff | Status::Doubled => {}
+                Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), Act::Connect),
+                Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), Act::Connect),
                 Status::NotRegistered | Status::NotInstalled => {
-                    button(ui, true, ButtonKind::Accent, t!("client-connect"), true);
+                    button(ui, true, ButtonKind::Accent, t!("client-connect"), Act::Connect);
                 }
             }
             if matches!(s, Status::Registered | Status::Elsewhere(_) | Status::Doubled) {
-                button(ui, true, ButtonKind::Normal, t!("client-disconnect"), false);
+                button(ui, true, ButtonKind::Normal, t!("client-disconnect"), Act::Disconnect);
             }
             act
-        })
+        };
+        let act = widgets::row_with(ui, id, first, theme::PAPER, left, right, below);
+        if toggled {
+            return Some(Act::Toggle);
+        }
+        if folder.get() { Some(Act::OpenFolder) } else { act }
     }
+}
+
+fn text(ui: &mut egui::Ui, text: String) {
+    ui.add(egui::Label::new(theme::body(text)).wrap());
+}
+
+/// A numbered step.
+fn step(ui: &mut egui::Ui, n: usize, add: impl FnOnce(&mut egui::Ui)) {
+    ui.horizontal_top(|ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());
+        ui.painter().circle_filled(rect.center(), 11.0, theme::AI_TINT);
+        let n = egui::RichText::new(n.to_string()).font(theme::bold(13.0)).color(theme::AI_DEEP);
+        ui.put(rect, egui::Label::new(n));
+        ui.vertical(|ui| {
+            ui.spacing_mut().item_spacing.y = 8.0;
+            ui.set_width(ui.available_width());
+            add(ui);
+        });
+    });
+}
+
+/// The name of the extension file and "Open folder". `true` if pressed.
+fn file_box(ui: &mut egui::Ui, client: &str) -> bool {
+    let frame = egui::Frame::new()
+        .fill(theme::PAPER)
+        .stroke(egui::Stroke::new(1.0, theme::RULE))
+        .corner_radius(theme::RADIUS)
+        .inner_margin(egui::Margin { left: 12, right: 8, top: 7, bottom: 7 });
+    let row = |ui: &mut egui::Ui| {
+        ui.spacing_mut().item_spacing.x = 8.0;
+        let (rect, _) = ui.allocate_exact_size(Icon::File.size(), egui::Sense::hover());
+        Icon::File.paint(ui.painter(), rect.min, theme::INK);
+        ui.label(theme::body(EXTENSION_FILE));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            let text = t!("client-open-folder");
+            let r = widgets::button(ui, ButtonKind::Normal, &text);
+            let name = t!("client-button-name", client = client, action = text);
+            ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+            r.clicked()
+        })
+        .inner
+    };
+    frame.show(ui, |ui| ui.horizontal(row).inner).inner
 }

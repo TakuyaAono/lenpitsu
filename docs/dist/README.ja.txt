@@ -32,9 +32,9 @@ Windows が確認を出すことがあります。
 --------------
 lenpitsu.exe              本体
 lenpitsu-mcp.exe          AI アプリと本体の間をつなぐもの（直接は開きません）
-lenpitsu.mcpb             Claude Desktop の拡張。「つなぐ」を使うなら要りません。
-                          使うときは、連筆を一度開いてから、Claude Desktop の設定の
-                          「拡張機能」の画面へドラッグします。両方は使わないでください。
+lenpitsu.mcpb             Claude Desktop の拡張機能。「つなぐ」を使うなら要りません。
+                          使うときは、連筆を一度開いてから、Claude Desktop の窓の中へ
+                          ドラッグします。両方は使わないでください。
 languages\                画面の言語を足すための説明と、英語の見本
 LICENSE.txt               連筆のライセンス
 THIRD-PARTY-LICENSES.txt  連筆に含まれるほかのソフトウェアのライセンス

@@ -32,6 +32,8 @@ pub enum Icon {
     Right,
     /// Notice.
     Info,
+    /// File.
+    File,
     Portrait,
     Landscape,
     /// Pages with a fixed layout (2 pages).
@@ -47,6 +49,7 @@ impl Icon {
             Icon::Close | Icon::Up | Icon::Down | Icon::Left | Icon::Right => vec2(12.0, 12.0),
             Icon::Folded | Icon::Unfolded => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
+            Icon::File => vec2(20.0, 24.0),
             Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
         }
     }
@@ -101,6 +104,14 @@ impl Icon {
                 p.circle_stroke(pt(7.0, 7.0), 6.0, Stroke::new(1.4, color));
                 line((7.0, 3.3), (7.0, 4.8), 1.5);
                 line((7.0, 6.5), (7.0, 10.5), 1.5);
+            }
+            Icon::File => {
+                let edge = vec![pt(2.0, 1.5), pt(12.0, 1.5), pt(18.0, 7.5), pt(18.0, 22.5), pt(2.0, 22.5)];
+                p.add(egui::Shape::closed_line(edge, Stroke::new(1.5, color)));
+                p.line(vec![pt(12.0, 1.5), pt(12.0, 7.5), pt(18.0, 7.5)], Stroke::new(1.5, color));
+                for y in [13.0, 17.0] {
+                    p.line_segment([pt(6.0, y), pt(14.0, y)], Stroke::new(1.6, theme::AI_BLUE));
+                }
             }
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
@@ -337,8 +348,17 @@ pub fn icon_button_enabled(ui: &mut Ui, enabled: bool, icon: Icon, name: &str) -
 /// A heading that opens and folds what is below when pressed. The left end of the mark, not of the text, is
 /// aligned with the surroundings.
 pub fn disclosure(ui: &mut Ui, open: bool, text: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::AI_BLUE);
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, theme::CONTROL_HEIGHT), Sense::click());
+    disclosure_sized(ui, open, text, 14.0, theme::CONTROL_HEIGHT)
+}
+
+/// [`disclosure`] in the size of a note (for adding inside a row).
+pub fn small_disclosure(ui: &mut Ui, open: bool, text: &str) -> Response {
+    disclosure_sized(ui, open, text, 13.0, 24.0)
+}
+
+fn disclosure_sized(ui: &mut Ui, open: bool, text: &str, size: f32, height: f32) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), theme::AI_BLUE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, height), Sense::click());
     resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
     ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
     let back = rect.expand2(vec2(8.0, 0.0));
@@ -356,11 +376,16 @@ pub fn disclosure(ui: &mut Ui, open: bool, text: &str) -> Response {
 
 /// Mark and text. The mark is aligned to the height of the 1st line. Returns the response of the text.
 pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) -> Response {
+    marked_text(ui, icon, color, text.color(color))
+}
+
+/// [`icon_text`] with only the mark colored.
+pub fn marked_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) -> Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(vec2(icon.size().x, 18.0), Sense::hover());
         icon.paint(ui.painter(), rect.center() - icon.size() / 2.0, color);
-        ui.add(egui::Label::new(text.color(color)).wrap())
+        ui.add(egui::Label::new(text).wrap())
     })
     .inner
 }
@@ -853,6 +878,19 @@ pub fn row<R>(
     left: impl FnOnce(&mut Ui),
     right: impl FnOnce(&mut Ui) -> R,
 ) -> R {
+    row_with(ui, id, first, fill, left, right, None::<fn(&mut Ui)>)
+}
+
+/// [`row`] with contents (`below`) that can be added below, using the full width of the row.
+pub fn row_with<R>(
+    ui: &mut Ui,
+    id: Id,
+    first: bool,
+    fill: Color32,
+    left: impl FnOnce(&mut Ui),
+    right: impl FnOnce(&mut Ui) -> R,
+    below: Option<impl FnOnce(&mut Ui)>,
+) -> R {
     // The width of the operations on the right is the value from the last drawing (the first time, measure it
     // and draw this frame again)
     let known: Option<f32> = ui.data(|d| d.get_temp(id));
@@ -877,7 +915,12 @@ pub fn row<R>(
         ui.data_mut(|d| d.insert_temp(id, used));
         ui.ctx().request_discard("row width");
     }
-    let rect = Rect::from_min_size(full.min, vec2(full.width(), h + 24.0));
+    let mut bottom = inner.top() + h;
+    if let Some(below) = below {
+        let area = Rect::from_min_max(pos2(inner.left(), bottom + 12.0), inner.max);
+        bottom = ui.scope_builder(UiBuilder::new().max_rect(area), below).response.rect.bottom();
+    }
+    let rect = Rect::from_min_max(full.min, pos2(full.right(), bottom + 12.0));
     ui.painter().set(shape, egui::Shape::rect_filled(rect.shrink(1.0), CornerRadius::same(7), fill));
     if !first {
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::RULE));

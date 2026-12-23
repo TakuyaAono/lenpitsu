@@ -34,6 +34,8 @@ pub enum Status {
     Elsewhere(String),
     /// Not registered in the settings file, but installed as an extension.
     Extension,
+    /// Not registered in the settings file; the extension is installed but disabled.
+    ExtensionOff,
     /// Both registered in the settings file and installed as an extension (the same tools appear twice).
     Doubled,
     /// The settings file cannot be read.
@@ -66,12 +68,12 @@ fn status_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Status {
         return Status::NotInstalled;
     }
     let all: Vec<Status> = files.iter().map(|p| file_status(p, d, relay)).collect();
-    if d.has_extension(env) {
-        if all.iter().any(|s| matches!(s, Status::Registered | Status::Elsewhere(_))) {
+    if let Some(on) = d.extension_on(env) {
+        if on && all.iter().any(|s| matches!(s, Status::Registered | Status::Elsewhere(_))) {
             return Status::Doubled;
         }
         if all.iter().all(|s| *s == Status::NotRegistered) {
-            return Status::Extension;
+            return if on { Status::Extension } else { Status::ExtensionOff };
         }
     }
     all.into_iter().find(|s| *s != Status::Registered).unwrap_or(Status::Registered)
@@ -141,6 +143,30 @@ fn run(d: &Definition, args: &[String], relay: &Path, env: def::Env<'_>) -> Resu
     }
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     Err(text.trim().to_string())
+}
+
+/// The Lenpitsu extension file (next to `lenpitsu.exe` in the distribution).
+const EXTENSION_FILE: &str = "lenpitsu.mcpb";
+
+/// The extension file in the same folder as the running `lenpitsu.exe`.
+fn extension_file() -> Option<PathBuf> {
+    Some(std::env::current_exe().ok()?.with_file_name(EXTENSION_FILE)).filter(|p| p.is_file())
+}
+
+/// Opens the folder in Explorer with the file selected.
+fn show_in_folder(file: &Path) -> std::io::Result<()> {
+    // Explorer does not return failure when the file is missing; it opens another folder
+    std::fs::metadata(file)?;
+    let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+    let mut cmd = std::process::Command::new(windows.join("explorer.exe"));
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // "/select," and the path are one argument, with only the path in quotes (the usual way quotes the
+        // whole, which Explorer cannot read)
+        cmd.raw_arg(format!("/select,\"{}\"", file.display()));
+    }
+    cmd.spawn().map(|_| ())
 }
 
 /// The relay of this Lenpitsu (`lenpitsu-mcp.exe` in the same folder as `lenpitsu.exe`).

@@ -256,11 +256,12 @@ impl Definition {
         }
     }
 
-    /// Whether the Lenpitsu extension is installed and not disabled.
-    pub fn has_extension(&self, env: Env<'_>) -> bool {
-        let Some(x) = &self.extension else { return false };
+    /// Whether the Lenpitsu extension is installed. `Some(false)` means installed but disabled. If unknown,
+    /// it counts as not disabled.
+    pub fn extension_on(&self, env: Env<'_>) -> Option<bool> {
+        let x = self.extension.as_ref()?;
         let dirs = x.paths.iter().filter_map(|p| expand(p, env)).flat_map(|p| glob(&p)).filter(|p| p.is_dir());
-        dirs.into_iter().any(|d| {
+        dirs.map(|d| {
             let settings = d.parent().and_then(Path::parent).zip(d.file_name()).map(|(root, name)| {
                 root.join(&x.settings).join(format!("{}.json", name.to_string_lossy()))
             });
@@ -268,6 +269,7 @@ impl Definition {
                 settings.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok());
             value.and_then(|v| v.get(&x.enabled)?.as_bool()) != Some(false)
         })
+        .reduce(|a, b| a || b)
     }
 
     /// The executable of the command.

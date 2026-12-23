@@ -287,7 +287,15 @@ fn an_installed_extension_is_noticed() {
     assert_eq!(status_in(&d, relay, &env), Status::Doubled);
     unregister_in(&d, relay, &env).unwrap();
     assert_eq!(status_in(&d, relay, &env), Status::Extension);
-    // Disabled extensions do not count
+    // A disabled extension is told apart from none (offering "Connect" would cause duplication when it is
+    // enabled later)
     t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{\"isEnabled\": false}");
-    assert_eq!(status_in(&d, relay, &env), Status::NotRegistered);
+    assert_eq!(status_in(&d, relay, &env), Status::ExtensionOff);
+    // If it is registered in the settings too, it is connected
+    register_in(&d, relay, &env).unwrap();
+    assert_eq!(status_in(&d, relay, &env), Status::Registered);
+    unregister_in(&d, relay, &env).unwrap();
+    // If it is unknown whether it is disabled, treat it as installed
+    t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{");
+    assert_eq!(status_in(&d, relay, &env), Status::Extension);
 }

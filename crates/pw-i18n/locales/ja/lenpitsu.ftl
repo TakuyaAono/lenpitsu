@@ -513,6 +513,23 @@ client-disconnect = 外す
 client-button-name = { $client }: { $action }
 client-none = 連筆とつなげる AI アプリが、この PC に見つかりません。
 client-changing = 設定を変えています…
+# Instructions for installing the extension. $client is the name of the app
+client-extension-off = 拡張機能は入っていますが、オフになっています。{ $client } の設定の「拡張機能」でオンにしてください。
+client-extension-install = 拡張機能で入れる
+client-extension-switch = 拡張機能に替える
+client-extension-reinstall = 入れ直す、外す
+client-extension-optional = 「つなぐ」を使うなら、拡張機能は要りません。
+client-extension-find = フォルダーを開いて、このファイルを見つけます。
+client-extension-drag = { $client } を開き、ファイルを窓の中へドラッグします。
+client-extension-confirm = 確認の画面が出たら、内容を見て入れます。
+client-extension-after = 入ると、この行が「拡張機能でつないであります」に変わります。
+client-extension-disconnect-first = 先に「外す」を押してください。両方あると、同じ道具が 2 つずつ並びます。
+client-extension-remove = { $client } の設定の「拡張機能」で、Lenpitsu を削除します。外すだけなら、ここで終わりです。
+client-extension-quit = { $client } を終了します（通知領域のアイコンからも）。
+client-extension-drag-again = { $client } を開き、このファイルを窓の中へドラッグします。
+client-extension-missing = 拡張機能のファイル（{ $file }）が見つかりません。連筆の zip を展開し直すか、「つなぐ」を使ってください。
+client-open-folder = フォルダーを開く
+client-folder-failed = フォルダーを開けませんでした: { $error }
 
 ## Editing canvas
 
