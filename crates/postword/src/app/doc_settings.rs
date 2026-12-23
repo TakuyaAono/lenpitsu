@@ -29,6 +29,8 @@ pub struct DocFormat {
     pub title: Option<String>,
     /// Author.
     pub author: String,
+    /// Permissions of the AI.
+    pub policy: pw_core::AiPolicy,
 }
 
 /// The list on the left of the window.
@@ -73,6 +75,7 @@ impl App {
             body_text: doc.body_text,
             title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
+            policy: self.ai.policy,
         }
     }
 

@@ -22,6 +22,7 @@ mod fonts;
 mod recover;
 mod settings_window;
 mod table;
+mod trust;
 pub use settings_window::Tab as SettingsTab;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
@@ -75,6 +76,8 @@ pub struct App {
     saved_format: DocFormat,
     autosaved_format: DocFormat,
     autosaved_at: f64,
+    /// Autosave failed and the user has been told.
+    autosave_failed: bool,
     /// Location of autosave (`%LOCALAPPDATA%\\PostWord\\autosave`; replaced in tests).
     autosave_root: Option<PathBuf>,
     /// The laid-out author's layout version (reused when saving if the text has not changed).
@@ -179,6 +182,7 @@ impl App {
             saved_format: DocFormat::default(),
             autosaved_format: DocFormat::default(),
             autosaved_at: 0.0,
+            autosave_failed: false,
             autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
             layout_cache: pw_export::LayoutCache::default(),
             reflow_only: false,
@@ -399,6 +403,11 @@ impl App {
 
     fn now_ms(&self) -> u64 {
         self.start.elapsed().as_millis() as u64
+    }
+
+    /// The message shown in the bottom bar.
+    pub fn message(&self) -> Option<&str> {
+        self.message.as_ref().map(|m| m.0.as_str())
     }
 
     pub fn notify(&mut self, s: impl Into<String>) {

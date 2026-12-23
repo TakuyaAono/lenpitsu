@@ -283,6 +283,12 @@ impl Session {
         Ok(applied)
     }
 
+    /// If the last transaction was [`Session::revert_where`], the serial numbers of the transactions it
+    /// reverted.
+    pub fn last_reverts(&self) -> &[u64] {
+        self.undo.last().map_or(&[], |e| &e.reverts)
+    }
+
     /// Ends the grouping (when the caret was moved and so on).
     pub fn break_coalescing(&mut self) {
         if let Some(last) = self.undo.last_mut() {

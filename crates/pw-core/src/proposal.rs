@@ -217,6 +217,8 @@ pub enum ProposeError {
     Changed(BlockId),
     /// The same set tried to change the same block more than once.
     Duplicate(BlockId),
+    /// The current document does not have the rev it claims to have read (it read another document).
+    OtherDocument,
     /// The title is empty or too long.
     BadTitle,
     /// A change to a block without a target.
@@ -235,6 +237,10 @@ impl fmt::Display for ProposeError {
             ProposeError::Changed(id) => write!(
                 f,
                 "block {id} changed after you read it; read it again with read_range and propose with the new rev"
+            ),
+            ProposeError::OtherDocument => write!(
+                f,
+                "base_rev is newer than this document; another document may have been opened since you read it. Call list_documents and read_range again"
             ),
             ProposeError::Duplicate(id) => write!(f, "the proposal changes block {id} more than once"),
             ProposeError::BadTitle => write!(f, "the title must be one line of 1 to {TITLE_MAX_CHARS} characters"),
@@ -277,11 +283,22 @@ pub struct ProposalQueue {
     /// keep the states in step with the text (undoing an acceptance goes back to pending, undoing a revert
     /// goes back to accepted).
     marks: Vec<Mark>,
+    /// Characters deleted by automatic approval, and when (to detect a large deletion sent in small pieces).
+    deleted: Vec<(u64, usize)>,
 }
+
+/// The time over which characters deleted by automatic approval are added up (milliseconds).
+const DELETE_WINDOW_MS: u64 = 5 * 60 * 1000;
 
 impl ProposalQueue {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// An empty queue for when the document is replaced. Proposal numbers continue (so that they are not
+    /// confused with proposals for the previous document).
+    pub fn for_next_document(&self) -> Self {
+        Self { next: self.next, ..Self::default() }
     }
 
     pub fn proposals(&self) -> &[Proposal] {
@@ -318,6 +335,10 @@ impl ProposalQueue {
         }
         if edits.is_empty() {
             return Err(ProposeError::NoEdits);
+        }
+        // A reopened document starts at rev 0. A larger rev belongs to the document opened before
+        if base_rev > doc.rev() {
+            return Err(ProposeError::OtherDocument);
         }
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::with_capacity(edits.len());
@@ -392,11 +413,19 @@ impl ProposalQueue {
         if policy != AiPolicy::Auto {
             return Ok(Submitted::Pending(id));
         }
-        if self.needs_confirmation(session.doc(), &id, guard) {
+        self.deleted.retain(|(at, _)| now_ms.saturating_sub(*at) < DELETE_WINDOW_MS);
+        let recent = self.deleted.iter().map(|d| d.1).sum();
+        if self.needs_confirmation(session.doc(), &id, guard, recent) {
             return Ok(Submitted::NeedsConfirmation(id));
         }
+        let n = self.get(&id).map_or(0, deleted_chars);
         match self.accept(session, &id, None, now_ms) {
-            Ok(()) => Ok(Submitted::Applied(id)),
+            Ok(()) => {
+                if n > 0 {
+                    self.deleted.push((now_ms, n));
+                }
+                Ok(Submitted::Applied(id))
+            }
             // If it cannot be applied, leave it pending (a person looks and decides)
             Err(_) => Ok(Submitted::Pending(id)),
         }
@@ -423,7 +452,7 @@ impl ProposalQueue {
         now_ms: u64,
         before: Vec<(String, usize, EditSnap)>,
     ) -> Result<(), ModelError> {
-        let (tx, done) = self.accept_tx(session.doc_for_ops(), id, which)?;
+        let (tx, done) = self.accept_tx(session.doc(), id, which)?;
         if done.is_empty() {
             return Ok(());
         }
@@ -545,7 +574,7 @@ impl ProposalQueue {
                 // If the text is the same as when proposed, it is not stale even if there were changes in
                 // between (such as one reverted by undo)
                 let moved = e.edit.kind != EditKind::InsertAfter
-                    && block.is_some_and(|b| b.source() != e.base_text);
+                    && block.is_some_and(|b| b.source() != e.base_text || !same_kind(b.kind(), e.base_kind));
                 if gone || moved {
                     e.state = EditState::Stale;
                     changed = true;
@@ -560,7 +589,7 @@ impl ProposalQueue {
     /// [`ProposalQueue::mark_accepted`].
     pub fn accept_tx(
         &self,
-        doc: &mut Document,
+        doc: &Document,
         id: &str,
         which: Option<usize>,
     ) -> Result<(Transaction, Vec<usize>), ModelError> {
@@ -571,14 +600,20 @@ impl ProposalQueue {
             client: p.client.clone(),
             request_id: p.id.clone(),
         });
-        let mut done = Vec::new();
-        for (i, e) in p.edits.iter().enumerate() {
-            if which.is_some_and(|w| w != i) || e.state != EditState::Pending {
-                continue;
-            }
-            ops_for_edit(doc, &e.edit, &mut tx.ops)?;
-            done.push(i);
+        let todo = |i: usize, e: &ProposedEdit| which.is_none_or(|w| w == i) && e.state == EditState::Pending;
+        let mut done: Vec<usize> = p.edits.iter().enumerate().filter(|(i, e)| todo(*i, e)).map(|(i, _)| i).collect();
+        // Do deletions last (so that the same set may contain a change that adds after a deleted paragraph)
+        done.sort_by_key(|&i| (p.edits[i].edit.kind == EditKind::Delete, i));
+        // Build the next Ops while applying the changes one by one to a copy (since an earlier change alters
+        // the neighboring blocks)
+        let mut scratch = doc.clone();
+        let mut tails = Tails::new();
+        for &i in &done {
+            let ops = ops_for_edit(&mut scratch, &p.edits[i].edit, &mut tails)?;
+            tx.ops.extend(ops.iter().cloned());
+            scratch.apply(Transaction { ops, ..Transaction::new(Origin::System) })?;
         }
+        done.sort_unstable();
         Ok((tx, done))
     }
 
@@ -616,13 +651,18 @@ impl ProposalQueue {
             |o| matches!(o, Origin::Ai { request_id, .. } if id.is_none_or(|id| id == request_id)),
             now_ms,
         )?;
-        for p in &mut self.items {
-            if id.is_none_or(|id| id == p.id) {
-                for e in &mut p.edits {
-                    if e.state == EditState::Accepted {
-                        e.state = EditState::Reverted;
-                    }
-                }
+        // Mark as reverted only the changes accepted in transactions that were actually reverted (those
+        // dropped from the undo history were not)
+        let mut back: Vec<(String, usize)> = Vec::new();
+        for m in self.marks.iter().filter(|m| session.last_reverts().contains(&m.seq)) {
+            let accepted = m.changes.iter().filter(|(_, _, _, after)| after.state == EditState::Accepted);
+            back.extend(accepted.map(|(id, i, _, _)| (id.clone(), *i)));
+        }
+        for (id, i) in back {
+            if let Some(e) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.edits.get_mut(i))
+                && e.state == EditState::Accepted
+            {
+                e.state = EditState::Reverted;
             }
         }
         self.record(session.last_seq(), before);
@@ -659,24 +699,32 @@ impl ProposalQueue {
     }
 
     /// Whether a person must confirm even with automatic approval (the deleted characters exceed the
-    /// thresholds for share of the document or character count).
-    pub fn needs_confirmation(&self, doc: &Document, id: &str, guard: DeleteGuard) -> bool {
-        let Some(p) = self.get(id) else { return false };
-        let total: usize = doc.blocks().iter().map(|b| b.len()).sum();
-        let deleted: usize = p
-            .edits
-            .iter()
-            .map(|e| match e.edit.kind {
-                EditKind::Delete => text::grapheme_len(&e.base_text),
-                EditKind::Replace => {
-                    let (_, first, _) = split_replace(e.base_kind, &e.edit.text);
-                    text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
-                }
-                EditKind::InsertAfter | EditKind::Title => 0,
-            })
-            .sum();
+    /// thresholds for share of the document or character count). `recent` is the number of characters deleted
+    /// by automatic approval a short while ago.
+    fn needs_confirmation(&self, doc: &Document, id: &str, guard: DeleteGuard, recent: usize) -> bool {
+        let n = self.get(id).map_or(0, deleted_chars);
+        if n == 0 {
+            return false;
+        }
+        let total = doc.blocks().iter().map(|b| b.len()).sum::<usize>() + recent;
+        let deleted = n + recent;
         deleted > guard.chars || (total > 0 && deleted as f32 / total as f32 > guard.ratio)
     }
+}
+
+/// Number of characters a proposal deletes.
+fn deleted_chars(p: &Proposal) -> usize {
+    p.edits
+        .iter()
+        .map(|e| match e.edit.kind {
+            EditKind::Delete => text::grapheme_len(&e.base_text),
+            EditKind::Replace => {
+                let (_, first, _) = split_replace(e.base_kind, &e.edit.text);
+                text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
+            }
+            EditKind::InsertAfter | EditKind::Title => 0,
+        })
+        .sum()
 }
 
 /// Splits the text of a replace into the 1st line that goes into the target block (kind and text) and the
@@ -925,13 +973,24 @@ fn replace_text_ops(doc: &Document, id: &BlockId, new: &str, content: &[ContentM
     Ok(())
 }
 
-/// Turns one change into Ops.
-fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), ModelError> {
+/// Whether the kind of the paragraph is the same. A table cell counts as the same if only its numbers changed
+/// because rows or columns were added.
+fn same_kind(a: BlockKind, b: BlockKind) -> bool {
+    a == b || (a.cell().is_some() && b.cell().is_some())
+}
+
+/// In one set, the last block added after the target block.
+type Tails = std::collections::HashMap<BlockId, BlockId>;
+
+/// Turns one change into Ops. `doc` is a copy with the earlier changes of the set applied.
+fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<Op>, ModelError> {
+    let mut out = Vec::new();
+    let ops = &mut out;
     if e.kind == EditKind::Title {
         // A title edited by a person is normalized to one line here too
         let title = clean_title(&e.text).ok_or_else(|| ModelError::Invalid("題名が空か、長すぎる".into()))?;
         ops.push(doc.set_title_op(&title));
-        return Ok(());
+        return Ok(out);
     }
     let target = e.target.as_ref().ok_or_else(|| ModelError::Invalid("対象のブロックがない".into()))?;
     let b = doc
@@ -961,6 +1020,7 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
             let (first, content) = read_source(first);
             replace_text_ops(doc, target, &first, &content, ops)?;
             let mut after = target.clone();
+            let grown = ops.len();
             if let BlockKind::Cell(_) = kind {
                 // A new paragraph in the cell
                 for line in lines {
@@ -973,16 +1033,31 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
             } else {
                 insert_lines(doc, after, &lines.collect::<Vec<_>>(), ops);
             }
+            if let Some(last) = last_inserted(&ops[grown..]) {
+                tails.entry(target.clone()).or_insert(last);
+            }
         }
         EditKind::InsertAfter => {
-            // Do not insert after a table cell; insert after its table
-            let i = doc.index_of(target).expect("上で確かめた");
+            // If something was added earlier after the same target, go after that. Do not insert after a
+            // table cell; insert after its table
+            let at = tails.get(target).unwrap_or(target);
+            let i = doc.index_of(at).expect("上で確かめた");
             let last = table_range(doc.blocks(), i).map_or(i, |r| r.end - 1);
             let after = doc.blocks()[last].id.clone();
             insert_lines(doc, after, &e.text.split('\n').collect::<Vec<_>>(), ops);
+            if let Some(last) = last_inserted(ops) {
+                tails.insert(target.clone(), last);
+            }
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+fn last_inserted(ops: &[Op]) -> Option<BlockId> {
+    ops.iter().rev().find_map(|o| match o {
+        Op::InsertBlock { block, .. } => Some(block.id.clone()),
+        _ => None,
+    })
 }
 
 #[cfg(test)]
@@ -1067,7 +1142,7 @@ mod tests {
             .submit(&d, AiPolicy::Approval, "claude#1", rev, vec![edit(a.clone(), EditKind::Replace, "今日は雨です。")], "天気", "事実に合わせる")
             .unwrap();
         assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Pending);
-        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        let (tx, done) = q.accept_tx(&d, &pid, None).unwrap();
         assert!(matches!(tx.origin, Origin::Ai { .. }));
         d.apply(tx).unwrap();
         q.mark_accepted(&pid, &done);
@@ -1310,7 +1385,7 @@ mod tests {
         let pid = q
             .submit(&d, AiPolicy::Approval, "c", d.rev(), vec![edit(a, EditKind::InsertAfter, "## 見出し\n- 項目\n1. 番号\n段落")], "", "")
             .unwrap();
-        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        let (tx, done) = q.accept_tx(&d, &pid, None).unwrap();
         d.apply(tx).unwrap();
         q.mark_accepted(&pid, &done);
         let kinds: Vec<BlockKind> = d.blocks().iter().map(|b| b.kind()).collect();
@@ -1371,7 +1446,7 @@ mod tests {
         assert!(q.refresh(&d));
         assert_eq!(q.get(&pid).unwrap().status(), ProposalStatus::Stale);
         // Accepting a stale change does nothing
-        let (tx, done) = q.accept_tx(&mut d, &pid, None).unwrap();
+        let (tx, done) = q.accept_tx(&d, &pid, None).unwrap();
         assert!(tx.ops.is_empty() && done.is_empty());
     }
 
@@ -1391,7 +1466,7 @@ mod tests {
                 "",
             )
             .unwrap();
-        let (tx, done) = q.accept_tx(&mut d, &pid, Some(0)).unwrap();
+        let (tx, done) = q.accept_tx(&d, &pid, Some(0)).unwrap();
         d.apply(tx).unwrap();
         q.mark_accepted(&pid, &done);
         q.reject(&pid, None, Some("消さないで".into()));
@@ -1476,11 +1551,11 @@ mod tests {
         let small = q
             .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 0), EditKind::Replace, "あいうえ")], "", "")
             .unwrap();
-        assert!(!q.needs_confirmation(&d, &small, DeleteGuard::default()));
+        assert!(!q.needs_confirmation(&d, &small, DeleteGuard::default(), 0));
         let big = q
             .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 1), EditKind::Delete, "")], "", "")
             .unwrap();
-        assert!(q.needs_confirmation(&d, &big, DeleteGuard::default()));
+        assert!(q.needs_confirmation(&d, &big, DeleteGuard::default(), 0));
     }
 
     #[test]
@@ -1488,10 +1563,8 @@ mod tests {
         let mut d = doc(&["図書館の式"]);
         let a = id(&d, 0);
         let run = |d: &mut Document, text: &str| {
-            let mut ops = Vec::new();
-            ops_for_edit(d, &edit(a.clone(), EditKind::Replace, text), &mut ops)?;
             let mut tx = Transaction::user();
-            tx.ops = ops;
+            tx.ops = ops_for_edit(d, &edit(a.clone(), EditKind::Replace, text), &mut Tails::new())?;
             d.apply(tx)
         };
         for text in [
@@ -1545,13 +1618,13 @@ mod tests {
         };
         assert_eq!(
             show(&d),
-            ["3:0,0=先", "前", "1#:0,0=月", "1#:0,1=数", "1:1,0=4 月", "1:1,0=（春）", "1:1,1=a|b", "1:2,0=5 月", "1:2,1=",
-             "間", "2:0,0=見出しなし", "後"]
+            ["前", "1#:0,0=月", "1#:0,1=数", "1:1,0=4 月", "1:1,0=（春）", "1:1,1=a|b", "1:2,0=5 月", "1:2,1=",
+             "間", "2:0,0=見出しなし", "後", "3:0,0=先"]
         );
         // Replacing a cell does not read marks, deleting keeps the shape, and adding after it goes after the
         // table
         let id = |i: usize| d.blocks()[i].id.clone();
-        let (head, first, second) = (id(3), id(5), id(6));
+        let (head, first, second) = (id(2), id(4), id(5));
         go(&mut q, &mut d, vec![
             edit(head.clone(), EditKind::Replace, "# 月\n二段目"),
             edit(first, EditKind::Delete, ""),
@@ -1559,12 +1632,137 @@ mod tests {
             edit(head, EditKind::InsertAfter, "表の後"),
         ]);
         assert_eq!(
-            show(&d)[2..],
+            show(&d)[1..],
             ["1#:0,0=# 月", "1#:0,0=二段目", "1#:0,1=数", "1:1,0=", "1:1,1=a|b", "1:2,0=5 月", "1:2,1=", "表の後",
-             "間", "2:0,0=見出しなし", "後"]
+             "間", "2:0,0=見出しなし", "後", "3:0,0=先"]
         );
         // A paragraph with the same form as a separator line reads back as it is
         assert_eq!(parse_line(&format_line(BlockKind::Paragraph, "|---|")), (BlockKind::Paragraph, "|---|"));
         assert_eq!(read_table(&["| 表ではない |", "次"]), None);
+    }
+
+    /// The sequence of texts.
+    fn texts(d: &Document) -> Vec<String> {
+        d.blocks().iter().map(|b| b.text().to_string()).collect()
+    }
+
+    /// A proposal that includes deleting paragraphs can be accepted as a whole too.
+    #[test]
+    fn a_set_with_deletions_is_accepted_at_once() {
+        // Deleting two adjacent paragraphs
+        let mut s = Session::new(doc(&["甲", "乙", "丙", "丁"]));
+        let mut q = ProposalQueue::new();
+        let ids: Vec<BlockId> = (0..4).map(|i| id(s.doc(), i)).collect();
+        let rev = s.doc().rev();
+        let edits = vec![edit(ids[1].clone(), EditKind::Delete, ""), edit(ids[2].clone(), EditKind::Delete, "")];
+        let p = q.submit(s.doc(), AiPolicy::Approval, "c", rev, edits, "", "").unwrap();
+        q.accept(&mut s, &p, None, 0).unwrap();
+        assert_eq!(texts(s.doc()), ["甲", "丁"]);
+        s.undo().unwrap();
+        assert_eq!(texts(s.doc()), ["甲", "乙", "丙", "丁"]);
+
+        // Reorganize two paragraphs (replace the 1st with several lines, delete the 2nd). The order in which
+        // they are written does not matter
+        for swap in [false, true] {
+            let mut s = Session::new(doc(&["甲", "乙", "丙"]));
+            let (a, b) = (id(s.doc(), 0), id(s.doc(), 1));
+            let mut edits = vec![
+                edit(a, EditKind::Replace, "甲1\n甲2"),
+                edit(b.clone(), EditKind::Delete, ""),
+                edit(b, EditKind::InsertAfter, "乙の後"),
+            ];
+            if swap {
+                edits.swap(0, 1);
+            }
+            let rev = s.doc().rev();
+            let p = q.submit(s.doc(), AiPolicy::Approval, "c", rev, edits, "", "").unwrap();
+            q.accept(&mut s, &p, None, 0).unwrap();
+            assert_eq!(texts(s.doc()), ["甲1", "甲2", "乙の後", "丙"]);
+        }
+    }
+
+    /// Additions after the same paragraph are lined up in the order written. Paragraphs that grew out of a
+    /// replacement go before them.
+    #[test]
+    fn insertions_after_one_block_keep_their_order() {
+        let mut s = Session::new(doc(&["甲", "乙"]));
+        let mut q = ProposalQueue::new();
+        let a = id(s.doc(), 0);
+        let rev = s.doc().rev();
+        let edits = vec![
+            edit(a.clone(), EditKind::InsertAfter, "1\n2"),
+            edit(a.clone(), EditKind::InsertAfter, "3"),
+            edit(a, EditKind::Replace, "甲\n甲の続き"),
+        ];
+        let p = q.submit(s.doc(), AiPolicy::Approval, "c", rev, edits, "", "").unwrap();
+        q.accept(&mut s, &p, None, 0).unwrap();
+        assert_eq!(texts(s.doc()), ["甲", "甲の続き", "1", "2", "3", "乙"]);
+    }
+
+    /// A proposal that claims to have read a rev newer than the current document read another document, so it
+    /// is refused.
+    #[test]
+    fn a_revision_from_the_future_is_refused() {
+        let s = Session::new(doc(&["甲"]));
+        let mut q = ProposalQueue::new();
+        let e = vec![edit(id(s.doc(), 0), EditKind::Replace, "乙")];
+        let r = q.submit(s.doc(), AiPolicy::Approval, "c", s.doc().rev() + 1, e, "", "");
+        assert!(matches!(r, Err(ProposeError::OtherDocument)), "{r:?}");
+    }
+
+    /// If a person changes the kind of a paragraph, a replacement based on the previous kind goes stale.
+    #[test]
+    fn changing_the_kind_makes_a_replacement_stale() {
+        let mut s = Session::new(doc(&["甲"]));
+        let mut q = ProposalQueue::new();
+        let a = id(s.doc(), 0);
+        let rev = s.doc().rev();
+        let p = q.submit(s.doc(), AiPolicy::Approval, "c", rev, vec![edit(a.clone(), EditKind::Replace, "乙")], "", "").unwrap();
+        let op = s.doc().set_attrs_op(&a, BlockAttrs::new(BlockKind::Heading(1))).unwrap();
+        s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 0).unwrap();
+        q.refresh(s.doc());
+        assert_eq!(q.get(&p).unwrap().status(), ProposalStatus::Stale);
+    }
+
+    /// An acceptance dropped from the undo history cannot be reverted, so it is not marked as reverted.
+    #[test]
+    fn revert_marks_only_what_was_rolled_back() {
+        let mut s = Session::new(doc(&["甲", "乙"]));
+        let mut q = ProposalQueue::new();
+        let go = |q: &mut ProposalQueue, s: &mut Session, i: usize| {
+            let (rev, a) = (s.doc().rev(), id(s.doc(), i));
+            let e = vec![edit(a, EditKind::InsertAfter, "足した")];
+            q.propose(s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, e, "", "", 0).unwrap().id().to_string()
+        };
+        let old = go(&mut q, &mut s, 0);
+        for i in 0..1000 {
+            let end = s.doc().blocks()[2].len();
+            let op = s.doc().insert_text_op(&id(s.doc(), 2), end, "あ", &[]);
+            s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, i).unwrap();
+        }
+        let new = go(&mut q, &mut s, 2);
+        q.revert(&mut s, None, 0).unwrap();
+        assert_eq!(texts(s.doc())[1], "足した");
+        assert_eq!(s.doc().blocks().len(), 3);
+        assert_eq!(q.get(&new).unwrap().status(), ProposalStatus::Reverted);
+        assert_eq!(q.get(&old).unwrap().status(), ProposalStatus::Accepted);
+    }
+
+    /// A large deletion sent in small pieces still asks for confirmation.
+    #[test]
+    fn split_deletions_add_up() {
+        let paras: Vec<String> = (0..10).map(|i| format!("{i}番目の段落の文")).collect();
+        let mut s = Session::new(doc(&paras.iter().map(String::as_str).collect::<Vec<_>>()));
+        let mut q = ProposalQueue::new();
+        let mut go = |now: u64| {
+            let (rev, a) = (s.doc().rev(), id(s.doc(), 0));
+            q.propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Delete, "")], "", "", now).unwrap()
+        };
+        assert!(matches!(go(0), Submitted::Applied(_)));
+        assert!(matches!(go(1000), Submitted::Applied(_)));
+        assert!(matches!(go(2000), Submitted::Applied(_)));
+        assert!(matches!(go(3000), Submitted::NeedsConfirmation(_)));
+        // After some time, each one is counted separately again
+        assert!(matches!(go(3_600_000), Submitted::Applied(_)));
     }
 }

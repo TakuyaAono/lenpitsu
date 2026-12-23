@@ -54,34 +54,56 @@ pub fn marks_at(doc: &Document, p: &Position) -> Vec<MarkKind> {
         .collect()
 }
 
-/// Text of the selection (line breaks between blocks, tabs between cells of the same row).
+/// Text of the selection (line breaks between blocks, tabs between cells of the same row). Cells with line
+/// breaks, tabs or quotes are quoted the way Excel does (so that pasting gives the same table back).
 pub fn selected_text(doc: &Document, sel: &Selection) -> String {
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
         return String::new();
     };
-    let mut out = String::new();
-    for i in i0..=i1 {
+    let part = |i: usize| {
         let b = &doc.blocks()[i];
         let from = if i == i0 { s.offset } else { 0 };
         let to = if i == i1 { e.offset } else { b.len() };
+        plain_part(b, from, to)
+    };
+    let cell = |i: usize| doc.blocks()[i].kind().cell();
+    let one_cell = cell(i0).zip(cell(i1)).is_some_and(|(a, b)| a.same_cell(b));
+    let mut out = String::new();
+    let mut i = i0;
+    while i <= i1 {
+        // Gather the paragraphs of the same cell
+        let end = match cell(i) {
+            Some(c) => (i..=i1).take_while(|&j| cell(j).is_some_and(|d| d.same_cell(c))).last().unwrap_or(i),
+            None => i,
+        };
+        let text = (i..=end).map(part).collect::<Vec<_>>().join("\n");
         if i > i0 {
-            let cells = (doc.blocks()[i - 1].kind().cell(), b.kind().cell());
-            let same_row = matches!(cells, (Some(a), Some(c)) if a.table == c.table && a.row == c.row && a.col != c.col);
+            let same_row = matches!((cell(i - 1), cell(i)), (Some(a), Some(c)) if a.table == c.table && a.row == c.row);
             out.push(if same_row { '\t' } else { '\n' });
         }
-        let part = text::slice(b.text(), from..to).unwrap_or("");
-        if part.contains(pw_model::OBJECT) {
-            // Math goes to other apps as LaTeX text
-            for (k, g) in text::graphemes(part).into_iter().enumerate() {
-                match b.math_at(from + k) {
-                    Some((latex, true)) => out.push_str(&format!("$${latex}$$")),
-                    Some((latex, false)) => out.push_str(&format!("${latex}$")),
-                    None => out.push_str(g),
-                }
-            }
+        if cell(i).is_some() && !one_cell && text.contains(['\n', '\t', '"']) {
+            out.push_str(&format!("\"{}\"", text.replace('"', "\"\"")));
         } else {
-            out.push_str(part);
+            out.push_str(&text);
+        }
+        i = end + 1;
+    }
+    out
+}
+
+/// Text of part of a block. Math is given as LaTeX text.
+fn plain_part(b: &Block, from: usize, to: usize) -> String {
+    let part = text::slice(b.text(), from..to).unwrap_or("");
+    if !part.contains(pw_model::OBJECT) {
+        return part.to_string();
+    }
+    let mut out = String::new();
+    for (k, g) in text::graphemes(part).into_iter().enumerate() {
+        match b.math_at(from + k) {
+            Some((latex, true)) => out.push_str(&format!("$${latex}$$")),
+            Some((latex, false)) => out.push_str(&format!("${latex}$")),
+            None => out.push_str(g),
         }
     }
     out

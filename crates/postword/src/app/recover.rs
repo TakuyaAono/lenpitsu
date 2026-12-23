@@ -165,16 +165,26 @@ impl App {
             let old = pw_export::load(&std::fs::read(o).ok()?).ok()?;
             super::files::Losses::new(o, &old.notes)
         });
+        // The autosave was written by Lenpitsu on this PC, so take its permissions as they are
+        self.ai.policy = loaded.manifest.as_ref().and_then(|m| m.ai_policy.as_deref()).and_then(super::files::policy_from).unwrap_or_default();
         // Keep it marked as having unsaved changes until it is saved
         self.saved_rev = u64::MAX;
         // From now on, autosave goes to the folder of this process
-        self.autosaved_rev = self.session.doc().rev();
-        self.autosaved_format = self.format();
-        self.autosave_now();
-        remove(&r);
+        let copied = self.autosave_now().is_some();
         self.recoverable.remove(i);
         self.title_changed = true;
-        self.notify(t!("recover-done", name = r.name()));
+        if copied {
+            self.autosaved_rev = self.session.doc().rev();
+            self.autosaved_format = self.format();
+            remove(&r);
+            self.notify(t!("recover-done", name = r.name()));
+        } else {
+            // Until a new copy can be written, do not delete the only copy (it is reported again at the next
+            // startup)
+            self.autosave_failed = true;
+            self.autosaved_rev = u64::MAX;
+            self.notify(t!("recover-done-not-copied", name = r.name()));
+        }
         Ok(())
     }
 

@@ -15,7 +15,8 @@ use epub_multi::{
     Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
     nav_xhtml, resolve_href,
 };
-use pw_model::{BaseFonts, BodyText, Document, IdGen, Mode, PageSetup};
+use crate::flow::PackagePart;
+use pw_model::{MarkKind, BaseFonts, BodyText, Document, IdGen, Mode, PageSetup};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -29,6 +30,7 @@ const MANIFEST: &str = "postword/manifest.json";
 
 /// `postword/manifest.json`.
 #[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
 pub struct AppManifest {
     pub format_version: u32,
     pub app_version: String,
@@ -481,12 +483,20 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .or(renditions.first())
         .cloned()
         .ok_or_else(|| pw_i18n::tr("export-no-rendition"))?;
-    let manifest: Option<AppManifest> = r
-        .read_string(MANIFEST)
-        .ok()
-        .and_then(|s| serde_json::from_str(&s).ok());
-    let mut blocks = Vec::new();
     let mut notes = ReadNotes::default();
+    let manifest: Option<AppManifest> = r.read_string(MANIFEST).ok().map(|s| {
+        let (m, whole) = read_manifest(&s);
+        notes.settings_lost = !whole;
+        m
+    });
+    let mut blocks = Vec::new();
+    // To find pictures and the like whose names do not appear in the text of the chapters
+    let mut media: Vec<&str> = pkg
+        .manifest
+        .iter()
+        .filter(|i| ["image/", "audio/", "video/"].iter().any(|t| i.media_type.starts_with(t)))
+        .map(|i| i.href.rsplit('/').next().unwrap_or(&i.href))
+        .collect();
     let mut ids = IdGen::new();
     for it in &pkg.spine {
         let Some(item) = pkg.item(&it.idref) else { continue };
@@ -495,6 +505,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         }
         let path = resolve_href(&root.full_path, &item.href);
         let x = r.read_string(&path).map_err(|e| pw_i18n::t!("export-file-unreadable", path = path.clone(), error = e.to_string()))?;
+        media.retain(|n| !x.contains(n));
         flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes, manifest.is_some()).map_err(|e| format!("{path}: {e}"))?;
     }
     if let Some(m) = &manifest {
@@ -503,6 +514,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
                 b.attrs.protected = true;
             }
         }
+    }
+    if manifest.is_none() {
+        notes.package = lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty());
     }
     let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
@@ -525,6 +539,55 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .and_then(|m| m.body_text)
         .map(|t| BodyText { size: t.size, pitch: t.pitch }.normalized());
     Ok(Loaded { doc, manifest, notes, layout, has_fixed })
+}
+
+/// Reads the record by Lenpitsu. Unreadable entries are dropped and take their defaults (false if any was
+/// dropped).
+fn read_manifest(s: &str) -> (AppManifest, bool) {
+    if let Ok(m) = serde_json::from_str(s) {
+        return (m, true);
+    }
+    let Ok(serde_json::Value::Object(all)) = serde_json::from_str(s) else {
+        return (AppManifest::default(), false);
+    };
+    let good = |k: &String, v: &serde_json::Value| {
+        let one = serde_json::Map::from_iter([(k.clone(), v.clone())]);
+        serde_json::from_value::<AppManifest>(one.into()).is_ok()
+    };
+    let rest: serde_json::Map<_, _> = all.into_iter().filter(|(k, v)| good(k, v)).collect();
+    (serde_json::from_value(rest.into()).unwrap_or_default(), false)
+}
+
+/// The parts of an EPUB made by other software that would be lost when Lenpitsu saves it again.
+fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, blocks: &[pw_model::Block], media: bool) -> Vec<PackagePart> {
+    let mut out = Vec::new();
+    let css: Vec<&Item> = pkg.manifest.iter().filter(|i| i.media_type == "text/css").collect();
+    if !css.is_empty() || pkg.manifest.iter().any(|i| i.media_type.contains("font") || i.media_type.contains("opentype")) {
+        out.push(PackagePart::Style);
+    }
+    if media {
+        out.push(PackagePart::Media);
+    }
+    if !pkg.other_metadata.is_empty() {
+        out.push(PackagePart::Metadata);
+    }
+    let mut vertical = pkg.page_progression_direction.as_deref() == Some("rtl");
+    for i in css {
+        let s = r.read_file(&resolve_href(opf, &i.href)).unwrap_or_default();
+        vertical |= String::from_utf8_lossy(&s).contains("vertical-rl");
+    }
+    if vertical {
+        out.push(PackagePart::Vertical);
+    }
+    if pkg.spine.iter().filter_map(|i| pkg.item(&i.idref)).any(|i| !i.media_type.contains("xhtml")) {
+        out.push(PackagePart::Chapters);
+    }
+    // Both the names of chapter files and the link targets change, so links within the document break
+    let inner = |k: &MarkKind| matches!(k, MarkKind::Link(h) if !h.split(['/', '#', '?']).next().unwrap_or("").contains(':'));
+    if blocks.iter().any(|b| b.marks().iter().any(|m| inner(&m.kind))) {
+        out.push(PackagePart::Links);
+    }
+    out
 }
 
 fn theme_css(doc: &Document) -> String {
@@ -605,7 +668,66 @@ fn utc_now() -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pw_model::{BlockAttrs, BlockKind, MarkKind, Op, Transaction};
+
+    /// Rewrites files in an EPUB (returning `None` drops the file).
+    fn rewrite(epub: &[u8], f: impl Fn(&str, String) -> Option<String>) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut from = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
+        let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..from.len() {
+            let mut e = from.by_index(i).unwrap();
+            let name = e.name().unwrap().to_string();
+            let mut s = String::new();
+            e.read_to_string(&mut s).unwrap();
+            let Some(s) = f(&name, s) else { continue };
+            to.start_file(name, zip::write::SimpleFileOptions::default().compression_method(e.compression())).unwrap();
+            to.write_all(s.as_bytes()).unwrap();
+        }
+        to.finish().unwrap().into_inner()
+    }
+
+    /// Even if part of the record by Lenpitsu cannot be read, the readable part is used, and the failure is
+    /// reported.
+    #[test]
+    fn partly_broken_manifest_keeps_the_rest() {
+        let mut d = doc();
+        let opts = SaveOptions { reflow_only: true, ai_policy: Some("read_only".into()), ..SaveOptions::default() };
+        let bytes = save(&mut d, &opts).unwrap();
+        let bad = rewrite(&bytes, |n, s| Some(if n == MANIFEST { s.replacen('{', "{\"page\": \"A5\",", 1) } else { s }));
+        let l = load(&bad).unwrap();
+        assert_eq!(l.manifest.as_ref().unwrap().ai_policy.as_deref(), Some("read_only"));
+        assert!(l.doc.blocks()[1].attrs.protected);
+        assert!(l.notes.settings_lost);
+        assert!(!load(&bytes).unwrap().notes.settings_lost);
+        // It opens even if nothing can be read
+        let l = load(&rewrite(&bytes, |n, s| Some(if n == MANIFEST { "x".into() } else { s }))).unwrap();
+        assert!(l.notes.settings_lost && l.manifest.is_some());
+    }
+
+    /// For an EPUB made by other software, finds what Lenpitsu does not write back.
+    #[test]
+    fn foreign_package_parts_are_reported() {
+        let mut d = doc();
+        let bytes = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
+        assert!(load(&bytes).unwrap().notes.package.is_empty());
+        let foreign = rewrite(&bytes, |n, s| match n {
+            MANIFEST => None,
+            FLOW_OPF => Some(
+                s.replace("</metadata>", "<dc:publisher>出版社</dc:publisher></metadata>")
+                    .replace("</manifest>", "<item id='c' href='c.jpg' media-type='image/jpeg'/><item id='s' href='s.svg' media-type='image/svg+xml'/></manifest>")
+                    .replace("<spine>", "<spine page-progression-direction='rtl'><itemref idref='s'/>"),
+            ),
+            _ if n.ends_with(".xhtml") => Some(s.replace("段落", "<a href='ch-002.xhtml#x'>段落</a>")),
+            _ => Some(s),
+        });
+        let l = load(&foreign).unwrap();
+        let mut got = l.notes.package.clone();
+        got.sort();
+        use PackagePart::*;
+        assert_eq!(got, [Style, Media, Metadata, Vertical, Chapters, Links]);
+    }
+
+    use pw_model::{BlockAttrs, BlockKind, Op, Transaction};
 
     fn doc() -> Document {
         let mut d = Document::with_id_gen(IdGen::fixed(1));

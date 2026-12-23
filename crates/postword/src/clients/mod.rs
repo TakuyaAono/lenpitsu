@@ -71,9 +71,13 @@ pub fn register(d: &Definition, relay: &Path) -> Result<(), String> {
 
 fn register_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Result<(), String> {
     if let Some(cli) = &d.cli {
-        // If there is an earlier registration (such as a relay in another place), remove it before adding
-        let _ = run(d, &cli.remove, relay, env);
-        return run(d, &cli.add, relay, env);
+        if run(d, &cli.add, relay, env).is_ok() && status_in(d, relay, env) == Status::Registered {
+            return Ok(());
+        }
+        // If an earlier registration (such as a relay in another place) prevents adding, remove it first and
+        // then add
+        let removed = run(d, &cli.remove, relay, env).is_ok();
+        return run(d, &cli.add, relay, env).map_err(|e| if removed { t!("client-old-removed", error = e) } else { e });
     }
     each_file(d, env, |p| edit::add(p, &d.config, relay))
 }

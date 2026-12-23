@@ -247,7 +247,7 @@ fn amend_then_accept_in_panel() {
         text_of(&r)
     });
     let st = pump(&mut h, t);
-    assert!(st.contains("a human edited it before accepting. Text that went in: 連筆で書いてみよう"), "{st}");
+    assert!(st.contains("a human edited it before accepting") && st.contains("edit 1: 連筆で書いてみよう"), "{st}");
 }
 
 #[test]

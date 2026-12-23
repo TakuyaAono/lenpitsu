@@ -67,10 +67,31 @@ pub fn start_pipe_server_named(
                     let mut sec = pipe::OwnerOnly::new()?;
                     let mut server = pipe::create_server(&name, true, &mut sec)?;
                     on_state(ListenState::Listening(name.clone()));
+                    let mut failures = 0;
                     loop {
-                        server.connect().await?;
-                        let connected = server;
-                        server = pipe::create_server(&name, false, &mut sec)?;
+                        let r = server.connect().await;
+                        // Create the next listener first, then hand over the connected one. One failure does
+                        // not end it
+                        let next = loop {
+                            match pipe::create_server(&name, false, &mut sec) {
+                                Ok(s) => break s,
+                                Err(e) if failures >= 10 => return Err(e),
+                                Err(_) => {
+                                    failures += 1;
+                                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                }
+                            }
+                        };
+                        let connected = std::mem::replace(&mut server, next);
+                        match r {
+                            Ok(()) => failures = 0,
+                            Err(e) if failures >= 10 => return Err(e),
+                            Err(_) => {
+                                failures += 1;
+                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                continue;
+                            }
+                        }
                         let svc = maker();
                         tokio::spawn(async move {
                             let _ = svc.serve_io(connected).await;

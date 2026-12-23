@@ -223,6 +223,29 @@ fn insert_line(
     commit(session, sel, ops, after, Coalesce::Never, now_ms)
 }
 
+/// Ops that put the blocks of the table starting at `start` back in the order row, then column, after `ops`
+/// are applied. Needed because deleting a row with a cell that spans rows leaves that cell before the cells
+/// to its left in the next row.
+fn sort_cells(doc: &Document, start: usize, ops: &[Op]) -> Result<Vec<Op>, ModelError> {
+    let mut now = doc.clone();
+    now.apply(pw_model::Transaction { ops: ops.to_vec(), ..pw_model::Transaction::user() })?;
+    let Some(range) = table_range(now.blocks(), start) else { return Ok(Vec::new()) };
+    let mut want: Vec<Block> = now.blocks()[range.clone()].to_vec();
+    want.sort_by_key(|b| b.kind().cell().map(|c| (c.row, c.col)));
+    let mut out = Vec::new();
+    for (i, b) in want.into_iter().enumerate() {
+        let at = range.start + i;
+        if now.blocks()[at].id == b.id {
+            continue;
+        }
+        let after = at.checked_sub(1).map(|j| now.blocks()[j].id.clone());
+        let ops = vec![now.delete_block_op(&b.id)?, Op::InsertBlock { after, block: b }];
+        now.apply(pw_model::Transaction { ops: ops.clone(), ..pw_model::Transaction::user() })?;
+        out.extend(ops);
+    }
+    Ok(out)
+}
+
 /// Deletes row (`row`) or column number `at`. Merged cells shrink to what remains.
 fn delete_line(
     session: &mut Session,
@@ -247,7 +270,8 @@ fn delete_line(
         }
         Some(n)
     };
-    let ops = change_cells(doc, range, shrink)?;
+    let mut ops = change_cells(doc, range, shrink)?;
+    ops.extend(sort_cells(doc, range.start, &ops)?);
     // The cursor goes to the cell that moved into the deleted place (or else to the one before it)
     let want = if row { (at, here.col) } else { (here.row, at) };
     let left: Vec<(Cell, &Block)> = doc.blocks()[range.clone()]
@@ -483,6 +507,39 @@ mod tests {
         let sel = put(&s, 2, 1);
         apply(&mut s, &sel, TableOp::DeleteCol, 0).unwrap();
         assert_eq!(dump(&s), ["a|〃|c", "〃|〃|f", "g|h|i"]);
+    }
+
+    /// Deleting a row with a cell merged into the row below keeps the order row, then column.
+    #[test]
+    fn deleting_a_row_keeps_the_order_of_merged_cells() {
+        let (mut s, _) = setup(&[&["a", "b"], &["c", "d"], &["e", "f"]]);
+        // Make b a merged cell of 2 rows
+        let ops = change_cells(s.doc(), &(0..6), |c| match (c.row, c.col) {
+            (0, 1) => Some(Cell { rows: 2, ..c }),
+            (1, 1) => None,
+            _ => Some(c),
+        })
+        .unwrap();
+        s.commit(pw_model::Transaction { ops, ..pw_model::Transaction::user() }, Coalesce::Never, 0).unwrap();
+        let sel = put(&s, 0, 0);
+        apply(&mut s, &sel, TableOp::DeleteRow, 0).unwrap();
+        assert_eq!(dump(&s), ["c|b", "e|f"]);
+        s.undo().unwrap();
+        assert_eq!(dump(&s), ["a|b", "c|〃", "e|f"]);
+    }
+
+    /// Even with line breaks or quotes in cells, copying and pasting gives the same table back.
+    #[test]
+    fn copied_cells_are_quoted() {
+        let (s, _) = setup(&[&["甲\n二段目", "乙"], &["\"丙\"", "丁"]]);
+        let b = s.doc().blocks();
+        let sel = Selection { anchor: Position::new(b[0].id.clone(), 0), focus: Position::new(b[4].id.clone(), 1) };
+        let text = edit::selected_text(s.doc(), &sel);
+        assert_eq!(text, "\"甲\n二段目\"\t乙\n\"\"\"丙\"\"\"\t丁");
+        assert_eq!(read_pasted(&text), Pasted::Table(strs(&[&["甲\n二段目", "乙"], &["\"丙\"", "丁"]])));
+        // Within a single cell, no quoting
+        let one = Selection { anchor: Position::new(b[0].id.clone(), 0), focus: Position::new(b[1].id.clone(), 1) };
+        assert_eq!(edit::selected_text(s.doc(), &one), "甲\n二");
     }
 
     #[test]

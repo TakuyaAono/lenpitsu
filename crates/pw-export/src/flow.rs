@@ -370,6 +370,28 @@ pub struct ReadNotes {
     pub flattened: Vec<String>,
     /// Names of elements that were skipped (tables, figures, math and so on).
     pub skipped: Vec<String>,
+    /// What lies outside the text and would be lost on saving again (no duplicates; empty for files Lenpitsu
+    /// wrote).
+    pub package: Vec<PackagePart>,
+    /// Part or all of the record by Lenpitsu (paper, protection, permission and so on) could not be read.
+    pub settings_lost: bool,
+}
+
+/// The parts of an EPUB that Lenpitsu does not write back.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum PackagePart {
+    /// Styling (CSS) and embedded fonts.
+    Style,
+    /// Images such as the cover, audio and video.
+    Media,
+    /// Information such as publisher, date and series.
+    Metadata,
+    /// Vertical writing.
+    Vertical,
+    /// Chapters that are not XHTML.
+    Chapters,
+    /// Links between chapters.
+    Links,
 }
 
 /// The table being read.

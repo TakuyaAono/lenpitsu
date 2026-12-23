@@ -124,6 +124,14 @@ impl Forwarder {
             let c = guard.as_ref().expect("connected above");
             match c.call_tool(req.clone()).await {
                 Ok(r) => return Ok(r),
+                // Writes may have reached Lenpitsu, so do not resend them (the same proposal would go in
+                // twice)
+                Err(e) if attempt == 0 && writes(&req.name) => {
+                    *guard = None;
+                    return Err(Failure::NoResponse(format!(
+                        "the connection to Lenpitsu was lost while sending the change, so it may or may not have been received ({e}). Read the document again before you retry"
+                    )));
+                }
                 Err(e) if attempt == 0 => {
                     eprintln!(
                         "lenpitsu-mcp: the connection to Lenpitsu was lost; reconnecting ({e})"
@@ -138,6 +146,11 @@ impl Forwarder {
         }
         Err(Failure::Connect("cannot connect to Lenpitsu".into()))
     }
+}
+
+/// Whether the tool may change the document.
+fn writes(tool: &str) -> bool {
+    tool.starts_with("propose_")
 }
 
 impl ServerHandler for Forwarder {

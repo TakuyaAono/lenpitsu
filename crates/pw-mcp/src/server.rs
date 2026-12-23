@@ -89,6 +89,10 @@ impl Bridge {
     pub fn process(&mut self, host: &mut dyn Host) -> usize {
         let mut n = 0;
         while let Ok(call) = self.rx.try_recv() {
+            // The caller gave up waiting, for example while a file dialog was open
+            if call.reply.is_closed() {
+                continue;
+            }
             let nonce = self.next_nonce();
             let r = tools::run(host, &call.client, &call.req, &nonce);
             let _ = call.reply.send(r);
@@ -157,8 +161,11 @@ impl DocServer {
             .send(Call { client, req, reply })
             .map_err(|_| "Lenpitsu has exited".to_string())?;
         (self.wake)();
-        rx.await
-            .map_err(|_| "Lenpitsu did not respond".to_string())?
+        tokio::select! {
+            r = rx => r.map_err(|_| "Lenpitsu did not respond".to_string())?,
+            // Close the receiver when canceled (if not processed yet, the UI side skips it)
+            _ = ctx.ct.cancelled() => Err("the call was cancelled".to_string()),
+        }
     }
 }
 
@@ -304,3 +311,26 @@ impl DocServer {
 )]
 #[prompt_handler(router = self.prompt_router)]
 impl ServerHandler for DocServer {}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tools::tests::TestHost;
+
+    /// A call whose caller gave up waiting is not run later.
+    #[test]
+    fn abandoned_calls_are_skipped() {
+        let mut h = TestHost::new(&[(pw_model::BlockKind::Paragraph, "本文")]);
+        let mut b = Bridge::new(Arc::new(|| {}));
+        let send = |b: &Bridge| {
+            let (reply, rx) = oneshot::channel();
+            b.tx.send(Call { client: "c".into(), req: Request::ListDocuments, reply }).unwrap();
+            rx
+        };
+        drop(send(&b));
+        let rx = send(&b);
+        assert_eq!(b.process(&mut h), 1);
+        assert_eq!(h.log.len(), 1);
+        drop(rx);
+    }
+}

@@ -299,6 +299,9 @@ pub struct Package {
     pub spine: Vec<Itemref>,
     /// `ltr` / `rtl`.
     pub page_progression_direction: Option<String>,
+    /// Names of information found in the OPF that did not go into another field (`publisher`, `date` and so
+    /// on. Not used for writing).
+    pub other_metadata: Vec<String>,
 }
 
 impl Package {
@@ -318,6 +321,7 @@ impl Package {
             manifest: Vec::new(),
             spine: Vec::new(),
             page_progression_direction: None,
+            other_metadata: Vec::new(),
         }
     }
 
@@ -420,9 +424,15 @@ impl Package {
                         } else {
                             pkg.meta.push(Meta { property: p.to_string(), value: v });
                         }
+                        if e.attr("refines").is_none() && p.starts_with("belongs-to-collection") {
+                            pkg.other_metadata.push(p.to_string());
+                        }
+                    } else if let Some(n) = e.attr("name") {
+                        // The EPUB 2 form
+                        pkg.other_metadata.push(n.to_string());
                     }
                 }
-                _ => {}
+                n => pkg.other_metadata.push(n.to_string()),
             }
         }
         if let Some(manifest) = root.child("manifest") {
@@ -465,7 +475,41 @@ pub fn resolve_href(opf_path: &str, href: &str) -> String {
             s => parts.push(s),
         }
     }
-    parts.join("/")
+    parts.into_iter().map(percent_decode).collect::<Vec<_>>().join("/")
+}
+
+/// Turns forms like `%E7%AB%A0` back into characters. Returns the input unchanged if it is not valid UTF-8.
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = |j: usize| b.get(j).and_then(|c| (*c as char).to_digit(16));
+        match (b[i], hex(i + 1), hex(i + 2)) {
+            (b'%', Some(h), Some(l)) => {
+                out.push((h * 16 + l) as u8);
+                i += 3;
+            }
+            (c, ..) => {
+                out.push(c);
+                i += 1;
+            }
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
+}
+
+/// Upper limit on the expanded size of one inner file (so that a broken or crafted zip cannot use up memory).
+const MAX_FILE: u64 = 256 * 1024 * 1024;
+
+fn read_limited(r: impl Read, claimed: u64, max: u64, path: &str) -> Result<Vec<u8>> {
+    // Do not trust the size written there; limit the initial allocation
+    let mut buf = Vec::with_capacity(claimed.min(1 << 20) as usize);
+    r.take(max + 1).read_to_end(&mut buf)?;
+    if buf.len() as u64 > max {
+        return Err(Error::Invalid(format!("{path} が大きすぎる")));
+    }
+    Ok(buf)
 }
 
 // ---------------------------------------------------------------------------
@@ -530,13 +574,14 @@ impl<R: Read + Seek> EpubReader<R> {
             }
         }
         let mut mt = String::new();
-        zip.by_name("mimetype")?.read_to_string(&mut mt)?;
+        zip.by_name("mimetype")?.take(1024).read_to_string(&mut mt)?;
         if mt.trim() != MIMETYPE {
             return Err(Error::Invalid(format!("mimetype が {mt:?}")));
         }
         let mut c = String::new();
         zip.by_name(CONTAINER_PATH)
             .map_err(|_| Error::Invalid("META-INF/container.xml がない".into()))?
+            .take(1 << 20)
             .read_to_string(&mut c)?;
         let container = Container::parse(&c)?;
         Ok(Self { zip, container })
@@ -552,10 +597,9 @@ impl<R: Read + Seek> EpubReader<R> {
     }
 
     pub fn read_file(&mut self, path: &str) -> Result<Vec<u8>> {
-        let mut f = self.zip.by_name(path)?;
-        let mut buf = Vec::with_capacity(f.size() as usize);
-        f.read_to_end(&mut buf)?;
-        Ok(buf)
+        let f = self.zip.by_name(path)?;
+        let size = f.size();
+        read_limited(f, size, MAX_FILE, path)
     }
 
     pub fn read_string(&mut self, path: &str) -> Result<String> {
@@ -596,4 +640,16 @@ pub fn nav_xhtml(title: &str, lang: &str, entries: &[(String, String)]) -> Strin
     }
     s.push_str("</ol>\n</nav>\n</body>\n</html>\n");
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn reading_is_limited() {
+        // Even if the size is false, do not allocate that much memory up front
+        assert_eq!(read_limited(&b"abc"[..], u64::MAX, 10, "x").unwrap(), b"abc");
+        assert!(read_limited(std::io::repeat(0), 3, 1000, "x").is_err());
+    }
 }

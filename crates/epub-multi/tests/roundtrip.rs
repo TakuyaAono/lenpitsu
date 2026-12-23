@@ -95,4 +95,8 @@ fn container_parse_accepts_other_prefix() {
 fn resolve_relative_paths() {
     assert_eq!(resolve_href("OEBPS/content.opf", "../shared/a.woff2"), "shared/a.woff2");
     assert_eq!(resolve_href("content.opf", "text/a.xhtml#x"), "text/a.xhtml");
+    // Review item 26: %XX is turned back into the character. Unreadable forms stay as they are
+    assert_eq!(resolve_href("a/content.opf", "%E7%AB%A0%201.xhtml"), "a/章 1.xhtml");
+    assert_eq!(resolve_href("content.opf", "100%.xhtml"), "100%.xhtml");
+    assert_eq!(resolve_href("content.opf", "%FF.xhtml"), "%FF.xhtml");
 }

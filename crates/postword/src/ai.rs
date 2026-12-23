@@ -19,8 +19,6 @@ use pw_ui::theme;
 use pw_ui::dialog::{Dialog, FooterButton, Header};
 use pw_ui::widgets::{ButtonKind, Cell, Icon, button, button_width, table, text_field};
 
-/// ID of the open document (only one document for now).
-pub const DOC_ID: &str = "doc-1";
 
 /// One line of the operation log.
 pub struct LogLine {
@@ -66,6 +64,9 @@ pub struct Ai {
     pub http_state: Option<ListenState>,
     pub http_port: u16,
     token: Option<String>,
+    /// Which document this is, in the order opened.
+    doc_no: u32,
+    doc_id: String,
 }
 
 impl Default for Ai {
@@ -99,7 +100,26 @@ impl Ai {
             http_state: None,
             http_port: pw_mcp::http::DEFAULT_PORT,
             token: None,
+            doc_no: 1,
+            doc_id: "doc-1".into(),
         }
+    }
+
+    /// ID of the open document (passed to the AI).
+    pub fn doc_id(&self) -> &str {
+        &self.doc_id
+    }
+
+    /// The document was replaced. Resets proposals and permissions and changes the document ID (to refuse
+    /// calls by an AI that read the previous document).
+    pub fn next_document(&mut self) {
+        self.doc_no += 1;
+        self.doc_id = format!("doc-{}", self.doc_no);
+        self.queue = self.queue.for_next_document();
+        self.policy = AiPolicy::default();
+        self.editing = None;
+        self.comparing = None;
+        self.comment.clear();
     }
 
     pub fn http_on(&self) -> bool {
@@ -132,16 +152,15 @@ impl Ai {
     }
 
     /// Regenerates the token (when it may have leaked). The previous token can no longer connect.
-    /// If listening, listens again with the new token.
+    /// If listening, keeps listening and replaces only the token.
     #[cfg(windows)]
     pub fn regenerate_token(&mut self) -> Result<(), String> {
         let t = pw_mcp::http::token::generate().map_err(|e| e.to_string())?;
         pw_mcp::http::token::store(&t).map_err(|e| e.to_string())?;
-        self.token = Some(t);
-        if self.http.is_some() {
-            self.http = None;
-            self.set_http(true);
+        if let Some(h) = &self.http {
+            h.set_token(&t);
         }
+        self.token = Some(t);
         Ok(())
     }
 
@@ -220,6 +239,7 @@ impl Ai {
     ) -> bool {
         let before = (session.doc().rev(), self.queue.proposals().len());
         let mut host = AppHost {
+            doc_id: &self.doc_id,
             session,
             queue: &mut self.queue,
             policy: self.policy,
@@ -591,6 +611,7 @@ fn log_action_text(tool: &str) -> String {
 
 /// The side that holds the document (the application as seen from the MCP tools).
 struct AppHost<'a> {
+    doc_id: &'a str,
     session: &'a mut Session,
     queue: &'a mut ProposalQueue,
     policy: AiPolicy,
@@ -616,7 +637,7 @@ impl Host for AppHost<'_> {
             String::new()
         };
         vec![DocEntry {
-            id: DOC_ID.into(),
+            id: self.doc_id.into(),
             title,
             title_from_file: self.session.doc().meta.title_from_file,
             path: self.path.map(|p| p.display().to_string()),
@@ -626,7 +647,7 @@ impl Host for AppHost<'_> {
     }
 
     fn document(&self, id: &str) -> Option<&Document> {
-        (id == DOC_ID).then(|| self.session.doc())
+        (id == self.doc_id).then(|| self.session.doc())
     }
 
     fn propose(
@@ -638,7 +659,7 @@ impl Host for AppHost<'_> {
         summary: &str,
         reason: &str,
     ) -> Result<Submitted, String> {
-        if doc_id != DOC_ID {
+        if doc_id != self.doc_id {
             return Err(format!("document {doc_id} is not open"));
         }
         let policy = if self.policy == AiPolicy::Auto

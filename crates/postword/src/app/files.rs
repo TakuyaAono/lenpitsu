@@ -35,8 +35,9 @@ pub struct Losses {
 }
 
 /// Names of the kinds of things that would be lost.
-const LOSS_KEYS: [&str; 6] =
-    ["loss-image", "loss-math", "loss-aside", "loss-rule", "loss-text", "loss-format"];
+const LOSS_KEYS: [&str; 12] =
+    ["loss-image", "loss-math", "loss-aside", "loss-rule", "loss-text", "loss-format",
+     "loss-style", "loss-media", "loss-metadata", "loss-vertical", "loss-chapters", "loss-links"];
 
 impl Losses {
     pub(super) fn new(file: &Path, notes: &pw_export::ReadNotes) -> Option<Self> {
@@ -49,7 +50,16 @@ impl Losses {
             "script" | "style" => None,
             _ => Some(4),
         });
-        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).collect();
+        use pw_export::PackagePart as P;
+        let package = notes.package.iter().map(|p| match p {
+            P::Style => 6,
+            P::Media => 7,
+            P::Metadata => 8,
+            P::Vertical => 9,
+            P::Chapters => 10,
+            P::Links => 11,
+        });
+        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).chain(package).collect();
         kinds.sort_unstable();
         kinds.dedup();
         (!kinds.is_empty()).then(|| Self { file: file.to_path_buf(), kinds })
@@ -98,7 +108,7 @@ fn policy_name(p: AiPolicy) -> &'static str {
     }
 }
 
-fn policy_from(s: &str) -> Option<AiPolicy> {
+pub(super) fn policy_from(s: &str) -> Option<AiPolicy> {
     match s {
         "read_only" => Some(AiPolicy::ReadOnly),
         "approval" => Some(AiPolicy::Approval),
@@ -248,7 +258,10 @@ impl App {
             .unwrap_or_else(|| UNTITLED.into());
         doc.meta.title_from_file = doc.meta.title.is_empty();
         self.canvas = Canvas::new(&doc);
+        self.canvas_fonts = None;
         self.session = Session::new(doc);
+        // Permissions are per document. Do not carry over those of the previous document
+        self.ai.next_document();
         self.layout_cache = pw_export::LayoutCache::default();
         self.reflow_only = false;
         self.losses = None;
@@ -260,7 +273,6 @@ impl App {
         self.autosaved_rev = self.saved_rev;
         self.ai_seen_rev = self.saved_rev;
         self.path = path;
-        self.ai.queue = pw_core::ProposalQueue::new();
         self.title_changed = true;
         self.canvas.focus();
     }
@@ -337,17 +349,24 @@ impl App {
                 // even if another tool made it (a fixed version is added only when the user switches to fixed
                 // and saves)
                 self.reflow_only = !l.has_fixed;
+                // Automatic approval applies only to files known to have been given it on this PC.
+                // Permissions that restrict are taken as they are
+                let untrusted = policy == Some(AiPolicy::Auto) && !self.is_trusted(&self.session.doc().meta.identifier, path);
+                self.ai.policy = policy.filter(|_| !untrusted).unwrap_or_default();
                 self.saved_format = self.format();
                 self.autosaved_format = self.format();
-                if let Some(p) = policy {
-                    self.ai.policy = p;
-                }
                 let mut msg = t!("file-opened", path = path.display().to_string());
                 if let Some(l) = &self.losses {
                     // Use only the file name, so that the names of what would be lost fit in the bar
                     let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
                     msg = t!("file-opened", path = name);
                     msg.push_str(&t!("file-opened-skipped", elements = l.names().join(&t!("list-separator"))));
+                }
+                if notes.settings_lost {
+                    msg.push_str(&t!("file-opened-settings-lost"));
+                }
+                if untrusted {
+                    msg.push_str(&t!("file-opened-auto-refused"));
                 }
                 self.notify(msg);
             }
@@ -490,6 +509,7 @@ impl App {
         }
         self.saved_rev = self.session.doc().rev();
         self.saved_format = self.format();
+        self.remember_trust(path);
         self.discard_autosave();
         self.save_hint = None;
         Ok(())
@@ -593,15 +613,24 @@ impl App {
 
     /// Autosave (when there are changes and the interval since the last autosave has passed).
     pub(super) fn autosave(&mut self) {
-        let now = self.start.elapsed().as_secs_f64();
+        self.autosave_at(self.start.elapsed().as_secs_f64());
+    }
+
+    /// Autosave at time `now` (seconds since startup).
+    pub fn autosave_at(&mut self, now: f64) {
         let rev = self.session.doc().rev();
         if (rev == self.autosaved_rev && self.format() == self.autosaved_format) || !self.is_dirty() || now - self.autosaved_at < AUTOSAVE_SECS {
             return;
         }
         self.autosaved_at = now;
-        self.autosaved_rev = rev;
-        self.autosaved_format = self.format();
-        self.autosave_now();
+        // Mark it as done only if it was written. If not, try again at the next interval
+        if self.autosave_now().is_some() {
+            self.autosaved_rev = rev;
+            self.autosaved_format = self.format();
+            self.autosave_failed = false;
+        } else if self.autosave_root.is_some() && !std::mem::replace(&mut self.autosave_failed, true) {
+            self.notify(t!("autosave-failed"));
+        }
     }
 
     /// Writes the current document to the autosave location (ignoring the interval). Returns the file

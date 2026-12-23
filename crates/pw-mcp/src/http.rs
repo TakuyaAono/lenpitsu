@@ -7,6 +7,7 @@
 
 use std::convert::Infallible;
 use std::net::{Ipv4Addr, SocketAddr};
+use std::sync::{Arc, RwLock};
 
 use bytes::Bytes;
 use http_body_util::{BodyExt, Full, combinators::BoxBody};
@@ -28,6 +29,14 @@ pub const PATH: &str = "/mcp";
 pub struct HttpServer {
     cancel: CancellationToken,
     pub url: String,
+    expected: Arc<RwLock<String>>,
+}
+
+impl HttpServer {
+    /// Changes the token while listening (from the next request on, the previous token is refused).
+    pub fn set_token(&self, token: &str) {
+        *self.expected.write().unwrap_or_else(|e| e.into_inner()) = format!("Bearer {token}");
+    }
 }
 
 impl Drop for HttpServer {
@@ -70,6 +79,8 @@ pub fn start(bridge: &Bridge, port: u16, token: String) -> std::io::Result<HttpS
     let addr = std_listener.local_addr()?;
     let url = format!("http://127.0.0.1:{}{PATH}", addr.port());
     let c = cancel.clone();
+    let expected = Arc::new(RwLock::new(format!("Bearer {token}")));
+    let shared = expected.clone();
     std::thread::Builder::new()
         .name("lenpitsu-mcp-http".into())
         .spawn(move || {
@@ -90,20 +101,23 @@ pub fn start(bridge: &Bridge, port: u16, token: String) -> std::io::Result<HttpS
                     std::sync::Arc::new(LocalSessionManager::default()),
                     config,
                 );
-                let expected = format!("Bearer {token}");
                 loop {
                     let (stream, peer) = tokio::select! {
                         _ = c.cancelled() => break,
                         r = listener.accept() => match r {
                             Ok(x) => x,
-                            Err(_) => continue,
+                            Err(_) => {
+                                // Do not use up the CPU even if it keeps failing
+                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                                continue;
+                            }
                         },
                     };
                     if !peer.ip().is_loopback() {
                         continue;
                     }
                     let svc = svc.clone();
-                    let expected = expected.clone();
+                    let expected = shared.clone();
                     let c = c.clone();
                     tokio::spawn(async move {
                         let service = hyper::service::service_fn(move |req: Request<Incoming>| {
@@ -111,7 +125,7 @@ pub fn start(bridge: &Bridge, port: u16, token: String) -> std::io::Result<HttpS
                             let ok = req
                                 .headers()
                                 .get(hyper::header::AUTHORIZATION)
-                                .is_some_and(|v| same(v.as_bytes(), expected.as_bytes()));
+                                .is_some_and(|v| same(v.as_bytes(), expected.read().unwrap_or_else(|e| e.into_inner()).as_bytes()));
                             let has_origin = req.headers().contains_key(hyper::header::ORIGIN);
                             let path_ok = req.uri().path() == PATH;
                             async move {
@@ -146,7 +160,7 @@ pub fn start(bridge: &Bridge, port: u16, token: String) -> std::io::Result<HttpS
                 }
             });
         })?;
-    Ok(HttpServer { cancel, url })
+    Ok(HttpServer { cancel, url, expected })
 }
 
 /// Starts listening and returns the result as [`ListenState`] (for showing on screen).

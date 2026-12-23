@@ -16,4 +16,4 @@ pub mod markdown;
 pub mod math;
 
 pub use epub::{UNTITLED, AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_with};
-pub use flow::ReadNotes;
+pub use flow::{PackagePart, ReadNotes};
