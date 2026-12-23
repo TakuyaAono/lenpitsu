@@ -1502,6 +1502,33 @@ mod tests {
         assert_eq!(q.get(r.id()).unwrap().status(), ProposalStatus::Accepted);
     }
 
+    /// If the title changed later, report it instead of reverting.
+    #[test]
+    fn title_changed_later_is_not_reverted() {
+        let mut s = Session::new(doc(&["一"]));
+        let mut q = ProposalQueue::new();
+        let rev = s.doc().rev();
+        let p = q.propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![Edit::title("春")], "", "", 0).unwrap();
+        s.doc_for_ops().meta.title = "夏".into();
+        assert_eq!(q.revert(&mut s, Some(p.id()), 1), Err(pw_model::RevertError::Title));
+        assert_eq!(q.get(p.id()).unwrap().status(), ProposalStatus::Accepted);
+        s.doc_for_ops().meta.title = "春".into();
+        q.revert(&mut s, Some(p.id()), 1).unwrap();
+        assert_ne!(s.doc().meta.title, "春");
+    }
+
+    /// Furigana whose base characters include math also survives rewriting by the AI.
+    #[test]
+    fn formula_inside_a_reading_survives_a_rewrite() {
+        let mut s = Session::new(doc(&["元"]));
+        let mut q = ProposalQueue::new();
+        for t in ["<ruby>式$x$<rt>しき</rt></ruby>です", "<ruby>式$x$<rt>しき</rt></ruby>でした"] {
+            let (rev, a) = (s.doc().rev(), id(s.doc(), 0));
+            q.propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, vec![edit(a, EditKind::Replace, t)], "", "", 0).unwrap();
+            assert_eq!(s.doc().blocks()[0].source(), t);
+        }
+    }
+
     #[test]
     fn revert_accepted_proposal() {
         let d = doc(&["一", "二"]);

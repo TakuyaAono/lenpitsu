@@ -3,7 +3,7 @@
 //! Independent of the UI. Every operation builds one pw-model transaction, passes it to [`Session::commit`],
 //! and returns the selection after the operation.
 
-use pw_model::{
+use pw_model::{MarkSet, 
     Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark, MarkKind, ModelError, Op,
     Position, Selection, Session, Transaction, text,
 };
@@ -162,7 +162,7 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
     }
     let mut ops = Vec::new();
     if s.block == e.block {
-        ops.push(doc.delete_text_op(&s.block, s.offset..e.offset)?);
+        ops.extend(delete_ops(doc, &s.block, s.offset..e.offset)?);
         return Ok((ops, s));
     }
     let i0 = doc.index_of(&s.block).ok_or(ModelError::NoBlock(s.block.clone()))?;
@@ -189,10 +189,91 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
             block: s.block.clone(),
             at: s.offset,
             text: tail.to_string(),
-            marks: last.marks().slice(e.offset..last.len()),
+            marks: apart(first, s.offset, last.marks().slice(e.offset..last.len())),
         });
     }
     Ok((ops, s))
+}
+
+fn is_ruby(m: &Mark) -> bool {
+    matches!(m.kind, MarkKind::Ruby { .. })
+}
+
+/// The same furigana with its anti-merge flag flipped.
+fn flipped(k: &MarkKind) -> MarkKind {
+    match k {
+        MarkKind::Ruby { text, alt } => MarkKind::Ruby { text: text.clone(), alt: !alt },
+        k => k.clone(),
+    }
+}
+
+/// Ops that flip the flag of the furigana starting at position `start`, and the flag after flipping.
+/// If that makes it merge with the next furigana, flips the next one too.
+fn flip_from(b: &Block, start: usize) -> (Vec<Op>, MarkSet) {
+    let mut marks: Vec<Mark> = b.marks().iter().cloned().collect();
+    let mut at = start;
+    let mut touched: Option<MarkKind> = None;
+    while let Some(m) = marks.iter_mut().find(|m| is_ruby(m) && m.range.start == at) {
+        if touched.as_ref().is_some_and(|k| *k != m.kind) {
+            break;
+        }
+        m.kind = flipped(&m.kind);
+        touched = Some(m.kind.clone());
+        at = m.range.end;
+    }
+    let set = MarkSet::from_marks(marks);
+    let kinds = touched.map(|k| [flipped(&k), k]).into_iter().flatten();
+    let op = |kind: MarkKind| Op::SetMarks {
+        block: b.id.clone(),
+        before: b.marks().ranges_of(&kind),
+        after: set.ranges_of(&kind),
+        kind,
+    };
+    (kinds.map(op).collect(), set)
+}
+
+/// Ops that delete a range within a paragraph. Furigana that become adjacent stay separate even if their
+/// readings are equal.
+fn delete_ops(doc: &Document, id: &BlockId, r: std::ops::Range<usize>) -> Result<Vec<Op>, ModelError> {
+    let mut op = doc.delete_text_op(id, r.clone())?;
+    let b = doc.block(id).ok_or(ModelError::NoBlock(id.clone()))?;
+    let left = b.marks().iter().find(|m| is_ruby(m) && m.range.start < r.start && r.start <= m.range.end);
+    let right = b.marks().iter().find(|m| is_ruby(m) && m.range.start <= r.end && r.end < m.range.end);
+    let (Some(a), Some(z)) = (left, right) else { return Ok(vec![op]) };
+    if a.range == z.range || a.kind != z.kind {
+        return Ok(vec![op]);
+    }
+    let (mut ops, set) = flip_from(b, z.range.start);
+    if let Op::DeleteText { marks, .. } = &mut op {
+        *marks = set.slice(r);
+    }
+    ops.push(op);
+    Ok(ops)
+}
+
+/// The mark to insert at position `at` of `b`. Keeps it from merging with the preceding furigana even if the
+/// readings are equal.
+fn apart(b: &Block, at: usize, mut marks: Vec<Mark>) -> Vec<Mark> {
+    let ends = |m: &&Mark| is_ruby(m) && m.range.start < at && at <= m.range.end;
+    let Some(mut last) = b.marks().iter().find(ends).map(|m| m.kind.clone()) else {
+        return marks;
+    };
+    let mut from = 0;
+    while let Some(m) = marks.iter_mut().find(|m| is_ruby(m) && m.range.start == from && m.kind == last) {
+        m.kind = flipped(&m.kind);
+        last = m.kind.clone();
+        from = m.range.end;
+    }
+    marks
+}
+
+/// Marks from position `at` on (positions relative to `at`). When base characters are split partway, the
+/// reading stays only with the first part.
+fn without_cut_ruby(b: &Block, at: usize) -> Vec<Mark> {
+    let cut = |m: &&Mark| is_ruby(m) && m.range.start < at && at < m.range.end;
+    let gone = b.marks().iter().find(cut).map(|m| m.range.end - at);
+    let keep = |m: &Mark| !(is_ruby(m) && m.range.start == 0 && gone == Some(m.range.end));
+    b.marks().slice(at..b.len()).into_iter().filter(keep).collect()
 }
 
 /// Whether two may be joined into one paragraph (a table cell is not joined with the outside or with another
@@ -230,7 +311,7 @@ fn clear_range_ops(
         let from = if b.id == s.block { s.offset } else { 0 };
         let to = if b.id == e.block { e.offset } else { b.len() };
         if from < to {
-            ops.push(doc.delete_text_op(&b.id, from..to)?);
+            ops.extend(delete_ops(doc, &b.id, from..to)?);
         }
         prev = Some(b);
     }
@@ -309,7 +390,15 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     if let [l] = &lines[..] {
         let n = text::grapheme_len(&l.text);
         if n > 0 {
-            ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: l.text.clone(), marks: inside(l) });
+            // When inserting in the middle of a furigana range, merging with that range is right
+            let within = left.marks().iter().any(|m| is_ruby(m) && m.range.start < at.offset && at.offset < m.range.end);
+            let marks = if within { inside(l) } else { apart(&left, at.offset, inside(l)) };
+            // Keep the end of the inserted part from merging with the furigana right after it
+            let next = left.marks().iter().find(|m| is_ruby(m) && m.range.start == at.offset);
+            if marks.iter().any(|m| m.range.end == n && next.is_some_and(|x| x.kind == m.kind)) {
+                ops.extend(flip_from(&left, at.offset).0);
+            }
+            ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: l.text.clone(), marks });
         }
         let after = Selection::caret(Position::new(at.block.clone(), at.offset + n));
         return commit(session, sel, ops, after, coalesce, now_ms);
@@ -317,6 +406,7 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     // Several paragraphs: what followed in the original block goes to the end of the last paragraph
     let tail_text = text::slice(left.text(), at.offset..left.len()).unwrap_or("").to_string();
     let tail_marks = left.marks().slice(at.offset..left.len());
+    let kept_marks = without_cut_ruby(&left, at.offset);
     if !tail_text.is_empty() {
         ops.push(Op::DeleteText {
             block: at.block.clone(),
@@ -343,7 +433,7 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         let mut t = line.text;
         if i == last {
             t.push_str(&tail_text);
-            marks.extend(tail_marks.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
+            marks.extend(kept_marks.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
         }
         let nb = session.doc_for_ops().new_block(attrs, &t).with_marks(marks);
         let id = nb.id.clone();
@@ -461,6 +551,7 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
         .unwrap_or("")
         .to_string();
     let tail_marks = after_delete.marks().slice(at.offset..len);
+    let kept_marks = without_cut_ruby(&after_delete, at.offset);
     if !tail.is_empty() {
         ops.push(Op::DeleteText {
             block: at.block.clone(),
@@ -473,7 +564,7 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
     let nb = session
         .doc_for_ops()
         .new_block(attrs, &tail)
-        .with_marks(tail_marks);
+        .with_marks(kept_marks);
     let nid = nb.id.clone();
     ops.push(Op::InsertBlock {
         after: Some(at.block.clone()),
@@ -498,11 +589,11 @@ pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<
     }
     let p = clamp(doc, &sel.focus);
     if let Some(o) = p.offset.checked_sub(1) {
-        let op = doc.delete_text_op(&p.block, o..p.offset)?;
+        let ops = delete_ops(doc, &p.block, o..p.offset)?;
         return commit(
             session,
             sel,
-            vec![op],
+            ops,
             Selection::caret(Position::new(p.block.clone(), o)),
             Coalesce::Backspace,
             now_ms,
@@ -550,7 +641,7 @@ fn merge_ops(doc: &Document, prev: &Block, next: &Block) -> Result<Vec<Op>, Mode
             block: prev.id.clone(),
             at: prev.len(),
             text: next.text().to_string(),
-            marks: next.marks().iter().cloned().collect(),
+            marks: apart(prev, prev.len(), next.marks().iter().cloned().collect()),
         });
     }
     Ok(ops)
@@ -571,8 +662,8 @@ pub fn delete_forward(
     let i = doc.index_of(&p.block).ok_or(ModelError::NoBlock(p.block.clone()))?;
     let b = doc.blocks()[i].clone();
     if p.offset < b.len() {
-        let op = doc.delete_text_op(&p.block, p.offset..p.offset + 1)?;
-        return commit(session, sel, vec![op], Selection::caret(p), Coalesce::Never, now_ms);
+        let ops = delete_ops(doc, &p.block, p.offset..p.offset + 1)?;
+        return commit(session, sel, ops, Selection::caret(p), Coalesce::Never, now_ms);
     }
     let Some(next) = doc.blocks().get(i + 1).cloned() else {
         return Ok(sel.clone());
@@ -798,7 +889,13 @@ pub fn sync_block_text(
         .count();
     let mut ops = Vec::new();
     if old_g.len() - suf > pre {
-        ops.push(doc.delete_text_op(id, pre..old_g.len() - suf)?);
+        let gone = pre..old_g.len() - suf;
+        // When only deleting, keep the furigana on both sides from becoming one
+        if new_g.len() - suf == pre {
+            ops.extend(delete_ops(doc, id, gone)?);
+        } else {
+            ops.push(doc.delete_text_op(id, gone)?);
+        }
     }
     let ins: String = new_g[pre..new_g.len() - suf].concat();
     let coalesce = if ops.is_empty() {
@@ -859,6 +956,46 @@ mod tests {
         let id = s.doc().blocks()[0].id.clone();
         s.commit(Transaction { ops: vec![Op::InsertText { block: id, at: 0, text: t, marks }], ..Transaction::user() }, Coalesce::Never, 0).unwrap();
         s
+    }
+
+    /// Deleting the characters between leaves two furigana with the same reading separate. Undo restores
+    /// everything.
+    #[test]
+    fn readings_stay_apart_and_split_once() {
+        let yama = "<ruby>山<rt>やま</rt></ruby>";
+        let two = "<ruby>山<rt>やま</rt>山<rt>やま</rt></ruby>";
+        let src = format!("{yama}と{yama}と{yama}");
+        for back in [true, false] {
+            let mut s = rich(&src);
+            let before = s.doc().clone();
+            for i in 0..2 {
+                let at = if back { 2 + i } else { 1 + i };
+                let c = Selection::caret(pos(&s, 0, at));
+                if back { backspace(&mut s, &c, 0) } else { delete_forward(&mut s, &c, 0) }.unwrap();
+            }
+            assert_eq!(s.doc().blocks()[0].source(), "<ruby>山<rt>やま</rt>山<rt>やま</rt>山<rt>やま</rt></ruby>");
+            while s.undo().is_some() && s.doc().blocks()[0].len() < before.blocks()[0].len() {}
+            assert_eq!(s.doc().blocks()[0].marks(), before.blocks()[0].marks());
+        }
+        // When joining paragraphs, and when pasting
+        let mut s = rich(&format!("{yama}{yama}"));
+        assert_eq!(s.doc().blocks()[0].source(), two);
+        let c = Selection::caret(pos(&s, 0, 1));
+        let c = split(&mut s, &c, 0).unwrap();
+        backspace(&mut s, &c, 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].source(), two);
+        let one = copy_blocks(s.doc(), &Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 0, 1) });
+        let c = Selection::caret(pos(&s, 0, 1));
+        insert_blocks(&mut s, &c, &one, 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].marks().iter().count(), 3);
+        // Splitting in the middle of base characters leaves the reading only with the first part
+        let mut s = rich("<ruby>図書館<rt>としょかん</rt></ruby>へ");
+        let c = Selection::caret(pos(&s, 0, 1));
+        split(&mut s, &c, 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].source(), "<ruby>図<rt>としょかん</rt></ruby>");
+        assert_eq!(s.doc().blocks()[1].source(), "書館へ");
+        s.undo().unwrap();
+        assert_eq!(s.doc().blocks()[0].source(), "<ruby>図書館<rt>としょかん</rt></ruby>へ");
     }
 
     #[test]

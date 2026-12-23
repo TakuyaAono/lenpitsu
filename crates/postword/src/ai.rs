@@ -271,10 +271,10 @@ impl Ai {
                 .accept(session, id, *which, now_ms)
                 .map_err(|e| e.to_string()),
             PanelAction::AcceptAmended(id, which, text) => {
+                // If refused, keep the edited text
+                self.queue.accept_amended(session, id, *which, text, now_ms).map_err(|e| e.to_string())?;
                 self.editing = None;
-                self.queue
-                    .accept_amended(session, id, *which, text, now_ms)
-                    .map_err(|e| e.to_string())
+                Ok(())
             }
             PanelAction::Reject(id, which) => {
                 let c = std::mem::take(&mut self.comment);

@@ -187,6 +187,12 @@ impl FontEmbed {
         };
     }
 
+    /// Different from when it was opened.
+    pub(super) fn changed(&self) -> bool {
+        let was = |l: &Line| self.doc.embed_fonts.iter().any(|n| n.eq_ignore_ascii_case(&l.family));
+        self.lines.iter().any(|l| l.to.is_some() || (l.state.ok() && l.on != was(l)))
+    }
+
     fn set_on(&mut self, family: &str, on: bool) {
         self.lines.iter_mut().filter(|l| l.family == family && l.state.ok()).for_each(|l| l.on = on);
     }

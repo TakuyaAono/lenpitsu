@@ -19,7 +19,7 @@ use rmcp::model::{
     ContentBlock, GetPromptRequestParams, GetPromptResponse, Implementation, ListPromptsResult,
     ListToolsResult, PaginatedRequestParams, ServerConfig,
 };
-use rmcp::service::{RequestContext, RunningService};
+use rmcp::service::{RequestContext, RunningService, ServiceError};
 use rmcp::{ClientHandler, ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::Mutex;
@@ -64,12 +64,15 @@ enum Failure {
     Connect(String),
     Handshake(String),
     NoResponse(String),
+    /// Lenpitsu refused (wrong arguments and so on). The connection is not lost.
+    Refused(ErrorData),
 }
 
 impl Failure {
     fn message(&self) -> &str {
         match self {
             Failure::Connect(m) | Failure::Handshake(m) | Failure::NoResponse(m) => m,
+            Failure::Refused(e) => &e.message,
         }
     }
 }
@@ -124,6 +127,7 @@ impl Forwarder {
             let c = guard.as_ref().expect("connected above");
             match c.call_tool(req.clone()).await {
                 Ok(r) => return Ok(r),
+                Err(ServiceError::McpError(e)) => return Err(Failure::Refused(e)),
                 // Writes may have reached Lenpitsu, so do not resend them (the same proposal would go in
                 // twice)
                 Err(e) if attempt == 0 && writes(&req.name) => {
@@ -205,12 +209,62 @@ impl ServerHandler for Forwarder {
                 Err(Failure::Connect(m)) => Outcome::Connect { detail: m },
                 Err(Failure::Handshake(_)) => Outcome::Handshake,
                 Err(Failure::NoResponse(_)) => Outcome::NoResponse,
+                Err(Failure::Refused(_)) => Outcome::ToolError,
             };
             log.call(&name, &tool, outcome, started.elapsed());
         }
         Ok(match result {
             Ok(r) => r.into(),
+            Err(Failure::Refused(e)) => return Err(e),
             Err(e) => CallToolResult::error(vec![ContentBlock::text(e.message())]).into(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A server that only returns argument errors.
+    struct Refusing;
+    impl ServerHandler for Refusing {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().build())
+        }
+        async fn call_tool(&self, _: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+            Err(ErrorData::invalid_params("edits is missing", None))
+        }
+    }
+
+    /// Argument errors come back with their original message, and the connection is kept.
+    #[tokio::test]
+    async fn refusals_are_passed_through() {
+        let count = Arc::new(AtomicUsize::new(0));
+        let c = count.clone();
+        let connect: Connect = Arc::new(move || {
+            c.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async {
+                let (a, b) = tokio::io::duplex(1 << 16);
+                tokio::spawn(async move {
+                    if let Ok(s) = Refusing.serve(a).await {
+                        let _ = s.waiting().await;
+                    }
+                });
+                Ok(Box::new(b) as Box<dyn Io>)
+            })
+        });
+        let (a, b) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            if let Ok(s) = Forwarder::new(connect).serve(a).await {
+                let _ = s.waiting().await;
+            }
+        });
+        let client = ().serve(b).await.unwrap();
+        for _ in 0..2 {
+            let e = client.call_tool(CallToolRequestParams::new("propose_edits")).await.unwrap_err();
+            assert!(matches!(&e, ServiceError::McpError(d) if d.message == "edits is missing"), "{e:?}");
+        }
+        assert_eq!(count.load(Ordering::SeqCst), 1, "つなぎ直した");
     }
 }

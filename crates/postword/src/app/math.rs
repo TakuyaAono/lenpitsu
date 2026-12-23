@@ -113,6 +113,14 @@ impl MathWindow {
         self.changed_at = Some(now);
     }
 
+    /// Partly written, or different from the original.
+    pub(super) fn changed(&self) -> bool {
+        match &self.original {
+            None => !self.text.trim().is_empty(),
+            Some((l, d)) => self.read.error.is_some() || *d != self.display || self.result() != *l,
+        }
+    }
+
     fn ready(&self) -> bool {
         !self.read.nodes.is_empty() && self.read.error.is_none() && !self.read.holes
     }

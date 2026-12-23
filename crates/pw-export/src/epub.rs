@@ -370,11 +370,16 @@ fn layout_rootfile() -> Rootfile {
 /// Makes an EPUB with only the author's layout version (for export. It does not contain the manuscript, so it
 /// is not a file to edit in Lenpitsu).
 pub fn save_fixed(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
+    save_fixed_with(doc, opts, &LayoutCache::default())
+}
+
+/// [`save_fixed`]. `cache` is used to take over fonts not on this PC from the opened file.
+pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &LayoutCache) -> Result<Vec<u8>, String> {
     if doc.meta.identifier.is_empty() {
         doc.meta.identifier = new_uuid_urn();
     }
     let (title, lang) = title_and_language(doc, opts);
-    let mut fonts = crate::embed::build(doc, &crate::fonts::book(), &[]);
+    let mut fonts = crate::embed::build(doc, &crate::fonts::book(), &cache.carried);
     let mut built = build_layout(doc, &title, &lang, "", &fonts)?;
     built.package.modified = utc_now();
     fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
@@ -591,9 +596,8 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
             }
         }
     }
-    if manifest.is_none() {
-        notes.package = lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty());
-    }
+    // Even with a record by Lenpitsu, other software may have added something
+    notes.package = lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty(), manifest.as_ref());
     let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let mut layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
     let fonts = manifest.as_ref().map(|m| m.embedded_fonts.clone()).unwrap_or_default();
@@ -638,10 +642,16 @@ fn read_manifest(s: &str) -> (AppManifest, bool) {
 }
 
 /// The parts of an EPUB made by other software that would be lost when Lenpitsu saves it again.
-fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, blocks: &[pw_model::Block], media: bool) -> Vec<PackagePart> {
+fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, blocks: &[pw_model::Block], media: bool, ours: Option<&AppManifest>) -> Vec<PackagePart> {
     let mut out = Vec::new();
-    let css: Vec<&Item> = pkg.manifest.iter().filter(|i| i.media_type == "text/css").collect();
-    if !css.is_empty() || pkg.manifest.iter().any(|i| i.media_type.contains("font") || i.media_type.contains("opentype")) {
+    let fonts: Vec<&str> = ours.iter().flat_map(|m| &m.embedded_fonts).flat_map(|f| &f.files).map(|f| f.1.as_str()).collect();
+    // What Lenpitsu wrote is not counted
+    let added = |i: &&Item| {
+        let path = resolve_href(opf, &i.href);
+        ours.is_none() || !(path == "flow/css/theme.css" || fonts.contains(&path.as_str()))
+    };
+    let css: Vec<&Item> = pkg.manifest.iter().filter(|i| i.media_type == "text/css").filter(added).collect();
+    if !css.is_empty() || pkg.manifest.iter().filter(added).any(|i| i.media_type.contains("font") || i.media_type.contains("opentype")) {
         out.push(PackagePart::Style);
     }
     if media {
@@ -650,7 +660,7 @@ fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, block
     if !pkg.other_metadata.is_empty() {
         out.push(PackagePart::Metadata);
     }
-    let mut vertical = pkg.page_progression_direction.as_deref() == Some("rtl");
+    let mut vertical = ours.is_none() && pkg.page_progression_direction.as_deref() == Some("rtl");
     for i in css {
         let s = r.read_file(&resolve_href(opf, &i.href)).unwrap_or_default();
         vertical |= String::from_utf8_lossy(&s).contains("vertical-rl");
@@ -663,7 +673,7 @@ fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, block
     }
     // Both the names of chapter files and the link targets change, so links within the document break
     let inner = |k: &MarkKind| matches!(k, MarkKind::Link(h) if !h.split(['/', '#', '?']).next().unwrap_or("").contains(':'));
-    if blocks.iter().any(|b| b.marks().iter().any(|m| inner(&m.kind))) {
+    if ours.is_none() && blocks.iter().any(|b| b.marks().iter().any(|m| inner(&m.kind))) {
         out.push(PackagePart::Links);
     }
     out
@@ -850,6 +860,23 @@ mod tests {
         let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
         assert_eq!(l.layout.builds(), 0);
         assert_eq!(names(&again), files);
+    }
+
+    /// Even if the record by Lenpitsu remains, what other software added is reported as something that would
+    /// be lost. What Lenpitsu wrote is not counted.
+    #[test]
+    fn parts_added_by_other_software_are_reported() {
+        let mut d = doc();
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        assert_eq!(load(&bytes).unwrap().notes.package, []);
+        let more = rewrite(&bytes, |n, s| {
+            Some(if n == "flow/package.xml" {
+                s.replacen("<manifest>", "<manifest><item id=\"zz\" href=\"css/mine.css\" media-type=\"text/css\"/>", 1)
+            } else {
+                s
+            })
+        });
+        assert_eq!(load(&more).unwrap().notes.package, [PackagePart::Style]);
     }
 
     /// Even if part of the record by Lenpitsu cannot be read, the readable part is used, and the failure is

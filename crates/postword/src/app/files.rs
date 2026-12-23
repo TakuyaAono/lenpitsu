@@ -13,7 +13,7 @@ use pw_export::UNTITLED;
 use pw_model::{Document, Session};
 use pw_ui::theme;
 
-use super::App;
+use super::{App, font_embed, math};
 
 /// Autosave interval (seconds).
 pub const AUTOSAVE_SECS: f64 = 30.0;
@@ -599,7 +599,7 @@ impl App {
             Export::Markdown => pw_export::markdown::write(self.session.doc()).into_bytes(),
             Export::EpubFixed => {
                 let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
-                pw_export::save_fixed(self.session.doc_for_ops(), &opts)?
+                pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &self.layout_cache)?
             }
             Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
@@ -708,11 +708,15 @@ impl App {
         }
         // If something was changed in the settings window, have the user choose "OK" or "Cancel" first (never
         // discard silently)
-        if self.doc_settings_changed() {
+        let math = self.math.as_ref().is_some_and(math::MathWindow::changed);
+        let fonts = self.font_embed.as_ref().is_some_and(font_embed::FontEmbed::changed);
+        if self.doc_settings_changed() || math || fonts {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
         self.doc_settings = None;
+        self.math = None;
+        self.font_embed = None;
         self.settings = None;
         self.overwrite = None;
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)

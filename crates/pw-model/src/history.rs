@@ -44,6 +44,8 @@ pub enum RevertError {
     Nothing,
     /// A person or something else changed the same block afterwards.
     Conflict(Vec<crate::BlockId>),
+    /// The title was changed afterwards.
+    Title,
     /// The inverse Ops could not be applied (the order of paragraphs had changed, for example).
     Model(ModelError),
 }
@@ -56,6 +58,7 @@ impl std::fmt::Display for RevertError {
                 let ids: Vec<&str> = ids.iter().map(|i| i.as_str()).collect();
                 write!(f, "後から直した段落があるので戻せません（{}）", ids.join("、"))
             }
+            RevertError::Title => write!(f, "後から題名が変わっているので戻せません"),
             RevertError::Model(e) => write!(f, "戻せません: {e}"),
         }
     }
@@ -240,6 +243,12 @@ impl Session {
             .collect();
         if picked.is_empty() {
             return Err(RevertError::Nothing);
+        }
+        // The title can be reverted only while it is still as the last transaction to revert set it
+        let titles = picked.iter().rev().flat_map(|&i| self.undo[i].ops.iter().rev());
+        let title = titles.filter_map(|o| if let Op::SetTitle { after, .. } = o { Some(after) } else { None }).next();
+        if title.is_some_and(|t| *t != self.doc.meta.title_state()) {
+            return Err(RevertError::Title);
         }
         let picked_seq: Vec<u64> = picked.iter().map(|&i| self.undo[i].seq).collect();
         let mut conflicts: Vec<crate::BlockId> = Vec::new();

@@ -323,6 +323,11 @@ struct Unit {
     aki_before: f32,
     aki_after: f32,
     ruby: Option<RubyUnit>,
+    /// Base characters of ruby (positions, and units of one character or word each). Empty for other units.
+    base: Vec<(f32, Unit)>,
+    /// Continuation of a Latin word that was split for being too long (the line may be broken between it and
+    /// the previous unit).
+    split: bool,
     /// Number of the thing in the line.
     object: Option<usize>,
     /// 1em (pt, the size of Japanese text).
@@ -391,10 +396,12 @@ fn style_at(para: &Paragraph, at: usize) -> (Option<usize>, TextStyle, f32, u32)
     }
 }
 
-/// Divides a paragraph into units.
-fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
-    let text = para.text.as_str();
-    let graphemes: Vec<(usize, &str)> = text.grapheme_indices(true).collect();
+/// Divides the range `range` of a paragraph into units. If `ruby` is false, ruby is ignored (when laying out
+/// the inside of base characters).
+fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<usize>, ruby: bool) -> Vec<Unit> {
+    let text = &para.text[..range.end];
+    let graphemes: Vec<(usize, &str)> = text[range.start..].grapheme_indices(true).map(|(i, g)| (i + range.start, g)).collect();
+    let rubies: &[Ruby] = if ruby { &para.ruby } else { &[] };
     let mut units = Vec::new();
     let mut i = 0;
     while i < graphemes.len() {
@@ -404,32 +411,39 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
         let style = &style;
         let size = style.size;
         // Ruby
-        if let Some(r) = para.ruby.iter().find(|r| r.base.start == start && r.base.end > start) {
+        if let Some(r) = rubies.iter().find(|r| r.base.start == start && r.base.end > start) {
             let mut j = i;
             while j < graphemes.len() && graphemes[j].0 < r.base.end {
                 j += 1;
             }
-            let base = &text[r.base.clone()];
-            let font = style.cjk_font;
-            let base_glyphs = shape(&fonts.fonts[font], base, size);
+            // Choose the font and look per character for base characters too
+            let inner = build_units(fonts, para, opts, r.base.clone(), false);
+            let mut base = Vec::with_capacity(inner.len());
+            let mut bw = 0.0;
+            for (k, u) in inner.iter().enumerate() {
+                bw += if k == 0 { u.aki_before } else { glue_between(&inner[k - 1], u).natural };
+                base.push((bw, u.clone()));
+                bw += u.width;
+            }
+            bw += inner.last().map_or(0.0, |u| u.aki_after);
+            let font = pick_font(fonts, style, r.text.chars().next().unwrap_or('あ'), false);
             let rsize = size * opts.ruby_scale;
             let ruby_glyphs = shape(&fonts.fonts[font], &r.text, rsize);
-            let (bw, rw) = (glyphs_width(&base_glyphs), glyphs_width(&ruby_glyphs));
-            let width = bw.max(rw);
-            let base_glyphs = spread(base_glyphs, width);
-            let ruby_glyphs = spread(ruby_glyphs, width);
-            let last_c = base.chars().last().unwrap_or(c);
+            let width = bw.max(glyphs_width(&ruby_glyphs));
+            spread_base(&mut base, width - bw);
             units.push(Unit {
                 bytes: r.base.clone(),
-                first: classify(c),
-                last: classify(last_c),
+                first: inner.first().map_or(Class::Ideographic, |u| u.first),
+                last: inner.last().map_or(Class::Ideographic, |u| u.last),
                 font,
                 width,
                 glyph_shift: 0.0,
-                glyphs: base_glyphs,
+                glyphs: Vec::new(),
                 aki_before: 0.0,
                 aki_after: 0.0,
-                ruby: Some(RubyUnit { font, size: rsize, glyphs: ruby_glyphs }),
+                ruby: Some(RubyUnit { font, size: rsize, glyphs: spread(ruby_glyphs, width) }),
+                base,
+                split: false,
                 object: None,
                 em: size,
                 shift,
@@ -454,6 +468,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
                 aki_before: 0.0,
                 aki_after: 0.0,
                 ruby: None,
+                base: Vec::new(),
+                split: false,
                 object: Some(oi),
                 em: size,
                 shift,
@@ -467,7 +483,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
             let mut j = i;
             while j < graphemes.len() {
                 let cj = graphemes[j].1.chars().next().unwrap_or(' ');
-                if classify(cj) != Class::Latin || style_at(para, graphemes[j].0).0 != span || para.ruby.iter().any(|r| r.base.start == graphemes[j].0) {
+                if classify(cj) != Class::Latin || style_at(para, graphemes[j].0).0 != span || rubies.iter().any(|r| r.base.start == graphemes[j].0) {
                     break;
                 }
                 j += 1;
@@ -487,6 +503,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options) -> Vec<Unit> {
                 aki_before: 0.0,
                 aki_after: 0.0,
                 ruby: None,
+                base: Vec::new(),
+                split: false,
                 object: None,
                 em: size,
                 shift,
@@ -533,11 +551,83 @@ fn simple_unit(bytes: Range<usize>, class: Class, font: FontId, adv: f32, size: 
         aki_before: before,
         aki_after: after,
         ruby: None,
+        base: Vec::new(),
+        split: false,
         object: None,
         em: size,
         shift: 0.0,
         tag: 0,
     }
+}
+
+/// Widens the base characters 1:2:1 by the missing width `extra`.
+fn spread_base(base: &mut [(f32, Unit)], extra: f32) {
+    if extra <= 0.01 {
+        return;
+    }
+    let count = |u: &Unit| u.glyphs.iter().filter(|g| g.advance > 0.0).count().max(1);
+    let d = extra / base.iter().map(|(_, u)| count(u)).sum::<usize>().max(1) as f32;
+    let mut shift = d / 2.0;
+    for (x, u) in base {
+        *x += shift;
+        let n = count(u);
+        let mut inner = 0.0;
+        for g in &mut u.glyphs {
+            g.x += inner;
+            if g.advance > 0.0 {
+                inner += d;
+            }
+        }
+        shift += d * n as f32;
+    }
+}
+
+/// Splits a run of Latin text that does not fit on one line (URLs and so on): after `/`, `.`, `-` and the
+/// like, or per character if still too long.
+fn split_long(fonts: &FontSet, text: &str, units: Vec<Unit>, measure: f32) -> Vec<Unit> {
+    let mut out = Vec::with_capacity(units.len());
+    for u in units {
+        if u.first != Class::Latin || u.ruby.is_some() || u.width <= measure + 0.01 {
+            out.push(u);
+            continue;
+        }
+        let word = &text[u.bytes.clone()];
+        let mut push = |range: Range<usize>, first: bool| {
+            let glyphs = shape(&fonts.fonts[u.font], &word[range.clone()], u.em);
+            let bytes = u.bytes.start + range.start..u.bytes.start + range.end;
+            out.push(Unit { bytes, width: glyphs_width(&glyphs), glyphs, split: !first || u.split, ..u.clone() });
+        };
+        let mut from = 0;
+        for piece in word.split_inclusive(['/', '.', '-', '_', '?', '&', '=']) {
+            let end = from + piece.len();
+            if glyphs_width(&shape(&fonts.fonts[u.font], piece, u.em)) <= measure {
+                push(from..end, from == 0);
+            } else {
+                for (i, g) in piece.grapheme_indices(true) {
+                    push(from + i..from + i + g.len(), from + i == 0);
+                }
+            }
+            from = end;
+        }
+    }
+    out
+}
+
+/// Splits ruby that does not fit on one line, halving both base characters and reading. `None` if there is
+/// nothing to split.
+fn split_ruby(para: &Paragraph, units: &[Unit], measure: f32) -> Option<Paragraph> {
+    let long = |r: &&Ruby| units.iter().any(|u| u.ruby.is_some() && u.bytes == r.base && u.width > measure + 0.01);
+    let at = para.ruby.iter().position(|r| long(&r) && para.text[r.base.clone()].graphemes(true).nth(1).is_some())?;
+    let half = |s: &str| {
+        let g: Vec<usize> = s.grapheme_indices(true).map(|x| x.0).collect();
+        g.get(g.len().div_ceil(2)).copied().unwrap_or(s.len())
+    };
+    let mut p = para.clone();
+    let r = p.ruby[at].clone();
+    let (b, t) = (r.base.start + half(&para.text[r.base.clone()]), half(&r.text));
+    p.ruby[at] = Ruby { base: r.base.start..b, text: r.text[..t].to_string() };
+    p.ruby.insert(at + 1, Ruby { base: b..r.base.end, text: r.text[t..].to_string() });
+    Some(p)
 }
 
 /// Distributes glyphs 1:2:1 over `width` (for the shorter of ruby and base characters).
@@ -574,9 +664,14 @@ struct Glue {
     stretch_space: f32,
     /// Whether it takes part in the even distribution of character spacing.
     inter_char: bool,
+    /// Where a single word was split (not stretched).
+    joined: bool,
 }
 
 fn glue_between(a: &Unit, b: &Unit) -> Glue {
+    if b.split {
+        return Glue { joined: true, ..Glue::default() };
+    }
     let em = a.em.max(b.em);
     // Things in lines are treated the same as Latin text (spacing next to Japanese text). A thing next to a
     // Latin word takes no part in character spacing
@@ -687,6 +782,9 @@ fn can_break(units: &[Unit], e: usize, strict: bool) -> bool {
     }
     let (a, b) = (&units[e - 1], &units[e]);
     if a.first == Class::Space || b.first == Class::Space {
+        return true;
+    }
+    if b.split {
         return true;
     }
     // A Latin word divided into two units where the look changes is not split in the middle
@@ -844,12 +942,13 @@ fn set_line(
                 for sp in &mut spaces {
                     sp.1 += d;
                 }
-            } else if !gaps.is_empty() {
+            } else {
                 // Character spacing cannot be stretched (a line with only Latin text and punctuation, for
-                // example). Divide equally among all spaces
-                let d = left / gaps.len() as f32;
-                for g in &mut gaps {
-                    *g += d;
+                // example). Divide equally among all spaces except where a word was split
+                let open = |k: &usize| !glues[*k].joined;
+                let d = left / (s..e - 1).filter(open).count().max(1) as f32;
+                for k in (s..e - 1).filter(open) {
+                    gaps[k - s] += d;
                 }
             }
         }
@@ -871,6 +970,12 @@ fn set_line(
             x += u.width;
         } else {
             push_glyphs(&mut line.runs, u, &u.glyphs, x + u.glyph_shift);
+            for (at, b) in &u.base {
+                match b.object {
+                    Some(oi) => line.objects.push((oi, x + at)),
+                    None => push_glyphs(&mut line.runs, b, &b.glyphs, x + at + b.glyph_shift),
+                }
+            }
             if let Some(r) = &u.ruby {
                 line.has_ruby = true;
                 // The baseline of ruby is where it touches the top of the em box of the base characters (the
@@ -894,6 +999,9 @@ fn place(glyphs: &[ShapedGlyph], x: f32) -> Vec<PlacedGlyph> {
 /// Adds glyphs of the text to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced
 /// when placed on the page.
 fn push_glyphs(runs: &mut Vec<GlyphRun>, u: &Unit, glyphs: &[ShapedGlyph], x: f32) {
+    if glyphs.is_empty() {
+        return;
+    }
     let placed = place(glyphs, x);
     match runs.last_mut() {
         Some(r)
@@ -911,7 +1019,11 @@ fn push_glyphs(runs: &mut Vec<GlyphRun>, u: &Unit, glyphs: &[ShapedGlyph], x: f3
 
 /// Lays out one paragraph, divided into lines. `measure` is the line length (pt, without the indent).
 pub fn layout_paragraph(fonts: &FontSet, para: &Paragraph, measure: f32, opts: &Options) -> Vec<Line> {
-    let units = build_units(fonts, para, opts);
+    let units = build_units(fonts, para, opts, 0..para.text.len(), true);
+    if let Some(p) = split_ruby(para, &units, measure) {
+        return layout_paragraph(fonts, &p, measure, opts);
+    }
+    let units = split_long(fonts, &para.text, units, measure);
     if units.is_empty() {
         return vec![Line {
             text: String::new(),

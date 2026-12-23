@@ -16,5 +16,5 @@ pub mod layout;
 pub mod markdown;
 pub mod math;
 
-pub use epub::{UNTITLED, AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_with};
+pub use epub::{UNTITLED, AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_fixed_with, save_with};
 pub use flow::{PackagePart, ReadNotes};

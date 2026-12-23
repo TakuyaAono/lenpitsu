@@ -116,3 +116,42 @@ fn the_field_takes_focus_even_when_frames_are_slow() {
     h.run_steps(3);
     assert_eq!(first_math(&h), [(r"\frac{a}{b}".to_string(), true)]);
 }
+
+/// With something partly typed in the math window, "×" does not end silently.
+#[test]
+fn closing_asks_when_a_formula_is_half_written() {
+    let mut h = harness(1.0 / 20.0);
+    open(&mut h);
+    type_text(&mut h, "x+1");
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.run_steps(1);
+    let out = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    assert!(out.commands.contains(&egui::ViewportCommand::CancelClose), "{:?}", out.commands);
+}
+
+/// "Copy" and "Cut" on the ribbon take the math along too.
+#[test]
+fn ribbon_copy_and_cut_keep_formulas() {
+    let mut h = harness(1.0 / 20.0);
+    open(&mut h);
+    type_text(&mut h, "x+1");
+    h.key_press_modifiers(Modifiers::COMMAND, Key::Enter);
+    h.run_steps(3);
+    let ctx = h.ctx.clone();
+    for cmd in [ids::COPY, ids::CUT] {
+        let doc = h.state().session().doc().clone();
+        let id = doc.blocks()[0].id.clone();
+        let n = doc.blocks()[0].len();
+        h.state_mut().canvas_mut().set_selection(&doc, Selection { anchor: Position::new(id.clone(), 0), focus: Position::new(id, n) });
+        h.state_mut().canvas_mut().focus();
+        h.run_steps(2);
+        h.state_mut().run(cmd, &ctx);
+        let copied = ctx.output(|o| {
+            o.commands.iter().find_map(|c| if let egui::OutputCommand::CopyText(t) = c { Some(t.clone()) } else { None })
+        });
+        h.run_steps(1);
+        h.event(egui::Event::Paste(copied.expect("写していない")));
+        h.run_steps(2);
+        assert_eq!(first_math(&h), [("x+1".to_string(), true)], "{cmd:?}");
+    }
+}

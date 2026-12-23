@@ -361,6 +361,17 @@ impl Parser<'_> {
 
     /// One unit, and its scripts.
     fn scripted(&mut self, bar: bool) -> Result<Simple, ParseError> {
+        // Count continuations such as `sin sin sin …` as nesting too
+        if self.depth >= MAX_DEPTH {
+            return self.err(ErrorKind::TooDeep, self.pos);
+        }
+        self.depth += 1;
+        let r = self.scripted_inner(bar);
+        self.depth -= 1;
+        r
+    }
+
+    fn scripted_inner(&mut self, bar: bool) -> Result<Simple, ParseError> {
         let func = match self.peek() {
             Some(Tok::Func(f)) => Some(*f),
             _ => None,

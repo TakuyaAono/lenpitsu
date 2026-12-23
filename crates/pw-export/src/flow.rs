@@ -806,7 +806,12 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     continue;
                 }
-                if in_body && cur.is_none() && !t.xml10_content().trim().is_empty() {
+                // In cells Lenpitsu wrote, leading spaces are part of the text too (except line breaks from
+                // formatting)
+                let content = t.xml10_content();
+                let in_cell = table.as_ref().is_some_and(|t| t.cell.as_ref().is_some_and(|c| c.3 == out.len()));
+                let kept = exact && in_cell && !content.is_empty() && !content.contains(['\n', '\r']);
+                if in_body && cur.is_none() && (kept || !content.trim().is_empty()) {
                     cur = cell_paragraph(&mut table);
                     // Text written directly outside paragraphs and the like becomes a paragraph (within the
                     // frame of a list or table there is nowhere to put it)
@@ -1084,6 +1089,14 @@ mod tests {
         let (back, notes) = read_all(&chs);
         assert_eq!(notes, ReadNotes::default());
         assert_eq!(back, d.blocks());
+    }
+
+    /// Leading spaces in cells Lenpitsu wrote stay. Line breaks from formatting do not become text.
+    #[test]
+    fn leading_spaces_in_cells_are_kept() {
+        let x = "<table><tr><td> <b>a</b></td>\n<td>  </td>\n<td>\n</td></tr></table>";
+        assert_eq!(read(x, true).0.iter().map(|b| b.text().to_string()).collect::<Vec<_>>(), [" a", "  ", ""]);
+        assert_eq!(read(x, false).0.iter().map(|b| b.text().to_string()).collect::<Vec<_>>(), ["a", "", ""]);
     }
 
     #[test]

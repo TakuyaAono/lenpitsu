@@ -169,8 +169,8 @@ pub(crate) fn for_pdf(doc: &Document, book: &FontBook) -> (Document, Vec<String>
     let mut d = doc.clone();
     let mut dropped: Vec<String> = Vec::new();
     let mut bad = |n: &str| {
-        let Some(l) = book.get(n, 400) else { return false };
-        let ok = may_embed(&l).pdf;
+        let all: Vec<_> = [400, 700].into_iter().filter_map(|w| book.get(n, w)).collect();
+        let ok = all.iter().all(|l| may_embed(l).pdf);
         if !ok && !dropped.iter().any(|x| x == n) {
             dropped.push(n.to_string());
         }

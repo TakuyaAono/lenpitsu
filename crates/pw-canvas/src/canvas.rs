@@ -900,12 +900,12 @@ impl Canvas {
                 }
                 egui::Event::Copy => {
                     if !self.sel.is_caret() {
-                        self.copy(ui, session.doc());
+                        self.copy(ui.ctx(), session.doc());
                     }
                 }
                 egui::Event::Cut => {
                     if !self.sel.is_caret() {
-                        self.copy(ui, session.doc());
+                        self.copy(ui.ctx(), session.doc());
                         if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
                             self.after_edit(s);
                             changed = true;
@@ -1053,11 +1053,11 @@ impl Canvas {
         one.then_some((s.block, s.offset))
     }
 
-    /// Copies the selection.
-    fn copy(&mut self, ui: &Ui, doc: &Document) {
+    /// Copies the selection (pasting within Lenpitsu keeps marks, math and furigana).
+    pub fn copy(&mut self, ctx: &egui::Context, doc: &Document) {
         let t = edit::selected_text(doc, &self.sel);
         self.copied = Some((t.clone(), edit::copy_blocks(doc, &self.sel)));
-        ui.ctx().copy_text(t);
+        ctx.copy_text(t);
     }
 
     /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to

@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use yokogumi::{Font, FontSet, Options, ParaStyle, Paragraph, Ruby, TextStyle, layout_paragraph};
+use yokogumi::{Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
 
 fn font() -> Option<FontSet> {
     let path = std::env::var("YOKOGUMI_TEST_FONT").unwrap_or_else(|_| "C:/Windows/Fonts/BIZ-UDMinchoM.ttc".into());
@@ -64,4 +64,51 @@ fn group_ruby_is_centered() {
     let first = ruby_run.glyphs[0].x;
     let last = ruby_run.glyphs[3].x + ruby_run.glyphs[3].advance;
     assert!(first.abs() < 0.01 && (last - 20.0).abs() < 0.01, "{first} {last}");
+}
+
+fn plain(text: &str) -> Paragraph {
+    Paragraph { id: None, text: text.into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style() }
+}
+
+/// URLs and long furigana that do not fit on one line are split without running off the paper.
+#[test]
+fn long_words_and_readings_are_split() {
+    let Some(fonts) = font() else { return };
+    let url = "資料はhttps://example.com/a/very/long/path/to/some-document.html?query=1を見る。";
+    let word = "あ".to_string() + &"x".repeat(80);
+    for text in [url, &word] {
+        for m in [6, 9, 15] {
+            let measure = m as f32 * 10.0;
+            let lines = layout_paragraph(&fonts, &plain(text), measure, &Options::default());
+            assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), text);
+            for l in &lines {
+                let end = l.runs.iter().flat_map(|r| &r.glyphs).map(|g| g.x + g.advance).fold(0.0f32, f32::max);
+                assert!(end <= measure + 0.1, "{m}: {end} {}", l.text);
+            }
+        }
+    }
+    // Words that fit are not split in the middle, as before
+    let lines = layout_paragraph(&fonts, &plain("あいうえおかきくword"), 100.0, &Options::default());
+    assert_eq!(lines[1].text, "word");
+    let mut p = plain("東西南北春夏秋冬の話");
+    p.ruby = vec![Ruby { base: 0..24, text: "とうざいなんぼくしゅんかしゅうとう".into() }];
+    let lines = layout_paragraph(&fonts, &p, 50.0, &Options::default());
+    assert!(lines.iter().all(|l| l.width <= 50.1), "{lines:?}");
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), p.text);
+}
+
+/// A change of look in the middle of base characters takes effect per character.
+#[test]
+fn styles_inside_a_ruby_base() {
+    let Some(mut fonts) = font() else { return };
+    let Ok(data) = std::fs::read("C:/Windows/Fonts/consola.ttf") else { return };
+    let other = fonts.add(Font::new(Arc::new(data), 0).unwrap());
+    let mut p = plain("漢字X");
+    p.ruby = vec![Ruby { base: 0..7, text: "かんじえっくす".into() }];
+    let st = TextStyle { cjk_font: other, latin_font: other, size: 10.0 };
+    p.spans = vec![Span { range: 6..7, style: st, shift: 0.0, tag: 3 }];
+    let lines = layout_paragraph(&fonts, &p, 100.0, &Options::default());
+    let base: Vec<_> = lines[0].runs.iter().filter(|r| r.baseline >= 0.0).collect();
+    assert!(base.iter().any(|r| r.font == other && r.tag == 3 && r.glyphs.len() == 1), "{base:?}");
+    assert!(base.iter().any(|r| r.font == 0 && r.glyphs.len() == 2));
 }

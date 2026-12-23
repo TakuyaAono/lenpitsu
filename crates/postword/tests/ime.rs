@@ -166,3 +166,48 @@ fn ime_reaches_text_fields_in_dialogs() {
     h.run_steps(3);
     assert!(h.state().ime().unwrap().tsf().is_disabled());
 }
+
+/// An AI change that arrives while composing is not cancelled. The typed text stays too.
+#[test]
+fn a_change_during_conversion_is_not_undone() {
+    let mut h = harness();
+    text(&mut h, "空と海");
+    let _c = h.state().ime().unwrap().tsf().compose_for_test("はな").unwrap();
+    h.run_steps(2);
+    let (session, ai) = h.state_mut().session_and_ai();
+    let (rev, id) = (session.doc().rev(), session.doc().blocks()[0].id.clone());
+    let edit = vec![pw_core::Edit::block(id, pw_core::EditKind::Replace, "青い空と海")];
+    ai.queue.propose(session, pw_core::AiPolicy::Auto, pw_core::DeleteGuard::default(), "c#1", rev, edit, "", "", 0).unwrap();
+    close(&mut h);
+    let t = plain(&h);
+    assert!(t.contains("青い") && t.contains("はな"), "{t}");
+}
+
+/// Typing over a selection that spans paragraphs replaces the selection.
+#[test]
+fn typing_over_several_paragraphs_replaces_them() {
+    let mut h = harness();
+    text(&mut h, "一二");
+    h.key_press_modifiers(Modifiers::NONE, Key::Enter);
+    h.run_steps(1);
+    text(&mut h, "三四");
+    let doc = h.state().session().doc().clone();
+    let at = |i: usize| pw_model::Position::new(doc.blocks()[i].id.clone(), 1);
+    for sel in [(0, 1), (1, 0)] {
+        let sel = pw_model::Selection { anchor: at(sel.0), focus: at(sel.1) };
+        h.state_mut().canvas_mut().set_selection(&doc, sel);
+        h.run_steps(2);
+        let c = h.state().ime().unwrap().tsf().compose_for_test("はな").unwrap();
+        h.run_steps(2);
+        close(&mut h);
+        drop(c);
+        assert_eq!(plain(&h), "一はな四");
+        h.key_press_modifiers(Modifiers::NONE, Key::Escape);
+        h.run_steps(3);
+        h.state_mut().canvas_mut().focus();
+        h.run_steps(2);
+        h.key_press_modifiers(Modifiers::COMMAND, Key::Z);
+        h.run_steps(2);
+        assert_eq!(plain(&h), "一二\n三四", "1 回の取り消しで戻る");
+    }
+}

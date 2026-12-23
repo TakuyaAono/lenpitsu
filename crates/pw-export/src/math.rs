@@ -19,7 +19,11 @@ pub fn mathml(latex: &str, display: bool) -> String {
         LatexToMathML::new(config, vec![]).ok()
     });
     let mode = if display { MathDisplay::Block } else { MathDisplay::Inline };
-    let made = converter.as_ref().and_then(|c| c.convert_with_local_state(latex, mode).ok()).map(|r| r.mathml);
+    // A bare `%` is a character in Lenpitsu. The converter reads it as the start of a comment, so pass `\\%`
+    // and restore the original notation afterwards
+    let safe = escape_percent(latex);
+    let made = converter.as_ref().and_then(|c| c.convert_with_local_state(&safe, mode).ok()).map(|r| r.mathml);
+    let made = made.map(|m| if safe == latex { m } else { m.replace(&*escape(&safe), &escape(latex)) });
     let made = made.filter(|m| well_formed(m, latex)).unwrap_or_else(|| {
         let block = if display { " display=\"block\"" } else { "" };
         let t = escape(latex);
@@ -30,6 +34,19 @@ pub fn mathml(latex: &str, display: bool) -> String {
     });
     // Put the LaTeX into the alternative text too, so that screen readers can tell what the formula is
     made.replacen("<math", &format!("<math alttext=\"{}\"", escape(latex)), 1)
+}
+
+fn escape_percent(latex: &str) -> String {
+    let mut out = String::new();
+    let mut escaped = false;
+    for c in latex.chars() {
+        if c == '%' && !escaped {
+            out.push('\\');
+        }
+        escaped = c == '\\' && !escaped;
+        out.push(c);
+    }
+    out
 }
 
 /// Whether the LaTeX comes back unchanged when the output is read as XML.
@@ -62,6 +79,12 @@ fn text(t: &str) -> String {
 }
 
 fn list(nodes: &[Node]) -> String {
+    list_in(nodes, 0)
+}
+
+/// `inside` is the number of large operators currently nested. When there are too many, put things after
+/// instead of inside (so that nesting does not get too deep).
+fn list_in(nodes: &[Node], inside: usize) -> String {
     let mut s = String::new();
     let mut i = 0;
     while i < nodes.len() {
@@ -72,6 +95,7 @@ fn list(nodes: &[Node]) -> String {
             // relation symbol (= and so on)
             let rest = &nodes[i..];
             let end = rest.iter().position(|n| matches!(n, Node::Char { atom: Atom::Rel | Atom::Punct, .. })).unwrap_or(rest.len());
+            let end = if inside < 8 { end } else { 0 };
             let _ = write!(
                 s,
                 "<m:nary><m:naryPr><m:chr m:val=\"{}\"/><m:limLoc m:val=\"{}\"/>{}{}</m:naryPr><m:sub>{}</m:sub><m:sup>{}</m:sup><m:e>{}</m:e></m:nary>",
@@ -81,7 +105,7 @@ fn list(nodes: &[Node]) -> String {
                 if sup.is_none() { "<m:supHide m:val=\"1\"/>" } else { "" },
                 sub.map(node).unwrap_or_default(),
                 sup.map(node).unwrap_or_default(),
-                list(&rest[..end])
+                list_in(&rest[..end], inside + 1)
             );
             i += end;
             continue;
@@ -212,6 +236,11 @@ mod tests {
                 while !matches!(r.read_event().unwrap(), quick_xml::events::Event::Eof) {}
             }
         }
+        // What follows a bare `%` is not lost either
+        let m = mathml(r"50% + x \% y", false);
+        assert!(m.contains("<mi>x</mi>") && m.contains("<mi>y</mi>") && well_formed(&m, r"50% + x \% y"), "{m}");
+        // Deep nesting does not crash it either
+        omml(&r"\sum ".repeat(20_000), true);
         // Ordinary formulas do not take the fallback to plain text
         assert!(mathml(r"\frac{a}{b}", true).contains("<mfrac>"));
         assert!(omml(r"\sum_{i=1}^n i^2 = 3", true).contains("</m:e></m:nary><m:r>"));

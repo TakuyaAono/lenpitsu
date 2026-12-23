@@ -68,6 +68,8 @@ fn a_font_file_can_be_added_used_and_removed() {
     assert!(!to.exists(), "{:?}", h.state().message());
     wait(&mut h, "消えない", |h| h.query_by_label(&tr("font-remove")).is_none());
     assert!(src.is_file(), "Windows のフォントには触らない");
+    // Press after the list has shrunk and the window size has settled
+    h.run_steps(8);
     h.get_all_by_label(&tr("dialog-close")).last().unwrap().click();
     h.run_steps(3);
     assert!(h.query_by_label(&tr("font-get-google")).is_none());

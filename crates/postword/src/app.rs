@@ -419,6 +419,8 @@ impl App {
             }
             return;
         }
+        // Commit the text being composed first (committing it later would cancel the change about to be made)
+        self.commit_ime();
         let now = self.now_ms();
         if let Err(e) = self.ai.apply(&a, &mut self.session, now) {
             self.notify(t!("proposal-apply-failed", error = e.to_string()));
@@ -978,11 +980,11 @@ impl App {
             ids::HEADING3 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(3), now),
             ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
             ids::COPY => {
-                ctx.copy_text(edit::selected_text(self.session.doc(), &sel));
+                self.canvas.copy(ctx, self.session.doc());
                 return;
             }
             ids::CUT => {
-                ctx.copy_text(edit::selected_text(self.session.doc(), &sel));
+                self.canvas.copy(ctx, self.session.doc());
                 edit::backspace(&mut self.session, &sel, now)
             }
             ids::PASTE => {

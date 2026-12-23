@@ -164,6 +164,28 @@ impl ImeBridge {
         // The IME rewrote the text (committed)
         let marks = canvas.typing_marks(session.doc());
         let before = canvas.selection().clone();
+        let doc_text = session.doc().block(&block).map(|b| b.text().to_string()).unwrap_or_default();
+        // If the user typed over a selection spanning paragraphs, or the text changed during composition,
+        // insert only the typed characters
+        if before.anchor.block != before.focus.block || doc_text != self.pushed {
+            let (at, typed) = typed_part(&self.pushed, &t);
+            self.block = None;
+            let sel = if before.anchor.block != before.focus.block {
+                before
+            } else {
+                Selection::caret(Position::new(block, at.min(text::grapheme_len(&doc_text))))
+            };
+            if typed.is_empty() {
+                return false;
+            }
+            return match edit::insert_text(session, &sel, &typed, &marks, now_ms) {
+                Ok(s) => {
+                    canvas.after_external_edit(s);
+                    true
+                }
+                Err(_) => false,
+            };
+        }
         let caret = utf16_to_grapheme(&t, self.tsf.selection().end);
         let b2 = block.clone();
         let r = edit::sync_block_text(
@@ -306,6 +328,15 @@ impl ImeBridge {
         });
         false
     }
+}
+
+/// The characters added in going from `old` to `new`, and where (character number).
+fn typed_part(old: &str, new: &str) -> (usize, String) {
+    let (a, b) = (text::graphemes(old), text::graphemes(new));
+    let pre = a.iter().zip(&b).take_while(|(x, y)| x == y).count();
+    let max = a.len().min(b.len()) - pre;
+    let suf = a.iter().rev().zip(b.iter().rev()).take(max).take_while(|(x, y)| x == y).count();
+    (pre, b[pre..b.len() - suf].concat())
 }
 
 #[cfg(test)]

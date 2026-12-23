@@ -67,7 +67,7 @@ impl Source {
             if let Some(m) = ruby.filter(|m| m.range.end == i + 1)
                 && let MarkKind::Ruby { text, .. } = &m.kind
             {
-                w.push_str(&format!("<rt>{text}</rt>"));
+                w.push_str(&format!("<rt>{}</rt>", hide_tags(text)));
                 // If the next character has furigana too, continue in the same ruby
                 if !marks.iter().any(|m| matches!(m.kind, MarkKind::Ruby { .. }) && m.range.start == i + 1) {
                     w.push_str("</ruby>");
@@ -130,10 +130,11 @@ pub fn read_source(s: &str) -> (String, Vec<Mark>) {
         if let Some((pairs, len)) = ruby(rest) {
             for (base, rt) in pairs {
                 let at = text::grapheme_len(&out);
-                out.push_str(base);
+                out.push_str(&base.0);
                 let end = text::grapheme_len(&out);
+                marks.extend(base.1.into_iter().map(|m| Mark::new(m.kind, m.range.start + at..m.range.end + at)));
                 if !rt.is_empty() && end > at {
-                    marks.push(ruby_mark(&marks, at..end, rt));
+                    marks.push(ruby_mark(&marks, at..end, &rt));
                 }
             }
             i += len;
@@ -189,9 +190,32 @@ fn math(s: &str) -> Option<(&str, bool, usize)> {
     Some((latex.trim(), display, q.len() * 2 + end))
 }
 
+/// The text and marks that were read.
+type Read = (String, Vec<Mark>);
+
+/// Puts `<` and `>` in readings into a form not mistaken for tags.
+fn hide_tags(s: &str) -> String {
+    let mut out = String::new();
+    for (i, c) in s.char_indices() {
+        match c {
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            // Tell it apart from text that already said `&lt;`
+            '&' if ["&lt;", "&gt;", "&amp;"].iter().any(|t| s[i..].starts_with(t)) => out.push_str("&amp;"),
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Undoes [`hide_tags`].
+fn show_tags(s: &str) -> String {
+    s.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")
+}
+
 /// `<ruby>` at the start (pairs of base characters and reading, length used). Also reads the form with `<rb>`
 /// and `<rp>`.
-fn ruby(s: &str) -> Option<(Vec<(&str, &str)>, usize)> {
+fn ruby(s: &str) -> Option<(Vec<(Read, String)>, usize)> {
     let body = s.strip_prefix("<ruby>")?;
     let end = body.find("</ruby>")?;
     let mut inner = &body[..end];
@@ -207,7 +231,13 @@ fn ruby(s: &str) -> Option<(Vec<(&str, &str)>, usize)> {
         out.push((inner, ""));
     }
     let clean = |t: &str| !t.contains(['<', '>', '\n']);
-    (out.iter().any(|x| !x.1.is_empty()) && out.iter().all(|x| clean(x.0) && clean(x.1))).then_some((out, 6 + end + 7))
+    if out.iter().all(|x| x.1.is_empty()) || !out.iter().all(|x| clean(x.1)) {
+        return None;
+    }
+    // Read math in the base characters too (`<` in a formula is fine)
+    let out: Vec<_> = out.into_iter().map(|(b, rt)| (read_source(b), show_tags(rt))).collect();
+    let plain = |m: &Mark| m.kind.is_object();
+    out.iter().all(|x| clean(&x.0.0) && x.0.1.iter().all(plain)).then_some((out, 6 + end + 7))
 }
 
 #[cfg(test)]
@@ -234,6 +264,9 @@ mod tests {
             "\\alpha はそのまま",
             "\\<ruby>a<rt>b</rt></ruby>",
             "普通の文",
+            "<ruby>式$a<b$<rt>しき</rt></ruby>の",
+            "<ruby>山<rt>&lt;や&gt;</rt></ruby>",
+            "<ruby>山<rt>&amp;lt;</rt></ruby>",
         ] {
             let b = block(s);
             assert_eq!(b.source(), s);

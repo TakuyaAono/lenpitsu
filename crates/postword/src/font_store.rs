@@ -188,6 +188,11 @@ fn trash(dir: &Path) -> PathBuf {
 
 /// Cleans up leftovers of removals and of downloads that ended partway.
 pub fn clean(dir: &Path) {
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        if e.file_name().to_string_lossy().ends_with(".part") && e.path().is_dir() {
+            let _ = std::fs::remove_dir_all(e.path());
+        }
+    }
     if std::fs::remove_dir_all(trash(dir)).is_err() {
         // Only files in use remain
         for e in std::fs::read_dir(trash(dir)).into_iter().flatten().flatten() {
@@ -217,6 +222,15 @@ mod tests {
         fn drop(&mut self) {
             let _ = std::fs::remove_dir_all(&self.0);
         }
+    }
+
+    #[test]
+    fn unfinished_downloads_are_removed() {
+        let t = Tmp::new("part");
+        std::fs::create_dir_all(t.dir().join("x.part")).unwrap();
+        std::fs::create_dir_all(t.dir().join("y")).unwrap();
+        clean(&t.dir());
+        assert!(!t.dir().join("x.part").exists() && t.dir().join("y").exists());
     }
 
     fn entry(sha: &str) -> Entry {

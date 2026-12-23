@@ -139,12 +139,21 @@ fn node(s: &mut String, n: &Node) {
         }
         Node::Sqrt { index: None, body } => command_with(s, "sqrt", body),
         Node::Sqrt { index: Some(i), body } => {
-            s.push_str("\\sqrt[");
+            let mut index = String::new();
             match &**i {
-                Node::Group(l) => list(s, l),
-                n => node(s, n),
+                Node::Group(l) => list(&mut index, l),
+                n => node(&mut index, n),
             }
-            s.push(']');
+            // With a `]` inside, the index would be read as ending there
+            let mut depth = 0;
+            let bare = index.chars().any(|c| {
+                depth += i32::from(c == '{') - i32::from(c == '}');
+                c == ']' && depth <= 0
+            });
+            if bare {
+                index = format!("{{{index}}}");
+            }
+            s.push_str(&format!("\\sqrt[{index}]"));
             braced(s, body);
         }
         Node::Delimited { open, close, body } => {
@@ -242,4 +251,19 @@ pub(crate) fn is_hole(n: &Node) -> bool {
 /// How one character is written in LaTeX (used for the list of symbols and so on).
 pub fn char_to_latex(ch: char) -> String {
     to_latex(&[char_node(ch)])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A `]` in the index of a radical does not cut the formula short.
+    #[test]
+    fn brackets_in_a_root_index() {
+        let nodes = crate::parse_simple("root([a+b])(x)").unwrap().nodes;
+        let l = to_latex(&nodes);
+        assert_eq!(to_latex(&crate::parse(&l).unwrap()), l);
+        assert!(l.ends_with("{x}"), "{l}");
+        assert!(crate::parse_simple(&"sin ".repeat(20_000)).is_err());
+    }
 }
