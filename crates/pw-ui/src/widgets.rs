@@ -474,6 +474,26 @@ fn field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: &str, bad
     .inner
 }
 
+/// A text box for several lines (`rows` lines high). Does not take Enter (the caller uses it to confirm). The
+/// background is gray while disabled.
+pub fn text_area(ui: &mut Ui, enabled: bool, width: f32, rows: usize, text: &mut String, name: &str) -> Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().selection.stroke = Stroke::new(2.0, theme::AI_BLUE);
+        let r = ui.add_enabled(
+            enabled,
+            egui::TextEdit::multiline(text)
+                .return_key(None)
+                .desired_width(width)
+                .desired_rows(rows)
+                .margin(egui::Margin::symmetric(10, 8))
+                .background_color(if enabled { theme::PAPER } else { theme::KINARI }),
+        );
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        r
+    })
+    .inner
+}
+
 /// A small framed button with only a picture (previous, next).
 pub fn step_button(ui: &mut Ui, enabled: bool, icon: Icon, name: &str) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };
@@ -642,12 +662,26 @@ pub fn segmented_enabled(
     items: &[(Option<Icon>, &str)],
     enabled: impl Fn(usize) -> bool,
 ) -> Option<usize> {
+    segmented_widths(ui, &vec![width / items.len() as f32; items.len()], selected, items, enabled)
+}
+
+/// [`segmented`] with widths following the length of the text. If `selected` is out of range, it looks as if
+/// nothing is chosen.
+pub fn segmented_fit(ui: &mut Ui, selected: usize, items: &[&str]) -> Option<usize> {
+    let w = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil() + 20.0;
+    let widths: Vec<f32> = items.iter().map(w).collect();
+    let items: Vec<_> = items.iter().map(|t| (None, *t)).collect();
+    segmented_widths(ui, &widths, selected, &items, |_| true)
+}
+
+fn segmented_widths(ui: &mut Ui, widths: &[f32], selected: usize, items: &[(Option<Icon>, &str)], enabled: impl Fn(usize) -> bool) -> Option<usize> {
+    let width = widths.iter().sum::<f32>();
     let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::hover());
-    let w = width / items.len() as f32;
+    let left = |i: usize| rect.left() + widths[..i].iter().sum::<f32>();
     let mut picked = None;
     let base = ui.next_auto_id();
     for (i, (icon, text)) in items.iter().enumerate() {
-        let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, rect.height()));
+        let r = Rect::from_min_size(pos2(left(i), rect.top()), vec2(widths[i], rect.height()));
         let usable = enabled(i);
         let resp = ui.interact(r, base.with(("segment", i)), if usable { Sense::click() } else { Sense::hover() });
         let on = i == selected;
@@ -690,7 +724,7 @@ pub fn segmented_enabled(
     let edge = Stroke::new(1.0, theme::RULE_STRONG);
     ui.painter().rect_stroke(rect, CornerRadius::same(theme::RADIUS), edge, StrokeKind::Inside);
     for i in 1..items.len() {
-        ui.painter().vline(rect.left() + w * i as f32, rect.y_range(), edge);
+        ui.painter().vline(left(i), rect.y_range(), edge);
     }
     picked
 }

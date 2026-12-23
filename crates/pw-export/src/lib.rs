@@ -12,6 +12,7 @@ pub mod embed;
 pub mod epub;
 pub mod flow;
 pub mod fonts;
+pub mod images;
 pub mod layout;
 pub mod markdown;
 pub mod math;

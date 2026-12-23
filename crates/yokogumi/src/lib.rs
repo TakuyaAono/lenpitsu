@@ -1191,10 +1191,12 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
             y += st.space_before;
             // A heading goes on the same page as the next paragraph up to its 2nd line
             if st.keep_with_next {
-                let mut h = lines.len() as f32 * st.line_height;
+                // A line grows taller by the things in it (display math, pictures)
+                let tall = |l: &Line, st: &ParaStyle| st.line_height.max(l.object_ascent + l.object_descent);
+                let mut h: f32 = lines.iter().map(|l| tall(l, st)).sum();
                 h += match blocks.get(bi + 1) {
                     Some(Built::Lines(np, nl)) => {
-                        st.space_after + np.style.space_before + np.style.line_height * nl.len().min(2) as f32
+                        st.space_after + np.style.space_before + nl.iter().take(2).map(|l| tall(l, &np.style)).sum::<f32>()
                     }
                     Some(Built::Table(t, s)) => st.space_after + t.space_before + s.first_height(),
                     None => 0.0,

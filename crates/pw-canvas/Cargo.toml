@@ -12,6 +12,7 @@ egui.workspace = true
 parley.workspace = true
 swash.workspace = true
 pw-model.workspace = true
+pw-image.workspace = true
 suushiki.workspace = true
 pw-i18n.workspace = true
 

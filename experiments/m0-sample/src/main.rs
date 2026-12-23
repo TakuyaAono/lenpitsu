@@ -629,7 +629,7 @@ fn yokogaki(out: &Path, embedding: FontEmbedding) {
         fs::write(out.join(format!("yokogaki-{}.png", i + 1)), pw_page::render_png(&doc, i, 200.0).unwrap()).unwrap();
     }
 
-    let pages = pw_page::to_frame_pages(&doc);
+    let pages = pw_page::to_frame_pages(&doc, &|_| None);
     let fonts = epub_fonts(&doc, embedding);
     for f in &fonts {
         if let Some((name, data)) = &f.file {
@@ -730,7 +730,7 @@ fn genko(out: &Path, embedding: FontEmbedding) {
     for i in 0..doc.pages.len() {
         fs::write(out.join(format!("genko-{}.png", i + 1)), pw_page::render_png(&doc, i, 110.0).unwrap()).unwrap();
     }
-    let pages = pw_page::to_frame_pages(&doc);
+    let pages = pw_page::to_frame_pages(&doc, &|_| None);
     let fonts = epub_fonts(&doc, embedding);
     let modified = now_iso();
     let mut files = Vec::new();

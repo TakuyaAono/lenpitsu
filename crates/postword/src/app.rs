@@ -27,6 +27,7 @@ mod font_use;
 pub mod fonts;
 mod math;
 mod recover;
+mod picture;
 mod ruby;
 mod settings_window;
 mod table;
@@ -69,6 +70,15 @@ pub struct App {
     table_picker: Option<table::TablePicker>,
     /// The small "Add reading aid" window.
     ruby: Option<ruby::RubyWindow>,
+    /// The small "Picture description" window.
+    picture_note: Option<picture::PictureNote>,
+    /// Width being typed in the picture bar (%).
+    picture_width: Option<(pw_model::BlockId, f32)>,
+    /// Size of the picture bar (previous frame), and its width when laid out in one row.
+    picture_bar_size: egui::Vec2,
+    picture_bar_wide: f32,
+    /// For the V or Insert key, either the key press or the paste event has arrived.
+    paste_key_seen: bool,
     /// The list of the font box on the "Home" tab.
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
@@ -134,7 +144,8 @@ pub struct App {
     /// The paragraph a person last typed in, and when (to hold back the display of proposals).
     typed: Option<(pw_model::BlockId, u64)>,
     start: Instant,
-    message: Option<(String, f64)>,
+    /// The message in the bottom bar (text, when it was shown, whether it needs attention).
+    message: Option<(String, f64, bool)>,
     log: Option<DebugLog>,
 }
 
@@ -183,6 +194,11 @@ impl App {
             ImeStatus::Unsupported
         };
         let saved_rev = doc.rev();
+        let mut canvas = canvas;
+        canvas.set_warn_mark(|ui, r| {
+            let i = pw_ui::widgets::Icon::Warn;
+            i.paint(ui.painter(), r.center() - i.size() / 2.0, theme::WARN);
+        });
         let mut app = Self {
             session: Session::new(doc),
             canvas,
@@ -202,6 +218,11 @@ impl App {
             overwrite: None,
             table_picker: None,
             ruby: None,
+            picture_note: None,
+            picture_width: None,
+            picture_bar_size: egui::vec2(480.0, 46.0),
+            picture_bar_wide: 0.0,
+            paste_key_seen: false,
             font_picker: None,
             font_panel: None,
             font_get: Default::default(),
@@ -454,7 +475,12 @@ impl App {
     }
 
     pub fn notify(&mut self, s: impl Into<String>) {
-        self.message = Some((s.into(), self.start.elapsed().as_secs_f64()));
+        self.message = Some((s.into(), self.start.elapsed().as_secs_f64(), false));
+    }
+
+    /// Shows a message with a "!" mark (when something requested could not be done).
+    pub fn warn(&mut self, s: impl Into<String>) {
+        self.message = Some((s.into(), self.start.elapsed().as_secs_f64(), true));
     }
 
     /// Whether a modal window is open. While it is, the text takes no input.
@@ -465,7 +491,7 @@ impl App {
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
     /// the text stays visible.
     fn popup_open(&self) -> bool {
-        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some()
+        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.picture_note.is_some()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -493,6 +519,8 @@ impl App {
         }
         self.on_close_request(ui.ctx());
         self.shortcuts(ui.ctx());
+        self.watch_paste_key(ui.ctx());
+        self.picture_drop(ui.ctx());
         self.ai_frame(ui.ctx());
 
         let mut clicked: Option<CommandId> = None;
@@ -530,8 +558,8 @@ impl App {
         let doc = self.session.doc();
         let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
         let zoom = self.canvas.zoom();
-        let msg = self.message.as_ref().and_then(|(m, t)| {
-            (self.start.elapsed().as_secs_f64() - t < 6.0).then(|| m.clone())
+        let msg = self.message.as_ref().and_then(|(m, t, warn)| {
+            (self.start.elapsed().as_secs_f64() - t < 6.0).then(|| (m.clone(), *warn))
         });
         egui::Panel::bottom("pw-status")
             .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::symmetric(10, 3)))
@@ -556,10 +584,16 @@ impl App {
                         ui.label(small(saved));
                         // Show the message in the remaining width (if long, end it with "…" and do not cover
                         // what is on the right)
-                        if let Some(m) = msg {
+                        if let Some((m, warn)) = msg {
                             ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
                                 ui.separator();
-                                ui.add(egui::Label::new(RichText::new(m).size(12.0).color(theme::AI_BLUE)).truncate());
+                                if warn {
+                                    let i = pw_ui::widgets::Icon::Warn;
+                                    let (r, _) = ui.allocate_exact_size(i.size(), egui::Sense::hover());
+                                    i.paint(ui.painter(), r.min, theme::WARN);
+                                }
+                                let ink = if warn { theme::WARN_INK } else { theme::AI_BLUE };
+                                ui.add(egui::Label::new(RichText::new(m).size(12.0).color(ink)).truncate());
                             });
                         }
                     });
@@ -674,6 +708,9 @@ impl App {
                 if let Some(o) = out.open {
                     self.open_object(o);
                 }
+                if let Some(i) = out.image {
+                    self.paste_picture(&i);
+                }
                 if let Some(p) = out.pasted {
                     self.table_pasted(p);
                 }
@@ -691,6 +728,7 @@ impl App {
                 }
             });
         self.table_bar(ui.ctx(), view);
+        self.picture_bar(ui.ctx(), view);
 
         if let Some(c) = clicked {
             self.commit_ime();
@@ -703,6 +741,7 @@ impl App {
 
         self.table_picker_window(ui.ctx());
         self.ruby_window(ui.ctx(), view);
+        self.picture_note_window(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
@@ -924,6 +963,10 @@ impl App {
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
             // Tables cannot be inserted on manuscript paper
             ids::INSERT_TABLE => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: self.table_picker.is_some(), why: Some("table-not-in-genko") },
+            ids::INSERT_IMAGE => {
+                let why = self.picture_refused();
+                CmdState { enabled: why.is_none(), checked: false, why }
+            }
             // Math appears as plain characters on manuscript paper, so it cannot be inserted
             ids::INSERT_MATH => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: false, why: Some("math-not-in-genko") },
             ids::INSERT_RUBY => {
@@ -1007,7 +1050,9 @@ impl App {
             }
             ids::PASTE => {
                 // For pasting, eframe reads the clipboard and the canvas receives it as a paste event
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                if !self.paste_files_command() {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
+                }
                 return;
             }
             ids::ZOOM_IN => {
@@ -1038,6 +1083,10 @@ impl App {
             }
             ids::INSERT_TABLE => {
                 self.toggle_table_picker(ctx);
+                return;
+            }
+            ids::INSERT_IMAGE => {
+                self.insert_picture_dialog();
                 return;
             }
             ids::INSERT_RUBY => {

@@ -8,10 +8,11 @@ use std::fmt::Write as _;
 use std::io::{Cursor, Write as _};
 
 use epub_multi::escape;
-use pw_model::{Block, BlockKind, Document, Grid, GridCell, MarkKind, Mode, table_range};
+use pw_model::{Block, BlockKind, Document, Grid, GridCell, ImageData, MarkKind, Mode, table_range};
 use zip::write::SimpleFileOptions;
 
 use crate::flow::{Segment, segments};
+use crate::images::Images;
 
 /// Bullets (number of the numbering definition). For ordered lists a new one is made for each run, starting
 /// at 2 (so that numbers start from 1).
@@ -21,6 +22,8 @@ const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?
 const W_NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
 const M_NS: &str = "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
+const A_NS: &str = "http://schemas.openxmlformats.org/drawingml/2006/main";
+const A_PIC: &str = "http://schemas.openxmlformats.org/drawingml/2006/picture";
 const PKG_NS: &str = "http://schemas.openxmlformats.org/package/2006";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
@@ -34,6 +37,9 @@ fn fonts(name: &str) -> String {
     format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:eastAsia=\"{name}\"/>")
 }
 
+/// Pictures to include (original file name, data, form for docx; `None` if it cannot be shown).
+type MediaFile<'a> = (&'a str, &'a ImageData, Option<(pw_image::Format, Vec<u8>)>);
+
 /// Turns a document into docx.
 pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     let mut body = String::new();
@@ -43,6 +49,10 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     let mut open: Vec<Option<usize>> = Vec::new();
     let mut lists = BULLETS;
     let mut in_table = 0;
+    let images = Images::of(doc);
+    let files: Vec<MediaFile> =
+        images.files().map(|(d, n)| (n, d, d.size().and_then(|_| pw_image::plain(d.bytes())))).collect();
+    let mut drawings = 0;
     for (i, b) in doc.blocks().iter().enumerate() {
         if i < in_table {
             continue;
@@ -57,6 +67,13 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
                 body.push_str("<w:p/>");
             }
             in_table = r.end;
+            continue;
+        }
+        if let Some(p) = b.picture() {
+            open.clear();
+            let at = files.iter().position(|f| *f.1 == p.image && f.2.is_some());
+            drawings += 1;
+            picture(&mut body, p, at, drawings, doc);
             continue;
         }
         body.push_str("<w:p>");
@@ -83,7 +100,7 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
                     "<w:pPr><w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>"
                 );
             }
-            BlockKind::Paragraph | BlockKind::Cell(_) => {}
+            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture => {}
         }
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
@@ -108,10 +125,20 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
             escape(url)
         );
     }
+    let mut kinds: Vec<pw_image::Format> = Vec::new();
+    for (i, (_, _, data)) in files.iter().enumerate() {
+        let Some((f, _)) = data else { continue };
+        let _ = write!(rels, "<Relationship Id=\"rIdP{0}\" Type=\"{R_NS}/image\" Target=\"media/image{0}.{1}\"/>", i + 1, f.extension());
+        if !kinds.contains(f) {
+            kinds.push(*f);
+        }
+    }
+    let kinds: String =
+        kinds.iter().map(|f| format!("<Default Extension=\"{}\" ContentType=\"{}\"/>", f.extension(), f.media_type())).collect();
     let types = format!(
         "{HEAD}<Types xmlns=\"{PKG_NS}/content-types\">\
 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
-<Default Extension=\"xml\" ContentType=\"application/xml\"/>\
+<Default Extension=\"xml\" ContentType=\"application/xml\"/>{kinds}\
 <Override PartName=\"/word/document.xml\" ContentType=\"{CT}.document.main+xml\"/>\
 <Override PartName=\"/word/styles.xml\" ContentType=\"{CT}.styles+xml\"/>\
 <Override PartName=\"/word/numbering.xml\" ContentType=\"{CT}.numbering+xml\"/>\
@@ -144,6 +171,12 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
         z.start_file(name, options).map_err(|e| e.to_string())?;
         z.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
+    }
+    for (i, (_, _, data)) in files.iter().enumerate() {
+        let Some((f, data)) = data else { continue };
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
+        z.start_file(format!("word/media/image{}.{}", i + 1, f.extension()), options).map_err(|e| e.to_string())?;
+        z.write_all(data).map_err(|e| e.to_string())?;
     }
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
@@ -220,6 +253,45 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Ve
         s.push_str("</w:tr>");
     }
     s.push_str("</w:tbl>");
+}
+
+/// A picture paragraph. `at` is the number of the picture (relationship IDs start at `rIdP1`). For a picture
+/// that cannot be shown, only a dotted frame and its name appear.
+fn picture(s: &mut String, p: &pw_model::Picture, at: Option<usize>, id: usize, doc: &Document) {
+    let alt = escape(if p.decorative { "" } else { &p.alt });
+    let Some(at) = at else {
+        s.push_str("<w:p><w:pPr><w:pBdr>");
+        for side in ["top", "left", "bottom", "right"] {
+            let _ = write!(s, "<w:{side} w:val=\"dashed\" w:sz=\"6\" w:space=\"8\" w:color=\"B0AB9F\"/>");
+        }
+        let _ = write!(
+            s,
+            "</w:pBdr><w:jc w:val=\"center\"/></w:pPr><w:r><w:t xml:space=\"preserve\">{}</w:t><w:br/><w:t xml:space=\"preserve\">{}</w:t></w:r></w:p>",
+            escape(&pw_i18n::tr("picture-unshown")),
+            escape(p.image.name())
+        );
+        return;
+    };
+    // The unit of length is 1/12700 point (635 times a twip). Make it fit on one page
+    let page = doc.page_setup();
+    let measure = f64::from(twip(page.width) - twip(page.left) - twip(page.right)) * 635.0;
+    let tall = f64::from(twip(page.height) - twip(page.top) - twip(page.bottom)) * 635.0 * 0.98;
+    let ratio = f64::from(p.image.ratio());
+    let w = (measure * f64::from(p.width) / 1000.0).min(tall / ratio);
+    let (cx, cy) = (w.round() as i64, (w * ratio).round() as i64);
+    let _ = write!(
+        s,
+        "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>\
+<wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
+<wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{alt}\"/>\
+<wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{A_NS}\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
+<a:graphic xmlns:a=\"{A_NS}\"><a:graphicData uri=\"{A_PIC}\"><pic:pic xmlns:pic=\"{A_PIC}\">\
+<pic:nvPicPr><pic:cNvPr id=\"{id}\" name=\"Picture {id}\"/><pic:cNvPicPr/></pic:nvPicPr>\
+<pic:blipFill><a:blip r:embed=\"rIdP{}\"/><a:stretch><a:fillRect/></a:stretch></pic:blipFill>\
+<pic:spPr><a:xfrm><a:off x=\"0\" y=\"0\"/><a:ext cx=\"{cx}\" cy=\"{cy}\"/></a:xfrm><a:prstGeom prst=\"rect\"><a:avLst/></a:prstGeom></pic:spPr>\
+</pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>",
+        at + 1
+    );
 }
 
 /// Paper, margins and text direction.
@@ -461,6 +533,34 @@ mod tests {
         assert_eq!((count("<w:vMerge w:val=\"restart\"/>"), count("<w:vMerge/>")), (1, 1), "{x}");
         assert_eq!((count("<w:b/>"), count("w:val=\"right\"")), (2, 3), "{x}");
         assert!(x.contains("</w:tbl><w:p/><w:sectPr>"), "{x}");
+    }
+
+    #[test]
+    fn pictures() {
+        let png = pw_image::Pixels { width: 40, height: 20, rgba: vec![7; 3200] }.to_png().unwrap();
+        let image = crate::images::image_data("a.png", None, png.clone());
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let half = pw_model::Picture { alt: "窓 & <本>".into(), ..pw_model::Picture::new(image, 500) };
+        let svg = pw_model::Picture::new(crate::images::image_data("m.svg", None, b"<svg/>".to_vec()), 500);
+        let blocks = [half.clone(), half, svg].map(|p| m.new_block(BlockAttrs::picture(p), ""));
+        let d = Document::from_blocks(blocks.to_vec(), IdGen::fixed(2)).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(write(&d, "画像").unwrap())).unwrap();
+        let mut read = |n: &str| {
+            let mut v = Vec::new();
+            z.by_name(n).unwrap().read_to_end(&mut v).unwrap();
+            v
+        };
+        let x = String::from_utf8(read("word/document.xml")).unwrap();
+        let mut r = quick_xml::Reader::from_str(&x);
+        while !matches!(r.read_event().unwrap(), quick_xml::events::Event::Eof) {}
+        assert_eq!(x.matches("<w:drawing>").count(), 2, "{x}");
+        assert!(x.contains("descr=\"窓 &amp; &lt;本&gt;\"") && x.contains("m.svg"), "{x}");
+        // The height is half the width
+        let size = x.split("<wp:extent cx=\"").nth(1).unwrap();
+        let n: Vec<i64> = size.split('"').filter_map(|s| s.parse().ok()).take(2).collect();
+        assert!((n[0] - n[1] * 2).abs() <= 2, "{n:?}");
+        assert_eq!(read("word/media/image1.png"), png, "同じ画像は 1 つだけ、そのまま入れる");
+        assert_eq!(z.file_names().filter(|n| n.as_ref().is_ok_and(|n| n.starts_with("word/media/"))).count(), 1);
     }
 
     #[test]

@@ -119,6 +119,8 @@ pub struct Image {
     /// Path relative to the XHTML of the page.
     pub href: String,
     pub alt: String,
+    /// Decorative image (`role="presentation"`. `alt` is empty).
+    pub decorative: bool,
 }
 
 /// Candidates listed in `src` of `@font-face`.
@@ -296,9 +298,10 @@ pub fn page_xhtml(page: &Page, opts: &PageOptions) -> String {
             Item::Image(i) => {
                 let _ = writeln!(
                     s,
-                    "<img class=\"i\" src=\"{}\" alt=\"{}\" style=\"left:{}px;top:{}px;width:{}px;height:{}px\"/>",
+                    "<img class=\"i\" src=\"{}\" alt=\"{}\"{} style=\"left:{}px;top:{}px;width:{}px;height:{}px\"/>",
                     escape(&i.href),
-                    escape(&i.alt),
+                    if i.decorative { String::new() } else { escape(&i.alt) },
+                    if i.decorative { " role=\"presentation\"" } else { "" },
                     num(i.x),
                     num(i.y),
                     num(i.width),

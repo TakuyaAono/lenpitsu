@@ -216,6 +216,7 @@ impl App {
     pub(super) fn open_object(&mut self, o: OpenObject) {
         let (block, at) = match o {
             OpenObject::Math(block, at) => (block, at),
+            OpenObject::Picture(id) => return self.open_picture_note(id),
             OpenObject::Ruby(block, range) => {
                 // For readings attached one character at a time, edit the following ones together
                 let p = Selection::caret(Position::new(block, range.start));

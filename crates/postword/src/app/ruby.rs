@@ -252,7 +252,7 @@ impl App {
         }
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.range_rect(self.session.doc(), &w.target.block, w.target.range.clone());
-        let at = place(base.unwrap_or(Rect::from_min_size(view.min + vec2(40.0, 40.0), vec2(1.0, 20.0))), view, w.height);
+        let at = place_near(base.unwrap_or(Rect::from_min_size(view.min + vec2(40.0, 40.0), vec2(1.0, 20.0))), view, vec2(WIDTH, w.height));
         let short: String = if w.chars.len() > 8 { w.chars[..8].concat() + "…" } else { w.chars.concat() };
         let title = if w.target.had { t!("ruby-edit-title", text = short) } else { t!("ruby-title", text = short) };
         let mut done = None;
@@ -349,18 +349,19 @@ impl App {
 /// Where to put the small window: right below the selected text, above it if that does not fit (leaving room
 /// for the furigana), or else beside it. If the window is too small for any of these, below (it may cover the
 /// text).
-fn place(base: Rect, view: Rect, height: f32) -> egui::Pos2 {
-    let x = (base.left() - 64.0).clamp(view.left() + 4.0, (view.right() - WIDTH - 4.0).max(view.left() + 4.0));
+pub(super) fn place_near(base: Rect, view: Rect, size: egui::Vec2) -> egui::Pos2 {
+    let (width, height) = (size.x, size.y);
+    let x = (base.left() - 64.0).clamp(view.left() + 4.0, (view.right() - width - 4.0).max(view.left() + 4.0));
     let below = base.bottom() + 8.0;
     let above = base.top() - 16.0 - height;
     if below + height <= view.bottom() {
         pos2(x, below)
     } else if above >= 0.0 {
         pos2(x, above)
-    } else if base.right() + 12.0 + WIDTH <= view.right() {
+    } else if base.right() + 12.0 + width <= view.right() {
         pos2(base.right() + 12.0, below)
-    } else if base.left() - 12.0 - WIDTH >= 0.0 {
-        pos2(base.left() - 12.0 - WIDTH, below)
+    } else if base.left() - 12.0 - width >= 0.0 {
+        pos2(base.left() - 12.0 - width, below)
     } else {
         pos2(x, below)
     }

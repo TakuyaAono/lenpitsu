@@ -1,0 +1,11 @@
+[package]
+name = "pw-image"
+version = "0.1.0"
+description = "Lenpitsu: reading pictures, and removing the location and other private records from them"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+image.workspace = true

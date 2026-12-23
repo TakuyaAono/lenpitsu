@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use crate::{Color, Document, EMBOLDEN, GlyphRun, Item, SLANT};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, SLANT};
 
 struct Outline(PathBuilder);
 
@@ -79,6 +79,16 @@ pub fn render_line(face: &crate::Face<'_>, text: &str, size: f32) -> Option<Pixm
     Some(pm)
 }
 
+/// Reads an image, shrunk until its long side is `need` pixels.
+fn picture(bytes: &[u8], need: u32) -> Option<Pixmap> {
+    let p = pw_image::decode(bytes, Some(need.max(1)))?;
+    let mut pm = Pixmap::new(p.width, p.height)?;
+    for (to, c) in pm.pixels_mut().iter_mut().zip(p.rgba.as_chunks::<4>().0) {
+        *to = tiny_skia::ColorU8::from_rgba(c[0], c[1], c[2], c[3]).premultiply();
+    }
+    Some(pm)
+}
+
 /// Draws one page. `dpi` is the resolution (at 72, 1pt = 1px).
 pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
     let pg = doc.pages.get(page)?;
@@ -99,6 +109,24 @@ pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
                     let st = Stroke { width: *width, ..Stroke::default() };
                     pm.stroke_path(&path, &paint(*color), &st, ts, None);
                 }
+            }
+            Item::Image { x, y, w, h, image, instead } => {
+                let need = (w.max(*h) * scale).ceil() as u32;
+                let data = &doc.images[*image].data;
+                match data.size().and_then(|_| picture(data.bytes(), need)) {
+                    Some(img) => {
+                        let t = Transform::from_row(w * scale / img.width() as f32, 0.0, 0.0, h * scale / img.height() as f32, x * scale, y * scale);
+                        let q = tiny_skia::PixmapPaint { quality: tiny_skia::FilterQuality::Bilinear, ..Default::default() };
+                        pm.draw_pixmap(0, 0, img.as_ref(), &q, t, None);
+                    }
+                    None => {
+                        if let Some(rect) = tiny_skia::Rect::from_xywh(*x, *y, *w, *h) {
+                            let st = Stroke { width: 0.75, dash: tiny_skia::StrokeDash::new(vec![3.0, 2.0], 0.0), ..Stroke::default() };
+                            pm.stroke_path(&PathBuilder::from_rect(rect), &paint(HOLE), &st, ts, None);
+                        }
+                    }
+                }
+                instead.iter().for_each(|r| draw_run(&mut pm, doc, &mut cache, r, scale));
             }
             Item::Link { .. } => {}
             Item::Rect { x, y, w, h, stroke, fill } => {

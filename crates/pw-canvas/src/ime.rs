@@ -166,8 +166,10 @@ impl ImeBridge {
         let before = canvas.selection().clone();
         let doc_text = session.doc().block(&block).map(|b| b.text().to_string()).unwrap_or_default();
         // If the user typed over a selection spanning paragraphs, or the text changed during composition,
-        // insert only the typed characters
-        if before.anchor.block != before.focus.block || doc_text != self.pushed {
+        // insert only the typed characters. If a picture was selected, they go into the paragraph below
+        // (`edit::insert_text`)
+        let on_picture = session.doc().block(&block).is_some_and(|b| b.picture().is_some());
+        if before.anchor.block != before.focus.block || doc_text != self.pushed || on_picture {
             let (at, typed) = typed_part(&self.pushed, &t);
             self.block = None;
             let sel = if before.anchor.block != before.focus.block {

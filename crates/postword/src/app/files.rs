@@ -568,6 +568,10 @@ impl App {
                     let names: Vec<String> = dropped.iter().map(|n| super::font_list::shown_name(n)).collect();
                     msg = format!("{msg} {}", t!("file-exported-fonts", fonts = names.join(&t!("list-separator"))));
                 }
+                let frames = pw_export::images::unshown(self.session.doc());
+                if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
+                    msg = format!("{msg} {}", t!("file-exported-pictures", count = frames));
+                }
                 self.notify(msg);
             }
             Err(e) => self.notify(t!("file-export-failed", error = e)),
@@ -596,7 +600,11 @@ impl App {
                 bytes
             }
             Export::Docx => pw_export::docx::write(self.session.doc(), &title)?,
-            Export::Markdown => pw_export::markdown::write(self.session.doc()).into_bytes(),
+            Export::Markdown => {
+                let folder = format!("{}_images", path.file_stem().map(|s| s.to_string_lossy()).unwrap_or_default());
+                self.write_picture_folder(&path.with_file_name(&folder))?;
+                pw_export::markdown::write(self.session.doc(), &folder).into_bytes()
+            }
             Export::EpubFixed => {
                 let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
                 pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &self.layout_cache)?
@@ -605,6 +613,20 @@ impl App {
         };
         write_atomic(path, &bytes).map_err(|e| e.to_string())?;
         Ok(dropped)
+    }
+
+    /// Writes the picture folder next to the Markdown file. Not created when there are no pictures.
+    fn write_picture_folder(&self, dir: &Path) -> Result<(), String> {
+        let images = pw_export::images::Images::of(self.session.doc());
+        let mut files = images.files().peekable();
+        if files.peek().is_none() {
+            return Ok(());
+        }
+        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        for (image, name) in files {
+            write_atomic(&dir.join(name), image.bytes()).map_err(|e| e.to_string())?;
+        }
+        Ok(())
     }
 
     /// Writes an EPUB. For `draft` (autosave), or a document set to the reflowable version only, writes only
@@ -710,7 +732,7 @@ impl App {
         // discard silently)
         let math = self.math.as_ref().is_some_and(math::MathWindow::changed);
         let fonts = self.font_embed.as_ref().is_some_and(font_embed::FontEmbed::changed);
-        if self.doc_settings_changed() || math || fonts || self.ruby.as_ref().is_some_and(ruby::RubyWindow::typed) {
+        if self.doc_settings_changed() || math || fonts || self.ruby.as_ref().is_some_and(ruby::RubyWindow::typed) || self.picture_note.as_ref().is_some_and(super::picture::PictureNote::typed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }

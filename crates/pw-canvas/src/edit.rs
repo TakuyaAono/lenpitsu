@@ -3,10 +3,12 @@
 //! Independent of the UI. Every operation builds one pw-model transaction, passes it to [`Session::commit`],
 //! and returns the selection after the operation.
 
-use pw_model::{MarkSet, 
-    Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark, MarkKind, ModelError, Op,
-    Position, Selection, Session, Transaction, text,
+use pw_model::{
+    Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark, MarkKind, MarkSet, ModelError, Op,
+    Picture, Position, Selection, Session, Transaction, text,
 };
+
+use crate::picture;
 
 /// Start and end of the selection (in document order).
 pub fn ordered(doc: &Document, sel: &Selection) -> (Position, Position) {
@@ -63,6 +65,10 @@ pub fn selected_text(doc: &Document, sel: &Selection) -> String {
     };
     let part = |i: usize| {
         let b = &doc.blocks()[i];
+        // Pictures are given as text: the description, or else the file name
+        if let Some(p) = b.picture() {
+            return if p.alt.is_empty() { p.image.name().to_string() } else { p.alt.clone() };
+        }
         let from = if i == i0 { s.offset } else { 0 };
         let to = if i == i1 { e.offset } else { b.len() };
         plain_part(b, from, to)
@@ -137,12 +143,39 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
 /// Inserts what [`copy_blocks`] copied (replacing the selection). From the 2nd paragraph on, the kind is
 /// copied too.
 pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], now_ms: u64) -> Result<Selection, ModelError> {
-    let lines = blocks.iter().enumerate().map(|(i, b)| Line {
-        text: b.text().to_string(),
-        marks: b.marks().iter().cloned().collect(),
-        kind: (i > 0).then_some(b.kind()),
-    });
-    insert_lines(session, sel, lines.collect(), Coalesce::Never, now_ms)
+    let mut lines: Vec<Line> = blocks
+        .iter()
+        .enumerate()
+        .map(|(i, b)| Line {
+            text: b.text().to_string(),
+            marks: b.marks().iter().cloned().collect(),
+            kind: (i > 0).then_some(b.kind()),
+            picture: b.picture().cloned(),
+        })
+        .collect();
+    let doc = session.doc();
+    let here = doc.block(&sel.focus.block);
+    if lines.iter().any(|l| l.picture.is_some()) {
+        // Pictures cannot go into table cells or manuscript paper
+        let end = ordered(doc, sel).0;
+        if doc.mode == pw_model::Mode::Genko || doc.block(&end.block).is_some_and(|b| b.kind().cell().is_some()) {
+            lines.retain(|l| l.picture.is_none());
+            if lines.is_empty() {
+                return Ok(sel.clone());
+            }
+        } else if let [Line { picture: Some(p), .. }] = &lines[..]
+            && sel.is_caret()
+            && here.is_some_and(|b| sel.focus.offset == b.len())
+        {
+            // One picture at the end of a paragraph is the same as inserting from a file
+            let p = p.clone();
+            return picture::insert(session, sel, &picture::Place::Caret, vec![p], now_ms);
+        } else if lines[0].picture.is_some() {
+            // A picture does not go into the current paragraph
+            lines.insert(0, Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+        }
+    }
+    insert_lines(session, sel, lines, Coalesce::Never, now_ms)
 }
 
 /// One paragraph to insert.
@@ -151,6 +184,8 @@ struct Line {
     marks: Vec<Mark>,
     /// Kind of the new paragraph (`None` follows the current paragraph).
     kind: Option<BlockKind>,
+    /// Make it a picture paragraph.
+    picture: Option<Picture>,
 }
 
 /// Ops that delete the selection (empty if nothing is selected). Also returns the caret position after
@@ -168,6 +203,9 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
     let i0 = doc.index_of(&s.block).ok_or(ModelError::NoBlock(s.block.clone()))?;
     let i1 = doc.index_of(&e.block).ok_or(ModelError::NoBlock(e.block.clone()))?;
     let first = &doc.blocks()[i0];
+    if first.picture().is_some() || doc.blocks()[i1].picture().is_some() {
+        return picture_range_ops(doc, &s, &e, i0..i1 + 1);
+    }
     if !joinable(first, &doc.blocks()[i1]) {
         return Ok((clear_range_ops(doc, &s, &e, i0..i1 + 1)?, s));
     }
@@ -193,6 +231,50 @@ fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Positio
         });
     }
     Ok((ops, s))
+}
+
+/// Ops that delete a selection with a picture at an end. The pictures at the ends are deleted too. If there
+/// are only pictures, an empty paragraph is left where the first one was.
+fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::ops::Range<usize>) -> Result<(Vec<Op>, Position), ModelError> {
+    let is_picture = |i: usize| doc.blocks()[i].picture().is_some();
+    let (mut a, mut z) = (blocks.start, blocks.end);
+    while a < z && is_picture(a) {
+        a += 1;
+    }
+    while a < z && is_picture(z - 1) {
+        z -= 1;
+    }
+    let mut gone: Vec<usize> = (blocks.start..a).chain(z..blocks.end).collect();
+    let mut ops = Vec::new();
+    let mut scratch = doc.clone();
+    let mut push = |ops: &mut Vec<Op>, op: Op| -> Result<(), ModelError> {
+        scratch.apply_op(&op)?;
+        ops.push(op);
+        Ok(())
+    };
+    let only = a == z;
+    if only {
+        gone.remove(0);
+    }
+    for i in gone {
+        // The earlier Ops change the preceding paragraph, so compute the remaining preceding paragraph in the
+        // order of deletion (from the front)
+        let block = doc.blocks()[i].clone();
+        let deleted = |id: &BlockId| ops.iter().any(|o: &Op| matches!(o, Op::DeleteBlock { block, .. } if block.id == *id));
+        let after = doc.blocks()[..i].iter().rev().map(|b| b.id.clone()).find(|id| !deleted(id));
+        push(&mut ops, Op::DeleteBlock { after, block })?;
+    }
+    if only {
+        let id = doc.blocks()[blocks.start].id.clone();
+        push(&mut ops, picture::emptied(doc, &id)?)?;
+        return Ok((ops, Position::new(id, 0)));
+    }
+    let (first, last) = (&doc.blocks()[a], &doc.blocks()[z - 1]);
+    let from = if first.id == s.block { s.clone() } else { Position::new(first.id.clone(), 0) };
+    let to = if last.id == e.block { e.clone() } else { Position::new(last.id.clone(), last.len()) };
+    let (rest, at) = delete_range_ops(&scratch, &Selection { anchor: from, focus: to })?;
+    ops.extend(rest);
+    Ok((ops, at))
 }
 
 fn is_ruby(m: &Mark) -> bool {
@@ -319,6 +401,9 @@ fn without_cut_ruby(b: &Block, at: usize) -> Vec<Mark> {
 /// Whether two may be joined into one paragraph (a table cell is not joined with the outside or with another
 /// cell).
 fn joinable(a: &Block, b: &Block) -> bool {
+    if a.picture().is_some() || b.picture().is_some() {
+        return false;
+    }
     match (a.kind().cell(), b.kind().cell()) {
         (None, None) => true,
         (Some(a), Some(b)) => a.same_cell(b),
@@ -399,26 +484,35 @@ pub fn insert_text(
             // the text (control characters)
             let text: String = l.chars().filter(|c| *c == '\t' || !c.is_ascii_control()).collect();
             let n = text::grapheme_len(&text);
-            Line { text, marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(), kind: None }
+            Line { text, marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(), kind: None, picture: None }
         })
         .collect();
     let coalesce = if sel.is_caret() && lines.len() == 1 { Coalesce::Typing } else { Coalesce::Never };
     insert_lines(session, sel, lines, coalesce, now_ms)
 }
 
+/// The paragraphs after `ops` are applied.
+fn after_ops(doc: &Document, ops: &[Op], id: &BlockId) -> Result<Block, ModelError> {
+    let missing = || ModelError::NoBlock(id.clone());
+    if ops.is_empty() {
+        return doc.block(id).cloned().ok_or_else(missing);
+    }
+    let mut scratch = doc.clone();
+    scratch.apply(Transaction { ops: ops.to_vec(), ..Transaction::user() })?;
+    scratch.block(id).cloned().ok_or_else(missing)
+}
+
 /// Inserts a sequence of paragraphs (the first into the current paragraph, the rest as new paragraphs).
 fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coalesce: Coalesce, now_ms: u64) -> Result<Selection, ModelError> {
-    let doc = session.doc();
-    let (mut ops, at) = delete_range_ops(doc, sel)?;
-    // Compute the state of the block after the range is deleted
-    let mut left = doc.block(&at.block).ok_or(ModelError::NoBlock(at.block.clone()))?.clone();
-    if !ops.is_empty() {
-        let mut scratch = doc.clone();
-        let mut tx = Transaction::user();
-        tx.ops = ops.clone();
-        scratch.apply(tx)?;
-        left = scratch.block(&at.block).ok_or(ModelError::NoBlock(at.block.clone()))?.clone();
+    let (mut ops, mut at) = delete_range_ops(session.doc(), sel)?;
+    // If a picture is selected, the paragraph right below
+    let on = picture::picture_at(session.doc(), &Selection::caret(at.clone())).map(|b| b.id.clone());
+    if let Some(id) = on.filter(|_| ops.is_empty()) {
+        (ops, at, _) = picture::below(session, &id)?;
     }
+    let doc = session.doc();
+    // Compute the state of the block after the range is deleted
+    let left = after_ops(doc, &ops, &at.block)?;
     // Characters inserted inside a furigana range belong to it (those inserted at its ends do not)
     let inside = |l: &Line| -> Vec<Mark> {
         let n = text::grapheme_len(&l.text);
@@ -461,8 +555,23 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     }
     let mut prev = at.block.clone();
     let mut caret = Position::new(at.block.clone(), 0);
+    let mut lines = lines;
+    // If it ends with a picture, the following text becomes a separate paragraph
+    let on_picture = lines.last().is_some_and(|l| l.picture.is_some());
+    if on_picture && !tail_text.is_empty() {
+        lines.push(Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+    }
     let last = lines.len() - 1;
+    let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some());
     for (i, line) in lines.into_iter().enumerate().skip(1) {
+        if let Some(p) = line.picture {
+            let nb = session.doc_for_ops().new_block(BlockAttrs::picture(p), "");
+            let id = nb.id.clone();
+            ops.push(Op::InsertBlock { after: Some(prev), block: nb });
+            prev = id.clone();
+            caret = Position::new(id, 0);
+            continue;
+        }
         let mut attrs = next_attrs(&left.attrs);
         // In a table cell, it stays a paragraph of the cell
         if let Some(k) = line.kind.filter(|_| attrs.kind.cell().is_none()) {
@@ -479,7 +588,15 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         let id = nb.id.clone();
         ops.push(Op::InsertBlock { after: Some(prev), block: nb });
         prev = id.clone();
-        caret = Position::new(id, n);
+        if !(on_picture && i == last) {
+            caret = Position::new(id, n);
+        }
+    }
+    // If something starting with a picture is inserted into an empty paragraph, it replaces that paragraph
+    if first_picture && left.is_blank() && left.kind() == BlockKind::Paragraph {
+        let mut scratch = session.doc().clone();
+        scratch.apply(Transaction { ops: ops.clone(), ..Transaction::user() })?;
+        ops.push(scratch.delete_block_op(&left.id)?);
     }
     commit(session, sel, ops, Selection::caret(caret), Coalesce::Never, now_ms)
 }
@@ -489,7 +606,7 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
 pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display: bool, now_ms: u64) -> Result<Selection, ModelError> {
     let (s, e) = ordered(session.doc(), sel);
     let after = session.doc().block(&e.block).is_some_and(|b| e.offset < b.len());
-    let line = |text: String, marks| Line { text, marks, kind: None };
+    let line = |text: String, marks| Line { text, marks, kind: None, picture: None };
     let math = line(pw_model::OBJECT.to_string(), vec![Mark::new(MarkKind::math(latex, display), 0..1)]);
     let mut lines = vec![math];
     if display && s.offset > 0 {
@@ -554,11 +671,14 @@ fn next_attrs(a: &BlockAttrs) -> BlockAttrs {
 /// Enter: splits the paragraph. In an empty list item, leaves the list and makes it body text.
 pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Selection, ModelError> {
     let doc = session.doc();
+    if let Some(b) = picture::picture_at(doc, sel) {
+        let after = Some(b.id.clone());
+        let nb = session.doc_for_ops().new_block(BlockAttrs::new(BlockKind::Paragraph), "");
+        let caret = Selection::caret(Position::new(nb.id.clone(), 0));
+        return commit(session, sel, vec![Op::InsertBlock { after, block: nb }], caret, Coalesce::Never, now_ms);
+    }
     let (mut ops, at) = delete_range_ops(doc, sel)?;
-    let b = doc
-        .block(&at.block)
-        .ok_or(ModelError::NoBlock(at.block.clone()))?
-        .clone();
+    let b = after_ops(doc, &ops, &at.block)?;
     if ops.is_empty() && b.is_empty() && matches!(b.kind(), BlockKind::ListItem { .. }) {
         let mut a = b.attrs.clone();
         a.kind = BlockKind::Paragraph;
@@ -573,19 +693,7 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
         ops.push(Op::InsertBlock { after: None, block: nb });
         return commit(session, sel, ops, caret, Coalesce::Never, now_ms);
     }
-    // The block after the range is deleted
-    let after_delete = if ops.is_empty() {
-        b
-    } else {
-        let mut scratch = doc.clone();
-        let mut tx = Transaction::user();
-        tx.ops = ops.clone();
-        scratch.apply(tx)?;
-        scratch
-            .block(&at.block)
-            .ok_or(ModelError::NoBlock(at.block.clone()))?
-            .clone()
-    };
+    let after_delete = b;
     let len = after_delete.len();
     let tail = text::slice(after_delete.text(), at.offset..len)
         .unwrap_or("")
@@ -622,6 +730,9 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
 
 /// BackSpace.
 pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Selection, ModelError> {
+    if let Some(id) = picture::picture_at(session.doc(), sel).map(|b| b.id.clone()) {
+        return picture::delete(session, sel, &id, now_ms);
+    }
     let doc = session.doc();
     if !sel.is_caret() {
         let (ops, at) = delete_range_ops(doc, sel)?;
@@ -693,6 +804,9 @@ pub fn delete_forward(
     sel: &Selection,
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
+    if let Some(id) = picture::picture_at(session.doc(), sel).map(|b| b.id.clone()) {
+        return picture::delete(session, sel, &id, now_ms);
+    }
     let doc = session.doc();
     if !sel.is_caret() {
         let (ops, at) = delete_range_ops(doc, sel)?;
@@ -709,6 +823,10 @@ pub fn delete_forward(
         return Ok(sel.clone());
     };
     if !joinable(&b, &next) {
+        // If the next one is a picture, select it before deleting
+        if next.picture().is_some() && !b.is_empty() && b.kind().cell().is_none() {
+            return Ok(Selection::caret(Position::new(next.id.clone(), 0)));
+        }
         if b.kind().cell().is_some() || !b.is_empty() {
             return Ok(sel.clone());
         }
@@ -783,7 +901,12 @@ pub fn toggle_mark(
     commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
-/// Changes the kind of the blocks in the selection (table cells do not change).
+/// Whether the paragraph may become a heading or a list item (table cells and pictures do not change).
+fn restylable(b: &Block) -> bool {
+    b.kind().cell().is_none() && b.picture().is_none()
+}
+
+/// Changes the kind of the blocks in the selection (table cells and pictures do not change).
 pub fn set_kind(
     session: &mut Session,
     sel: &Selection,
@@ -794,7 +917,7 @@ pub fn set_kind(
     let mut ops = Vec::new();
     for id in selected_blocks(doc, sel) {
         let b = doc.block(&id).expect("選択範囲のブロック");
-        if b.kind() != kind && b.kind().cell().is_none() {
+        if b.kind() != kind && restylable(b) {
             let mut a = b.attrs.clone();
             a.kind = kind;
             ops.push(doc.set_attrs_op(&id, a)?);
@@ -835,14 +958,14 @@ pub fn toggle_list(
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
     let doc = session.doc();
-    let all = selected_blocks(doc, sel).iter().filter(|id| doc.block(id).is_some_and(|b| b.kind().cell().is_none())).all(|id| {
+    let all = selected_blocks(doc, sel).iter().filter(|id| doc.block(id).is_some_and(restylable)).all(|id| {
         matches!(doc.block(id).map(|b| b.kind()), Some(BlockKind::ListItem { ordered, .. }) if ordered == ordered_list)
     });
     let doc = session.doc();
     let mut ops = Vec::new();
     for id in selected_blocks(doc, sel) {
         let b = doc.block(&id).expect("選択範囲のブロック");
-        if b.kind().cell().is_some() {
+        if !restylable(b) {
             continue;
         }
         let mut a = b.attrs.clone();

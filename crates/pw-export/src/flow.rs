@@ -9,9 +9,11 @@
 use std::collections::HashSet;
 
 use epub_multi::escape;
-use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, Mark, MarkKind, Mode, OBJECT, text};
+use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, ImageData, Mark, MarkKind, Mode, OBJECT, Picture, text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
+
+use crate::images::Images;
 
 /// One chapter.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -25,6 +27,7 @@ pub struct Chapter {
 
 /// Splits a document into chapters and turns them into XHTML.
 pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
+    let images = Images::of(doc);
     let mut groups: Vec<Vec<&Block>> = Vec::new();
     for b in doc.blocks() {
         if groups.is_empty() || (b.kind() == BlockKind::Heading(1) && !groups.last().is_some_and(|g| g.is_empty())) {
@@ -43,7 +46,7 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
                 .unwrap_or_else(|| title.to_string());
             Chapter {
                 href: format!("text/ch-{:03}.xhtml", i + 1),
-                xhtml: chapter_xhtml(doc, &label, g),
+                xhtml: chapter_xhtml(doc, &label, g, &images),
                 label,
             }
         })
@@ -51,7 +54,7 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
 }
 
 /// XHTML of a chapter.
-fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block]) -> String {
+fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], images: &Images) -> String {
     let lang = if doc.meta.language.is_empty() { "ja" } else { doc.meta.language.as_str() };
     let mut s = String::new();
     s.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n");
@@ -137,6 +140,18 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block]) -> String {
                 s.push_str(&format!("<p{attrs}>"));
                 inline(&mut s, b);
                 s.push_str("</p>\n");
+            }
+            BlockKind::Picture => {
+                close_all(&mut s, &mut lists);
+                if let Some(p) = b.picture() {
+                    let (alt, role) = if p.decorative { ("", " role=\"presentation\"") } else { (p.alt.as_str(), "") };
+                    s.push_str(&format!(
+                        "<figure{attrs}><img src=\"{}\" alt=\"{}\"{role} style=\"width: {}%\"/></figure>\n",
+                        escape(&images.href(&p.image, "../../")),
+                        escape(alt),
+                        f32::from(p.width) / 10.0
+                    ));
+                }
             }
         }
     }
@@ -375,6 +390,98 @@ pub struct ReadNotes {
     pub package: Vec<PackagePart>,
     /// Part or all of the record by Lenpitsu (paper, protection, permission and so on) could not be read.
     pub settings_lost: bool,
+    /// A picture paragraph that was read (the contents of the file are filled in by whoever reads the
+    /// chapter).
+    pub(crate) pictures: Vec<PictureRef>,
+}
+
+/// One picture found in a chapter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(crate) struct PictureRef {
+    pub block: BlockId,
+    pub src: String,
+    pub width: Option<Width>,
+}
+
+/// Specification of the picture width.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Width {
+    /// Ratio to the width of the text (in units of 0.1 %).
+    Part(u16),
+    /// CSS px.
+    Px(u32),
+}
+
+impl Width {
+    fn parse(s: &str) -> Option<Self> {
+        let s = s.trim();
+        let num = |t: &str| t.trim().parse::<f32>().ok().filter(|v| v.is_finite() && *v > 0.0);
+        match s.strip_suffix('%') {
+            Some(p) => num(p).map(|v| Self::Part((v * 10.0).round().min(1000.0) as u16)),
+            None => num(s.strip_suffix("px").unwrap_or(s)).map(|v| Self::Px(v.round() as u32)),
+        }
+    }
+}
+
+/// Value of one item in `style`.
+fn css_value(style: &str, name: &str) -> Option<String> {
+    style.split(';').find_map(|d| {
+        let (k, v) = d.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim().to_string())
+    })
+}
+
+/// The open `figure`.
+struct Figure {
+    id: Option<String>,
+    class: Option<String>,
+    style: String,
+}
+
+/// Reads one `img`. A picture in the middle of a line of text, or inside a heading, list or table, cannot be
+/// placed, so it is reported and skipped.
+#[allow(clippy::too_many_arguments)]
+fn picture(
+    e: &BytesStart,
+    figure: &mut Option<Figure>,
+    cur: &mut Option<Building>,
+    in_table: bool,
+    out: &mut Vec<Block>,
+    ids: &mut IdGen,
+    taken: &mut HashSet<BlockId>,
+    notes: &mut ReadNotes,
+) {
+    let alone = cur.as_ref().is_none_or(|b| b.kind == BlockKind::Paragraph && b.text.trim().is_empty());
+    let src = attr(e, "src").filter(|s| !s.is_empty() && !s.starts_with("data:"));
+    let Some(src) = src.filter(|_| alone && !in_table) else {
+        push_unique(&mut notes.skipped, "img");
+        return;
+    };
+    let style = attr(e, "style").unwrap_or_default();
+    let outer = figure.as_ref().map(|f| f.style.clone()).unwrap_or_default();
+    // Floats are not supported
+    if [&style, &outer].iter().any(|s| css_value(s, "float").is_some_and(|v| v != "none")) {
+        push_unique(&mut notes.skipped, "img");
+    }
+    let width = css_value(&style, "width").or_else(|| attr(e, "width")).or_else(|| css_value(&outer, "width")).and_then(|w| Width::parse(&w));
+    let (mut id, mut class) = figure.as_mut().map(|f| (f.id.take(), f.class.clone())).unwrap_or_default();
+    if let Some(b) = cur.as_mut() {
+        if b.open.iter().any(|o| matches!(o.0, Some(MarkKind::Link(_)))) {
+            push_unique(&mut notes.flattened, "a");
+        }
+        b.after_picture = true;
+        id = id.or_else(|| b.id.take());
+        class = class.or_else(|| b.class.clone());
+    }
+    let id = id.or_else(|| attr(e, "id")).and_then(BlockId::new).filter(|i| !taken.contains(i));
+    let id = id.unwrap_or_else(|| ids.next(BlockKind::Picture, |i| taken.contains(i)));
+    taken.insert(id.clone());
+    notes.pictures.push(PictureRef { block: id.clone(), src: src.clone(), width });
+    let mut p = Picture::new(ImageData::new(src, "", Vec::new(), None), 600);
+    p.alt = Picture::clean_alt(&attr(e, "alt").unwrap_or_default());
+    p.decorative = p.alt.is_empty() && matches!(attr(e, "role").as_deref(), Some("presentation" | "none"));
+    let attrs = BlockAttrs { style: class.filter(|c| !c.is_empty()), ..BlockAttrs::picture(p) };
+    out.push(Block::new(id, attrs, ""));
 }
 
 /// The parts of an EPUB that Lenpitsu does not write back.
@@ -493,6 +600,9 @@ struct Building {
     rb: std::collections::VecDeque<std::ops::Range<usize>>,
     /// Whether the trailing space came from a line break (indentation by formatting).
     soft_end: bool,
+    /// A picture in this paragraph was output as the preceding paragraph (without text, this paragraph is not
+    /// made).
+    after_picture: bool,
 }
 
 /// An element of which only the text inside is taken (its other contents are skipped).
@@ -521,6 +631,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     let mut skip = 0usize;
     let mut capture: Option<Capture> = None;
     let mut in_body = false;
+    let mut figure: Option<Figure> = None;
     loop {
         let ev = r.read_event().map_err(|e| pw_i18n::t!("export-xhtml-unreadable", error = e.to_string()))?;
         match ev {
@@ -623,7 +734,22 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         capture = Some(Capture { math: None, text: String::new(), at: Some(1) });
                     }
                     "rp" => skip = 1,
-                    "figure" | "svg" | "img" | "script" | "style" | "aside" => {
+                    "img" => {
+                        let in_table = table.is_some();
+                        picture(&e, &mut figure, &mut cur, in_table, out, ids, &mut taken, notes);
+                        skip = 1;
+                    }
+                    "figure" if table.is_none() => {
+                        finish(&mut cur, out, ids, &mut taken, exact);
+                        figure = Some(Figure { id: attr(&e, "id"), class: attr(&e, "class"), style: attr(&e, "style").unwrap_or_default() });
+                    }
+                    "figcaption" if table.is_none() => {
+                        // A figure caption becomes a paragraph after (or before) the picture
+                        finish(&mut cur, out, ids, &mut taken, exact);
+                        push_unique(&mut notes.flattened, "figcaption");
+                        cur = Some(Building::new(attr(&e, "id"), None, BlockKind::Paragraph));
+                    }
+                    "figure" | "svg" | "script" | "style" | "aside" => {
                         push_unique(&mut notes.skipped, &name);
                         skip = 1;
                     }
@@ -702,6 +828,12 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     // The end of a paragraph in an item does not close the item
                     "p" if cur.as_ref().is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. })) => {}
                     n if is_container(n) && cur.as_ref().is_some_and(|b| b.open.is_empty()) => finish(&mut cur, out, ids, &mut taken, exact),
+                    "figure" | "figcaption" if table.is_none() => {
+                        finish(&mut cur, out, ids, &mut taken, exact);
+                        if name == "figure" {
+                            figure = None;
+                        }
+                    }
                     "body" => {
                         finish(&mut cur, out, ids, &mut taken, exact);
                         in_body = false;
@@ -787,6 +919,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 if skip == 0 && name == "tr" && nested == 0 && let Some(t) = &mut table {
                     t.next_row();
                 }
+                if skip == 0 && in_body && name == "img" {
+                    let in_table = table.is_some();
+                    picture(&e, &mut figure, &mut cur, in_table, out, ids, &mut taken, notes);
+                }
                 // Do not read column widths (columns are always equal)
                 if skip == 0 && name == "col" && (attr(&e, "width").is_some() || attr(&e, "style").is_some()) {
                     push_unique(&mut notes.flattened, "col");
@@ -795,7 +931,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     b.push(' ');
                     push_unique(&mut notes.flattened, "br");
                 }
-                if skip == 0 && in_body && matches!(name.as_str(), "img" | "math" | "hr" | "svg") {
+                if skip == 0 && in_body && matches!(name.as_str(), "math" | "hr" | "svg") {
                     push_unique(&mut notes.skipped, &name);
                 }
             }
@@ -903,6 +1039,7 @@ impl Building {
             ruby: None,
             rb: Default::default(),
             soft_end: false,
+            after_picture: false,
         }
     }
 
@@ -950,6 +1087,9 @@ fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, tak
     let lead = b.text.len() - b.text.trim_start_matches(blank).len();
     let lead_g = text::grapheme_len(&b.text[..lead]);
     let txt = b.text.trim_matches(blank).to_string();
+    if b.after_picture && txt.trim().is_empty() {
+        return;
+    }
     let n = text::grapheme_len(&txt);
     let marks: Vec<Mark> = b
         .marks
@@ -1175,6 +1315,33 @@ mod tests {
         let mut notes = ReadNotes::default();
         read_chapter(&format!("<html><body>{x}</body></html>"), &mut out, &mut IdGen::fixed(3), &mut notes, exact).unwrap();
         (out, notes)
+    }
+
+    /// Pictures from other software. Those that can be placed become picture paragraphs; those that cannot
+    /// are reported.
+    #[test]
+    fn reads_foreign_pictures() {
+        // (XHTML, paragraphs [pictures are `#description`], what was skipped)
+        let cases: [(&str, &[&str], &[&str]); 9] = [
+            ("<p>前</p><img src='a.png' alt='絵'/><p>後</p>", &["前", "#絵", "後"], &[]),
+            ("<div><p><img src='a.png' alt='絵'/></p></div>", &["#絵"], &[]),
+            ("<figure><img src='a.png' alt='絵'/><figcaption>題</figcaption></figure>", &["#絵", "題"], &[]),
+            ("<p><img src='a.png' alt='一'/> <img src='b.png' alt='二'/></p>", &["#一", "#二"], &[]),
+            ("<p><img src='a.png' alt='絵'/>続きの字</p>", &["#絵", "続きの字"], &[]),
+            ("<p>字の<img src='a.png' alt='絵'/>途中</p>", &["字の途中"], &["img"]),
+            ("<h1><img src='a.png' alt='絵'/>見出し</h1>", &["見出し"], &["img"]),
+            ("<table><tr><td>表<img src='a.png'/></td></tr></table>", &["表"], &["img"]),
+            ("<p style='float:none'><img style='float:left' src='a.png' alt='絵'/></p>", &["#絵"], &["img"]),
+        ];
+        for (x, want, skipped) in cases {
+            let (out, notes) = read(x, false);
+            let got: Vec<String> = out.iter().map(|b| b.picture().map_or(b.text().to_string(), |p| format!("#{}", p.alt))).collect();
+            assert_eq!((got.iter().map(String::as_str).collect::<Vec<_>>().as_slice(), notes.skipped.iter().map(String::as_str).collect::<Vec<_>>().as_slice()), (want, skipped), "{x}");
+        }
+        let widths = |x: &str| read(x, false).1.pictures.into_iter().map(|p| p.width).collect::<Vec<_>>();
+        assert_eq!(widths("<img src='a' style='width: 62.5%'/><img src='a' width='300'/><img src='a'/>"), [Some(Width::Part(625)), Some(Width::Px(300)), None]);
+        let (out, _) = read("<img src='a' role='presentation' alt=''/><img src='a' alt=''/>", false);
+        assert_eq!(out.iter().map(|b| b.picture().unwrap().decorative).collect::<Vec<_>>(), [true, false], "説明がないだけでは、飾りと決めつけない");
     }
 
     fn round_trip(b: Vec<Block>) -> Vec<Block> {

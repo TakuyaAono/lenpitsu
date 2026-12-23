@@ -531,10 +531,19 @@ impl<W: Write + Seek> EpubWriter<W> {
 
     /// Adds a file (deflate). `path` is the path inside the container.
     pub fn add_file(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        self.add(path, data, CompressionMethod::Deflated)
+    }
+
+    /// Adds a file without compression. For images and other content that is already compressed.
+    pub fn add_stored(&mut self, path: &str, data: &[u8]) -> Result<()> {
+        self.add(path, data, CompressionMethod::Stored)
+    }
+
+    fn add(&mut self, path: &str, data: &[u8], method: CompressionMethod) -> Result<()> {
         if path == "mimetype" || path == CONTAINER_PATH || path == METADATA_PATH {
             return Err(Error::Invalid(format!("{path} はライブラリが書く")));
         }
-        let opts = SimpleFileOptions::default().compression_method(CompressionMethod::Deflated);
+        let opts = SimpleFileOptions::default().compression_method(method);
         self.zip.start_file(path, opts)?;
         self.zip.write_all(data)?;
         Ok(())

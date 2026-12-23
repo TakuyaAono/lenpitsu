@@ -992,3 +992,39 @@ ruby-ok = Done
 ruby-remove = Remove
 ruby-select-text = Select the text to add a reading aid to.
 ruby-select-shorter = Select up to 20 characters in one paragraph.
+
+# Pictures
+picture-files = Pictures
+picture-width = Width
+picture-small = Small
+picture-medium = Medium
+picture-large = Large
+picture-full = Full width
+picture-describe = Add description
+picture-edit-description = Edit description
+picture-replace = Replace…
+picture-delete = Delete
+# Shown while dragging a corner
+picture-size = Width { $percent } %
+picture-coarse = This width will look rough in print.
+picture-title = Picture description
+picture-note = People who cannot see the picture hear this text. Say briefly what it shows.
+picture-decorative = This picture is only decoration
+picture-ok = Done
+picture-cancel = Cancel
+picture-drop-here = Drop at the line
+picture-unshown = This picture cannot be shown.
+picture-unshown-kept = It stays in the file unless you delete it.
+picture-unsupported = { $file } cannot be added. Convert it to JPEG or PNG first.
+picture-broken = { $file } is damaged, so it was not added.
+picture-too-big = { $file } is too large (the limit is 100 million pixels). Make it smaller first.
+picture-some-failed = { $failed } of { $total } pictures were not added: { $files }
+picture-not-in-genko = Pictures work in horizontal documents, not on manuscript paper.
+picture-not-in-table = Pictures cannot go inside a table.
+# Names for screen readers
+picture-spoken = Picture: { $alt }
+picture-spoken-none = Picture (no description)
+file-exported-pictures = { $count ->
+    [one] One picture that cannot be shown was exported as an empty frame
+   *[other] { $count } pictures that cannot be shown were exported as empty frames
+}

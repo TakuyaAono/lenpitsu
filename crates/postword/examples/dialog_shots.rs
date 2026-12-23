@@ -358,6 +358,97 @@ fn ruby_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// A sample picture (sky, mountains and sun).
+fn landscape(w: u32, h: u32) -> Vec<u8> {
+    let color = |x: u32, y: u32| -> [u8; 4] {
+        let (u, v) = (x as f32 / w as f32, y as f32 / h as f32);
+        let hill = |a: f32, b: f32, c: f32| v > a - b * (u * std::f32::consts::TAU * c).sin();
+        let sun = ((u - 0.75) * w as f32 / h as f32).hypot(v - 0.25) < 0.1;
+        match () {
+            _ if hill(0.8, 0.06, 1.3) => [70, 120, 84, 255],
+            _ if hill(0.62, 0.12, 0.9) => [120, 160, 122, 255],
+            _ if sun => [236, 170, 80, 255],
+            _ => [200, 222, (236.0 - v * 30.0) as u8, 255],
+        }
+    };
+    let rgba = (0..h).flat_map(|y| (0..w).flat_map(move |x| color(x, y))).collect();
+    pw_image::Pixels { width: w, height: h, rgba }.to_png().expect("PNG")
+}
+
+fn picture_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_i18n::tr;
+    use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Picture, Position, Selection};
+    let ja = lang == "ja";
+    let texts = if ja {
+        ["夏の図書室だより", "窓ぎわの本棚に、今年のおすすめをまとめました。図鑑と冒険の本から先になくなります。", "読み終えた本は、次に待っている人のために、早めに返してください。", "丘と日の絵"]
+    } else {
+        ["Summer library news", "This year's picks are on the shelf by the window. Field guides go first.", "Please return books early for the next reader.", "Hills under the sun"]
+    };
+    for name in ["", "-coarse", "-note", "-resize", "-drop", "-unshown", "-small"] {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let unshown = name == "-unshown";
+        let bytes = match name {
+            "-coarse" => landscape(320, 180),
+            "-unshown" => b"<svg/>".to_vec(),
+            _ => landscape(1600, 900),
+        };
+        let image = pw_export::images::image_data(if unshown { "map.svg" } else { "hill.png" }, None, bytes);
+        let mut p = Picture::new(image, if name == "-coarse" { 1000 } else { 600 });
+        if name == "-note" {
+            p.alt = texts[3].into();
+        }
+        let mut blocks = vec![m.new_block(BlockAttrs::new(BlockKind::Heading(1)), texts[0]), m.new_block(BlockAttrs::new(BlockKind::Paragraph), texts[1])];
+        if name != "-drop" {
+            blocks.push(m.new_block(BlockAttrs::picture(p), ""));
+        }
+        blocks.push(m.new_block(BlockAttrs::new(BlockKind::Paragraph), texts[2]));
+        let doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let mut app = App::new(doc, None);
+        app.set_autosave_root(None);
+        let mut h = harness(app, scale);
+        if name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.run_steps(3);
+        let doc = h.state().session().doc().clone();
+        let id = doc.blocks()[2].id.clone();
+        h.state_mut().canvas_mut().set_selection(&doc, Selection::caret(Position::new(id.clone(), 0)));
+        // Wait for decoding on another thread
+        for _ in 0..40 {
+            h.run_steps(1);
+            std::thread::sleep(std::time::Duration::from_millis(25));
+        }
+        let rect = h.state().canvas().picture_rect(&id);
+        let at = |h: &mut Harness<'static, App>, p| {
+            h.event(egui::Event::PointerMoved(p));
+            h.run_steps(1);
+        };
+        match name {
+            "-note" => {
+                h.get_by_label(&tr("picture-edit-description")).click();
+                h.run_steps(8);
+            }
+            "-resize" => {
+                let r = rect.unwrap();
+                at(&mut h, r.right_bottom());
+                h.event(egui::Event::PointerButton { pos: r.right_bottom(), button: egui::PointerButton::Primary, pressed: true, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+                at(&mut h, r.right_bottom() + egui::vec2(12.0, 8.0));
+                at(&mut h, r.right_bottom() + egui::vec2(24.0, 14.0));
+            }
+            "-drop" => {
+                let first = doc.blocks()[1].id.clone();
+                let r = h.state().canvas().range_rect(&doc, &first, 0..1).unwrap();
+                at(&mut h, egui::pos2(r.left() + 220.0, r.bottom() + 14.0));
+                h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("a.png".into()), ..Default::default() }];
+            }
+            _ => {}
+        }
+        h.run_steps(3);
+        save(&mut h, dir, &format!("{lang}-picture{name}{suffix}.png"));
+    }
+}
+
 fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     let ja = lang == "ja";
@@ -591,6 +682,9 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("ruby") {
                 ruby_shots(&dir, lang, scale, suffix);
+            }
+            if only.is_none() || only.as_deref() == Some("picture") {
+                picture_shots(&dir, lang, scale, suffix);
             }
             if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
                 ribbon_shots(&dir, lang);

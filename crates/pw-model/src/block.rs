@@ -43,6 +43,8 @@ pub enum BlockKind {
     ListItem { ordered: bool, depth: u8 },
     /// A paragraph in a table cell.
     Cell(crate::Cell),
+    /// A picture (the text is empty; the contents are in [`BlockAttrs::picture`]).
+    Picture,
 }
 
 impl BlockKind {
@@ -54,6 +56,7 @@ impl BlockKind {
             BlockKind::Heading(_) => "h",
             BlockKind::ListItem { .. } => "li",
             BlockKind::Cell(_) => "c",
+            BlockKind::Picture => "img",
         }
     }
 
@@ -62,7 +65,7 @@ impl BlockKind {
             BlockKind::Heading(l) => (1..=6).contains(&l),
             BlockKind::ListItem { depth, .. } => depth < 9,
             BlockKind::Cell(c) => c.rows > 0 && c.cols > 0,
-            BlockKind::Paragraph => true,
+            BlockKind::Paragraph | BlockKind::Picture => true,
         }
     }
 }
@@ -75,6 +78,8 @@ pub struct BlockAttrs {
     pub style: Option<String>,
     /// Whether the AI cannot rewrite the block (`protected_ids`).
     pub protected: bool,
+    /// Contents of a picture. Present only when `kind` is [`BlockKind::Picture`].
+    pub picture: Option<crate::Picture>,
 }
 
 impl BlockAttrs {
@@ -83,7 +88,18 @@ impl BlockAttrs {
             kind,
             style: None,
             protected: false,
+            picture: None,
         }
+    }
+
+    /// Attributes of a picture paragraph.
+    pub fn picture(p: crate::Picture) -> Self {
+        Self { picture: Some(p), ..Self::new(BlockKind::Picture) }
+    }
+
+    /// Whether the value of the kind is valid, and only picture paragraphs have a picture.
+    pub(crate) fn is_valid(&self) -> bool {
+        self.kind.is_valid() && (self.kind == BlockKind::Picture) == self.picture.is_some()
     }
 }
 
@@ -125,6 +141,20 @@ impl Block {
         &self.text
     }
 
+    /// The contents, if it is a picture paragraph.
+    pub fn picture(&self) -> Option<&crate::Picture> {
+        self.attrs.picture.as_ref()
+    }
+
+    /// Whether it has neither characters nor a picture.
+    pub fn is_blank(&self) -> bool {
+        self.is_empty() && self.attrs.picture.is_none()
+    }
+
+    pub(crate) fn is_valid(&self) -> bool {
+        self.attrs.is_valid() && (self.attrs.picture.is_none() || self.is_empty())
+    }
+
     pub fn marks(&self) -> &MarkSet {
         &self.marks
     }
@@ -134,8 +164,12 @@ impl Block {
         !self.marks.iter().any(|m| m.kind.is_content())
     }
 
-    /// Text shown to the AI (with math and furigana written as characters too).
+    /// Text shown to the AI (with math and furigana written as characters too; for a picture, the
+    /// description).
     pub fn source(&self) -> String {
+        if let Some(p) = self.picture() {
+            return p.alt.clone();
+        }
         crate::Source::of(self).text
     }
 

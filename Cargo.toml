@@ -17,6 +17,7 @@ yokogumi = { path = "crates/yokogumi", version = "0.3.0" }
 suushiki = { path = "crates/suushiki", version = "0.1.0" }
 pw-page = { path = "crates/pw-page" }
 pw-model = { path = "crates/pw-model" }
+pw-image = { path = "crates/pw-image" }
 pw-core = { path = "crates/pw-core" }
 pw-ui = { path = "crates/pw-ui" }
 pw-canvas = { path = "crates/pw-canvas" }
@@ -52,6 +53,8 @@ subsetter = "0.2.6"
 # vertical glyph tables are kept)
 fontcull = { version = "2.0.1", default-features = false }
 tiny-skia = "0.12.0"
+# pw-image: image decoding (MIT OR Apache-2.0)
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "gif", "webp", "bmp"] }
 unicode-segmentation = "1.14.0"
 # ja-diff: character-level diff (Myers. Apache-2.0)
 similar = { version = "3.3.0", default-features = false, features = ["std"] }
@@ -95,7 +98,10 @@ windows = { version = "0.62.2", features = [
     "Win32_UI_Shell",
     "Win32_UI_Shell_Common",
     "Win32_UI_TextServices",
+    "Win32_UI_WindowsAndMessaging",
 ] }
+# Pasting copied files (egui-winit uses it too. MIT OR Apache-2.0)
+arboard = { version = "3.7.0", default-features = false }
 # #[implement] of windows needs windows-core as a direct dependency (MIT OR Apache-2.0)
 windows-core = "0.62.2"
 # ime-probe: window handle of eframe (MIT OR Apache-2.0 OR Zlib)

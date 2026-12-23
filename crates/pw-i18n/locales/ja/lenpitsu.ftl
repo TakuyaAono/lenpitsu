@@ -923,3 +923,36 @@ ruby-ok = 決定
 ruby-remove = ふりがなを消す
 ruby-select-text = ふりがなを付ける文字を選んでください。
 ruby-select-shorter = 1 つの段落の中で、20 字までを選んでください。
+
+# Pictures
+picture-files = 画像
+picture-width = 幅
+picture-small = 小
+picture-medium = 中
+picture-large = 大
+picture-full = 幅いっぱい
+picture-describe = 説明を書く
+picture-edit-description = 説明を直す
+picture-replace = 差し替える…
+picture-delete = 消す
+# Size shown while dragging
+picture-size = 幅 { $percent } %
+picture-coarse = この幅で印刷すると、粗く見えます
+picture-title = 画像の説明
+picture-note = 見えない人には、この文が読み上げられます。何が写っているかを短く書いてください。
+picture-decorative = 飾りの画像なので、説明は要らない
+picture-ok = 決定
+picture-cancel = やめる
+picture-drop-here = 線の所に入れる
+picture-unshown = この画像は表示できません
+picture-unshown-kept = 消さなければ、保存しても残ります。
+picture-unsupported = { $file } は入れられません。JPEG か PNG に直してから入れてください。
+picture-broken = { $file } は壊れているため、入れられませんでした。
+picture-too-big = { $file } は大きすぎます（1 億点まで）。小さくしてから入れてください。
+picture-some-failed = { $total } 枚のうち { $failed } 枚は入れられませんでした: { $files }
+picture-not-in-genko = 画像は横書きの文書で使えます。原稿用紙には入れられません。
+picture-not-in-table = 表の中には、画像を入れられません。
+# Name for screen readers
+picture-spoken = 画像: { $alt }
+picture-spoken-none = 画像（説明なし）
+file-exported-pictures = 表示できない画像 { $count } 枚は、枠だけを書き出しました

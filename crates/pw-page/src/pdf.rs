@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pdf_writer::types::{ActionType, AnnotationType, CidFontType, TextRenderingMode, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 
-use crate::{Color, Document, EMBOLDEN, GlyphRun, Item, SLANT, glyph_advance};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, SLANT, glyph_advance};
 
 /// Glyphs used per font, and the characters they stand for.
 #[derive(Default)]
@@ -30,6 +30,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
             match item {
                 Item::Glyphs(r) => collect_run(&mut uses, r),
                 Item::Cell(c) => collect_run(&mut uses, &c.run),
+                Item::Image { instead, .. } => instead.iter().for_each(|r| collect_run(&mut uses, r)),
                 _ => {}
             }
         }
@@ -145,6 +146,8 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         remappers.push(remapper);
     }
 
+    let images = write_images(&mut pdf, &mut alloc, doc);
+
     // Pages
     let mut page_ids = Vec::new();
     for page in &doc.pages {
@@ -161,6 +164,23 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
                 Item::Line { x1, y1, x2, y2, width, color } => {
                     set_stroke(&mut content, *color);
                     content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
+                }
+                Item::Image { x, y, w, h: ih, image, instead } => {
+                    match &images[*image] {
+                        Some((_, m)) => {
+                            let at = |u: f32, v: f32| (x + w * u, h - y - ih + ih * v);
+                            let (e, f) = at(m[4], m[5]);
+                            content.save_state();
+                            content.transform([m[0] * w, m[1] * ih, m[2] * w, m[3] * ih, e, f]);
+                            content.x_object(Name(format!("I{image}").as_bytes())).restore_state();
+                        }
+                        None => {
+                            set_stroke(&mut content, HOLE);
+                            content.save_state().set_line_width(0.75).set_dash_pattern([3.0, 2.0], 0.0);
+                            content.rect(*x, h - y - ih, *w, *ih).stroke().restore_state();
+                        }
+                    }
+                    instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, r, h));
                 }
                 Item::Link { x, y, w, h: lh, url } => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
                 Item::Rect { x, y, w, h: rh, stroke, fill } => {
@@ -198,6 +218,15 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
             }
         }
         fonts.finish();
+        let mut objects = res.x_objects();
+        for item in &page.items {
+            if let Item::Image { image, .. } = item
+                && let Some((r, _)) = &images[*image]
+            {
+                objects.pair(Name(format!("I{image}").as_bytes()), *r);
+            }
+        }
+        objects.finish();
         res.finish();
         p.finish();
     }
@@ -210,6 +239,89 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     }
     info.finish();
     Ok(pdf.finish())
+}
+
+/// The transform that places an image according to its orientation (within a 1×1 square; `x = a·u + c·v + e`,
+/// `y = b·u + d·v + f`).
+fn turn(exif: u8) -> [f32; 6] {
+    match exif {
+        2 => [-1.0, 0.0, 0.0, 1.0, 1.0, 0.0],
+        3 => [-1.0, 0.0, 0.0, -1.0, 1.0, 1.0],
+        4 => [1.0, 0.0, 0.0, -1.0, 0.0, 1.0],
+        5 => [0.0, -1.0, -1.0, 0.0, 1.0, 1.0],
+        6 => [0.0, -1.0, 1.0, 0.0, 0.0, 1.0],
+        7 => [0.0, 1.0, 1.0, 0.0, 0.0, 0.0],
+        8 => [0.0, 1.0, -1.0, 0.0, 1.0, 0.0],
+        _ => [1.0, 0.0, 0.0, 1.0, 0.0, 0.0],
+    }
+}
+
+/// Writes an image. JPEG goes in as it is; others are decoded and compressed again. `None` for an image that
+/// cannot be shown.
+fn write_images(pdf: &mut Pdf, alloc: &mut Ref, doc: &Document) -> Vec<Option<(Ref, [f32; 6])>> {
+    let mut out: Vec<Option<(Ref, [f32; 6])>> = Vec::new();
+    for (i, img) in doc.images.iter().enumerate() {
+        // Write the same image only once
+        if let Some(j) = doc.images[..i].iter().position(|o| o.data.same(&img.data)) {
+            out.push(out[j]);
+            continue;
+        }
+        let bytes = img.data.bytes();
+        if img.data.size().is_none() {
+            out.push(None);
+            continue;
+        }
+        if let Some(info) = pw_image::jpeg_info(bytes) {
+            let id = alloc.bump();
+            let icc = info.icc.as_ref().map(|p| {
+                let id = alloc.bump();
+                let data = miniz_compress(p);
+                let mut s = pdf.icc_profile(id, &data);
+                s.n(info.components.into()).filter(Filter::FlateDecode);
+                id
+            });
+            let mut x = pdf.image_xobject(id, bytes);
+            x.width(info.width as i32).height(info.height as i32).bits_per_component(8).filter(Filter::DctDecode);
+            match (icc, info.components) {
+                (Some(p), _) => x.color_space().icc_based(p),
+                (None, 1) => x.color_space().device_gray(),
+                (None, _) => x.color_space().device_rgb(),
+            }
+            out.push(Some((id, turn(pw_image::orientation(bytes)))));
+            continue;
+        }
+        let Some(p) = pw_image::decode(bytes, None) else {
+            out.push(None);
+            continue;
+        };
+        let id = alloc.bump();
+        let (w, h) = (p.width as i32, p.height as i32);
+        let mask = p.has_alpha().then(|| {
+            let id = alloc.bump();
+            let a: Vec<u8> = p.rgba.as_chunks::<4>().0.iter().map(|c| c[3]).collect();
+            let data = miniz_compress(&a);
+            let mut x = pdf.image_xobject(id, &data);
+            x.width(w).height(h).bits_per_component(8).filter(Filter::FlateDecode);
+            x.color_space().device_gray();
+            id
+        });
+        let mut rgb = p.rgba;
+        // Pack only R, G and B toward the front (without making a copy)
+        for i in 0..rgb.len() / 4 {
+            rgb.copy_within(i * 4..i * 4 + 3, i * 3);
+        }
+        rgb.truncate(rgb.len() / 4 * 3);
+        let data = miniz_compress(&rgb);
+        let mut x = pdf.image_xobject(id, &data);
+        x.width(w).height(h).bits_per_component(8).filter(Filter::FlateDecode);
+        x.color_space().device_rgb();
+        if let Some(m) = mask {
+            x.s_mask(m);
+        }
+        x.finish();
+        out.push(Some((id, turn(1))));
+    }
+    out
 }
 
 /// Mapping of glyph numbers (unchanged for fonts embedded whole).

@@ -48,6 +48,8 @@ pub enum OpenObject {
     Math(pw_model::BlockId, usize),
     /// Furigana (paragraph, and range of the base characters).
     Ruby(pw_model::BlockId, Range<usize>),
+    /// Description of a picture.
+    Picture(pw_model::BlockId),
 }
 
 /// The font that draws math glyphs.

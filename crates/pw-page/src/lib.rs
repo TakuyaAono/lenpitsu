@@ -194,9 +194,33 @@ pub enum Item {
     Cell(Cell),
     Line { x1: f32, y1: f32, x2: f32, y2: f32, width: f32, color: Color },
     Rect { x: f32, y: f32, w: f32, h: f32, stroke: Option<(Color, f32)>, fill: Option<Color> },
+    /// Image. `image` is the number in [`Document::images`].
+    Image {
+        x: f32,
+        y: f32,
+        w: f32,
+        h: f32,
+        image: usize,
+        /// Text shown in the frame in PDF and page images in place of an image that cannot be shown (in
+        /// fixed-layout XHTML this is left to the reader).
+        instead: Vec<GlyphRun>,
+    },
     /// Range of a link (nothing visible is drawn).
     Link { x: f32, y: f32, w: f32, h: f32, url: String },
 }
+
+/// Data of an image placed on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PageImage {
+    pub data: pw_model::ImageData,
+    /// Description (alternative text).
+    pub alt: String,
+    /// Decorative image.
+    pub decorative: bool,
+}
+
+/// Color of the frame that replaces an image that cannot be shown.
+pub(crate) const HOLE: Color = Color(0xb0, 0xab, 0x9f);
 
 /// One page.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -216,6 +240,8 @@ pub struct Document {
     pub author: String,
     pub fonts: Vec<Font>,
     pub pages: Vec<Page>,
+    /// Images placed on the pages.
+    pub images: Vec<PageImage>,
     /// Characters found in no font, which appear as boxes and the like.
     pub missing: String,
 }

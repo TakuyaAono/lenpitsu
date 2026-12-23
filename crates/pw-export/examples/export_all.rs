@@ -1,8 +1,14 @@
 //! Writes the sample document in every export format (to check by eye and to open in other software).
 //!
-//! `cargo run -p pw-export --example export_all -- <folder>`
+//! `cargo run -p pw-export --example export_all -- <folder> [picture files…]`
 
 use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mark, MarkKind, Mode};
+
+/// A sample picture with changing colors.
+fn sample(w: u32, h: u32, clear: bool) -> Vec<u8> {
+    let rgba = (0..h).flat_map(|y| (0..w).flat_map(move |x| [(x * 255 / w) as u8, (y * 255 / h) as u8, 160, if clear { (x * 255 / w) as u8 } else { 255 }])).collect();
+    pw_image::Pixels { width: w, height: h, rgba }.to_png().expect("PNG")
+}
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).ok_or("フォルダを指定してください")?);
@@ -54,6 +60,25 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         block(BlockKind::Paragraph, &[("数式 ", &[]), ("\u{FFFC}", &[MarkKind::math("\\frac{a}{b}", false)]), (" と ", &[]), ("例の書体", &[Font("Yu Gothic".into())])]),
         block(BlockKind::Paragraph, &[("「", &[]), ("「太字」", &[Bold]), ("」で終わる。", &[])]),
     ];
+    let mut blocks = blocks;
+    // Pictures: a transparent PNG (with a description), a decorative PNG, an SVG that cannot be shown, and
+    // the given files
+    let mut pictures = vec![
+        ("mado.png".to_string(), sample(480, 270, true), 600, "色の\"見本\" <1> & 半分は透ける", false),
+        ("飾り.png".to_string(), sample(400, 40, false), 1000, "", true),
+        ("map.svg".to_string(), b"<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"9\" height=\"9\"/>".to_vec(), 400, "地図", false),
+    ];
+    for p in std::env::args().skip(2) {
+        let name = std::path::Path::new(&p).file_name().ok_or("名前がありません")?.to_string_lossy().to_string();
+        let bytes = pw_image::import(&std::fs::read(&p)?).map_err(|e| format!("{p}: {e:?}"))?.bytes;
+        pictures.push((name, bytes, 700, "", false));
+    }
+    for (name, bytes, width, alt, decorative) in pictures {
+        let image = pw_export::images::image_data(&name, None, bytes);
+        let p = pw_model::Picture { alt: alt.into(), decorative, ..pw_model::Picture::new(image, width) };
+        blocks.push(m.new_block(BlockAttrs::picture(p), ""));
+    }
+    blocks.push(m.new_block(BlockAttrs::new(BlockKind::Paragraph), "画像の後の段落。"));
     let mut doc = Document::from_blocks(blocks, IdGen::fixed(2))?;
     doc.meta.title = "書き出しの見本".into();
     doc.meta.language = "ja".into();
@@ -64,7 +89,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w("png", &pw_page::render_png(&page, 0, 144.0).ok_or("画像にできません")?)?;
         w("pdf", &pw_export::layout::pdf(&doc, &doc.meta.title)?)?;
         w("docx", &pw_export::docx::write(&doc, &doc.meta.title)?)?;
-        w("md", pw_export::markdown::write(&doc).as_bytes())?;
+        w("md", pw_export::markdown::write(&doc, "images").as_bytes())?;
         w("fixed.epub", &pw_export::save_fixed(&mut doc.clone(), &Default::default())?)?;
         let mut with = doc.clone();
         with.fonts.body = Some("Yu Mincho".into());

@@ -188,6 +188,13 @@ pub fn yokogaki_capacity(p: PageSetup, t: BodyText) -> (u32, u32) {
     ((((w + 0.01) / size) as u32).max(1), (((h + 0.01) / line) as u32).max(1))
 }
 
+/// Width and height of the text area in horizontal writing (pt). Picture widths are held as a ratio to this
+/// width.
+pub fn text_area(p: PageSetup, t: BodyText) -> (f32, f32) {
+    let s = page_spec(p, t);
+    (s.measure(), s.height - s.margin_top - s.margin_bottom)
+}
+
 /// Line spacing of horizontal body text (mm). Used for the paper preview.
 pub fn yokogaki_pitch_mm(t: BodyText) -> f32 {
     body_pt(t).1 * 25.4 / 72.0
@@ -260,7 +267,7 @@ struct Content {
     objects: Vec<yk::InlineObject>,
 }
 
-/// Typeset math, its color and so on. [`yk::InlineObject::tag`] is the number in this list.
+/// Typeset math, its color and so on.
 struct Formula {
     math: suushiki::MathBox,
     /// Number of the font used for words.
@@ -268,12 +275,20 @@ struct Formula {
     color: pw_page::Color,
 }
 
+/// Things placed in lines. [`yk::InlineObject::tag`] is the number in this list.
+enum Object {
+    Formula(Formula),
+    /// A picture (number in [`pw_page::Document::images`], width, height).
+    Picture(usize, f32, f32),
+}
+
 /// Puts the contents of the text into a form that can be laid out.
 struct Composer<'a> {
     fonts: &'a Fonts,
     reg: Registry,
     decos: Vec<Deco>,
-    formulas: Vec<Formula>,
+    objects: Vec<Object>,
+    images: Vec<pw_page::PageImage>,
 }
 
 impl Composer<'_> {
@@ -315,9 +330,9 @@ impl Composer<'_> {
                             width: m.math.width,
                             ascent: m.math.ascent,
                             descent: m.math.descent,
-                            tag: self.formulas.len(),
+                            tag: self.objects.len(),
                         });
-                        self.formulas.push(m);
+                        self.objects.push(Object::Formula(m));
                     }
                     // For formulas that cannot be typeset, show the LaTeX as is
                     None => text = latex.to_string(),
@@ -366,6 +381,19 @@ impl Composer<'_> {
             out.text.push('\u{3000}');
         }
         out
+    }
+
+    /// Contents that are a single picture. If too tall for one page, it is shrunk keeping its aspect ratio.
+    fn picture(&mut self, p: &pw_model::Picture, area: (f32, f32)) -> Content {
+        let mut w = area.0 * f32::from(p.width) / 1000.0;
+        let mut h = w * p.image.ratio();
+        if h > area.1 - 1.0 {
+            (w, h) = ((area.1 - 1.0) / p.image.ratio(), area.1 - 1.0);
+        }
+        let object = yk::InlineObject { at: 0, width: w, ascent: h, descent: 0.0, tag: self.objects.len() };
+        self.objects.push(Object::Picture(self.images.len(), w, h));
+        self.images.push(pw_page::PageImage { data: p.image.clone(), alt: p.alt.clone(), decorative: p.decorative });
+        Content { text: yk::OBJECT.to_string(), spans: Vec::new(), ruby: Vec::new(), objects: vec![object] }
     }
 
     fn formula(&self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
@@ -574,7 +602,8 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     };
     let marks = markers(doc.blocks());
     let measure = page_spec(doc.page_setup(), body_text).measure();
-    let mut comp = Composer { fonts: f, reg, decos: Vec::new(), formulas: Vec::new() };
+    let mut comp = Composer { fonts: f, reg, decos: Vec::new(), objects: Vec::new(), images: Vec::new() };
+    let area = text_area(doc.page_setup(), body_text);
     let blocks = doc.blocks();
     let paras = doc
         .blocks()
@@ -590,6 +619,16 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                     yk::ParaStyle { left_indent: 15.0 * k * f32::from(depth + 1), space_after: 2.0 * k, ..body.clone() }
                 }
                 BlockKind::Paragraph => body.clone(),
+                // The picture alone decides the height of the line
+                BlockKind::Picture => yk::ParaStyle {
+                    text: yk::TextStyle { size: 0.1, ..body.text },
+                    line_height: 0.1,
+                    space_before: 4.0 * k,
+                    space_after: 8.0 * k,
+                    justify: false,
+                    center: true,
+                    ..body.clone()
+                },
                 // Heading cells are bold (Gothic). Lines are closer together than in body text
                 BlockKind::Cell(c) => yk::ParaStyle {
                     text: if c.header { yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, ..body.text } } else { body.text },
@@ -613,19 +652,22 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 }
                 None => measure - style.left_indent,
             };
-            let c = comp.content(b, style.text, room);
+            let c = match b.picture() {
+                Some(p) => comp.picture(p, area),
+                None => comp.content(b, style.text, room),
+            };
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
     let flow = flow(doc.blocks(), paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = yk::Options::default();
-    let Composer { reg, decos, formulas, .. } = comp;
+    let Composer { reg, decos, objects, images, .. } = comp;
     let set = reg.set;
     let pages = yk::layout_flow(&set, &flow, &spec, &opts);
     // Page numbers are 10pt whatever the size of the body text
     let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
-    let mut out = pw_page::Document { title, fonts: reg.page, missing: reg.missing, ..Default::default() };
+    let mut out = pw_page::Document { title, fonts: reg.page, missing: reg.missing, images, ..Default::default() };
     for (i, p) in pages.into_iter().enumerate() {
         let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
         for c in p.cells {
@@ -640,7 +682,16 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         }
         place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
         for o in &p.objects {
-            place_formula(&formulas[o.tag], math_font.unwrap_or(0), o, &mut pg.items);
+            match &objects[o.tag] {
+                Object::Formula(m) => place_formula(m, math_font.unwrap_or(0), o, &mut pg.items),
+                Object::Picture(i, w, h) => {
+                    let at = (o.x, o.baseline - h, *w, *h);
+                    let small = yk::ParaStyle { text: yk::TextStyle { size: 8.0, ..body.text }, line_height: 12.0, ..nombre.clone() };
+                    let data = &out.images[*i].data;
+                    let instead = if data.size().is_none() { hole_text(&set, data.name(), at, &small, &out.fonts) } else { Vec::new() };
+                    pg.items.push(pw_page::Item::Image { x: at.0, y: at.1, w: *w, h: *h, image: *i, instead });
+                }
+            }
         }
         // Page number (bottom center)
         let np = yk::Paragraph { id: None, text: (i + 1).to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: nombre.clone() };
@@ -655,6 +706,25 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     out
 }
 
+/// Text shown in the frame of a picture that cannot be shown (a notice and the file name). Placed at the
+/// center of the frame.
+fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk::ParaStyle, fonts: &[pw_page::Font]) -> Vec<pw_page::GlyphRun> {
+    let mut lines = Vec::new();
+    for text in [pw_i18n::tr("picture-unshown"), name.to_string()] {
+        let p = yk::Paragraph { id: None, text, spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
+        lines.extend(yk::layout_paragraph(set, &p, (at.2 - 8.0).max(style.text.size), &yk::Options::default()));
+    }
+    let room = (at.3 / style.line_height) as usize;
+    lines.truncate(room);
+    let mut y = at.1 + (at.3 - lines.len() as f32 * style.line_height) / 2.0;
+    let mut items = Vec::new();
+    for l in &lines {
+        place_runs(yk::place_line(set, l, style, &yk::Options::default(), at.0 + (at.2 - l.width) / 2.0, y, false).runs, &[], fonts, &mut items);
+        y += style.line_height;
+    }
+    items.into_iter().filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None }).collect()
+}
+
 /// Fonts and furigana of a manuscript paper paragraph (byte ranges of `text`).
 #[derive(Default)]
 struct GenkoPara {
@@ -665,6 +735,11 @@ struct GenkoPara {
 
 fn genko_para(b: &Block) -> GenkoPara {
     let mut out = GenkoPara::default();
+    // Pictures cannot be placed on manuscript paper, so show the description as text
+    if let Some(p) = b.picture() {
+        out.text = p.alt.clone();
+        return out;
+    }
     let mut ruby_from = 0;
     for seg in crate::flow::segments(b) {
         let start = out.text.len();
@@ -838,6 +913,47 @@ mod tests {
         // Print the fonts found (for checking)
         let f = fonts(&d).unwrap();
         eprintln!("明朝 {:?}、ゴシック {:?}", f.body.0.font, f.heading.0.font);
+    }
+
+    /// A picture is centered, moves to the next page if it does not fit in the rest, and is shrunk if taller
+    /// than a page.
+    #[cfg(windows)]
+    #[test]
+    fn pictures_fit_pages() {
+        let png = |w: u32, h: u32| {
+            let rgba = vec![200; (w * h * 4) as usize];
+            crate::images::image_data("a.png", None, pw_image::Pixels { width: w, height: h, rgba }.to_png().unwrap())
+        };
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let pic = |i, w| BlockAttrs::picture(pw_model::Picture::new(i, w));
+        let blocks = vec![
+            m.new_block(BlockAttrs::new(BlockKind::Paragraph), "前の段落。"),
+            m.new_block(pic(png(40, 20), 500), ""),
+            m.new_block(pic(png(20, 27), 1000), ""),
+            m.new_block(pic(png(10, 90), 1000), ""),
+            m.new_block(BlockAttrs::new(BlockKind::Paragraph), "後の段落。"),
+        ];
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let p = layout(&d, "T").unwrap();
+        let spec = page_spec(d.page_setup(), BodyText::default());
+        let (measure, tall) = text_area(d.page_setup(), BodyText::default());
+        let found: Vec<_> = p
+            .pages
+            .iter()
+            .enumerate()
+            .flat_map(|(n, pg)| pg.items.iter().filter_map(move |i| match i {
+                pw_page::Item::Image { x, y, w, h, .. } => Some((n, *x, *y, *w, *h)),
+                _ => None,
+            }))
+            .collect();
+        assert_eq!(found.len(), 3, "{found:?}");
+        assert!((found[0].3 - measure / 2.0).abs() < 0.1 && (found[0].3 - found[0].4 * 2.0).abs() < 0.1, "{found:?}");
+        assert_eq!((found[0].0, found[1].0, found[2].0), (0, 1, 2), "入りきらなければ次のページへ");
+        assert!(found[2].4 <= tall + 0.1 && (found[2].4 / found[2].3 - 9.0).abs() < 0.05, "比を保って縮める {found:?}");
+        for (_, x, y, w, h) in found {
+            assert!((x + w / 2.0 - p.pages[0].width / 2.0).abs() < 1.0, "中央 {x} {w}");
+            assert!(y >= spec.margin_top - 0.5 && y + h <= spec.height - spec.margin_bottom + 0.5, "{y} {h}");
+        }
     }
 
     #[cfg(windows)]

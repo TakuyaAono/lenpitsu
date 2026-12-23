@@ -77,6 +77,33 @@ impl Canvas {
             let base = self.origin + vec2(g.x, g.top);
             let lines: Vec<_> = c.layout.lines().collect();
             let n_lines = lines.len().max(1);
+            if let Some(p) = doc.blocks().get(bi).and_then(|b| b.picture()).filter(|_| self.composition.block.as_ref() != Some(&g.id)) {
+                // For pictures, have the description read (a character can be up to 255 bytes long, so pass
+                // it in pieces)
+                let spoken = if p.alt.is_empty() || p.decorative { pw_i18n::tr("picture-spoken-none") } else { pw_i18n::t!("picture-spoken", alt = p.alt.as_str()) };
+                let mut lens: Vec<u8> = Vec::new();
+                let mut rest = spoken.as_str();
+                while !rest.is_empty() {
+                    let n = rest.floor_char_boundary(255);
+                    lens.push(n as u8);
+                    rest = &rest[n..];
+                }
+                lens.push(1);
+                let r = self.picture_rect(&g.id).unwrap_or(Rect::from_min_size(base, vec2(1.0, 1.0)));
+                let run_id = id.with(("a11y", g.id.as_str(), "picture"));
+                child.interact(r, run_id, Sense::hover());
+                ctx.accesskit_node_builder(run_id, |b| {
+                    b.set_role(accesskit::Role::TextRun);
+                    b.set_text_direction(accesskit::TextDirection::LeftToRight);
+                    b.set_bounds(accesskit::Rect { x0: r.min.x.into(), y0: r.min.y.into(), x1: r.max.x.into(), y1: r.max.y.into() });
+                    b.set_value(format!("{spoken}\n"));
+                    b.set_character_positions(vec![0.0; lens.len()]);
+                    b.set_character_widths(vec![r.width(); lens.len()]);
+                    b.set_character_lengths(lens);
+                });
+                runs.push(Run { block: bi, start: 0, len: 0, id: run_id });
+                continue;
+            }
             for li in 0..n_lines {
                 let (start, end, line_rect) = match lines.get(li) {
                     Some(line) => {

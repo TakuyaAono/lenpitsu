@@ -17,6 +17,7 @@ serde.workspace = true
 serde_json.workspace = true
 sha2.workspace = true
 pw-page.workspace = true
+pw-image.workspace = true
 yokogumi.workspace = true
 genko-grid.workspace = true
 frame-xhtml.workspace = true

@@ -8,7 +8,7 @@
 use std::fmt;
 
 use pw_model::{
-    Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark as ContentMark, MarkKind, MarkSet, Mode, ModelError, Op,
+    Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark as ContentMark, MarkKind, MarkSet, Mode, ModelError, Op, Picture,
     Origin, Session, Transaction, read_source, table_blocks, table_range, text,
 };
 
@@ -223,6 +223,8 @@ pub enum ProposeError {
     BadTitle,
     /// A change to a block without a target.
     NoTarget,
+    /// A picture cannot be deleted (only its description can be rewritten).
+    Picture(BlockId),
     /// The math cannot be read (formula and reason).
     BadFormula(String, String),
 }
@@ -245,6 +247,10 @@ impl fmt::Display for ProposeError {
             ProposeError::Duplicate(id) => write!(f, "the proposal changes block {id} more than once"),
             ProposeError::BadTitle => write!(f, "the title must be one line of 1 to {TITLE_MAX_CHARS} characters"),
             ProposeError::NoTarget => write!(f, "an edit has no target block"),
+            ProposeError::Picture(id) => write!(
+                f,
+                "block {id} is a picture; the AI can only rewrite its description (replace), not delete it"
+            ),
             ProposeError::BadFormula(latex, why) => write!(
                 f,
                 "the formula ${latex}$ cannot be read: {why}. Fix the LaTeX, or write \\$ for a literal dollar sign"
@@ -354,13 +360,20 @@ impl ProposalQueue {
                 });
                 continue;
             }
-            if e.kind != EditKind::Delete {
-                check_formulas(&e.text)?;
-            }
             let target = e.target.clone().ok_or(ProposeError::NoTarget)?;
             let b = doc
                 .block(&target)
                 .ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
+            let described = b.picture().is_some() && e.kind != EditKind::InsertAfter;
+            if described && e.kind == EditKind::Delete {
+                return Err(ProposeError::Picture(target));
+            }
+            if described {
+                // The description of a picture is held in one line, with symbols as plain characters
+                e.text = Picture::clean_alt(&e.text);
+            } else if e.kind != EditKind::Delete {
+                check_formulas(&e.text)?;
+            }
             if e.kind != EditKind::InsertAfter {
                 if b.attrs.protected {
                     return Err(ProposeError::Protected(target));
@@ -731,11 +744,11 @@ fn deleted_chars(p: &Proposal) -> usize {
 /// remaining lines added after it as new blocks. The kind of the 1st line is decided by its line mark, just
 /// like the rest (in line with the tool description, and with read_range returning headings with `# `). If
 /// the target (kind `base`) is a table cell, marks are not read, and the text becomes characters and
-/// paragraphs in the cell.
+/// paragraphs in the cell. If it is a picture, the text becomes its description.
 pub fn split_replace(base: BlockKind, text: &str) -> (BlockKind, &str, std::str::Split<'_, char>) {
     let mut lines = text.split('\n');
     let line = lines.next().unwrap_or("");
-    let (kind, first) = if base.cell().is_some() { (base, line) } else { parse_line(line) };
+    let (kind, first) = if base.cell().is_some() || base == BlockKind::Picture { (base, line) } else { parse_line(line) };
     (kind, first, lines)
 }
 
@@ -768,7 +781,7 @@ pub fn format_line(kind: BlockKind, text: &str) -> String {
     match kind {
         BlockKind::Paragraph if needs_escape(text) => format!("\\{text}"),
         BlockKind::Paragraph => text.to_string(),
-        BlockKind::Cell(_) => text.to_string(),
+        BlockKind::Cell(_) | BlockKind::Picture => text.to_string(),
         BlockKind::Heading(l) => format!("{} {text}", "#".repeat(l as usize)),
         BlockKind::ListItem { ordered, depth } => {
             format!("{}{}{text}", "  ".repeat(depth as usize), if ordered { "1. " } else { "- " })
@@ -997,6 +1010,15 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
         .block(target)
         .ok_or_else(|| ModelError::NoBlock(target.clone()))?
         .clone();
+    // Pictures only accept rewriting of the description
+    if let Some(p) = b.picture().filter(|_| e.kind != EditKind::InsertAfter) {
+        if e.kind == EditKind::Delete {
+            return Err(ModelError::Invalid("AI は画像を消せない".into()));
+        }
+        let picture = Some(p.with_alt(&e.text));
+        ops.push(doc.set_attrs_op(target, BlockAttrs { picture, ..b.attrs.clone() })?);
+        return Ok(out);
+    }
     match e.kind {
         EditKind::Title => {}
         EditKind::Delete => {
@@ -1550,6 +1572,37 @@ mod tests {
         assert_eq!(q.get(p2.id()).unwrap().status(), ProposalStatus::Accepted);
         q.revert(&mut s, None, 20).unwrap();
         assert_eq!(s.doc().plain_text(), "一\n二");
+    }
+
+    /// Pictures only accept rewriting of the description. Rewriting around them leaves the picture and its
+    /// width.
+    #[test]
+    fn pictures_take_only_descriptions() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let image = pw_model::ImageData::new("a.png", "image/png", vec![1], Some((4, 3)));
+        let blocks = vec![
+            m.new_block(BlockAttrs::new(BlockKind::Paragraph), "前"),
+            m.new_block(BlockAttrs::picture(Picture { decorative: true, ..Picture::new(image, 450) }), ""),
+        ];
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let (a, p) = (id(&d, 0), id(&d, 1));
+        let mut s = Session::new(d);
+        let mut q = ProposalQueue::new();
+        let mut go = |s: &mut Session, policy, e| {
+            let rev = s.doc().rev();
+            q.propose(s, policy, DeleteGuard::default(), "c", rev, vec![e], "", "", 0).map(|r| r.id().to_string())
+        };
+        let e = go(&mut s, AiPolicy::Auto, edit(p.clone(), EditKind::Delete, "")).unwrap_err();
+        assert_eq!(e, ProposeError::Picture(p.clone()));
+        go(&mut s, AiPolicy::Auto, edit(p.clone(), EditKind::Replace, "# 窓の絵\n$x")).unwrap();
+        let now = |s: &Session| s.doc().block(&p).unwrap().picture().unwrap().clone();
+        assert_eq!((now(&s).alt.as_str(), now(&s).decorative, now(&s).width), ("# 窓の絵 $x", false, 450));
+        go(&mut s, AiPolicy::Auto, edit(a, EditKind::Replace, "まえ\n次")).unwrap();
+        go(&mut s, AiPolicy::Auto, edit(p.clone(), EditKind::InsertAfter, "後ろ")).unwrap();
+        let shown: Vec<_> = s.doc().blocks().iter().map(|b| b.source().to_string()).collect();
+        assert_eq!(shown, ["まえ", "次", "# 窓の絵 $x", "後ろ"]);
+        q.revert(&mut s, None, 1).unwrap();
+        assert_eq!((now(&s).alt.as_str(), now(&s).decorative), ("", true));
     }
 
     #[test]

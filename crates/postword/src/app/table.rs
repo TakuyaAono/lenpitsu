@@ -13,7 +13,7 @@ use super::App;
 const GRID: (usize, usize) = (10, 8);
 const CELL: f32 = 22.0;
 const GAP: f32 = 3.0;
-const BAR_H: f32 = 44.0;
+pub(super) const BAR_H: f32 = 44.0;
 
 /// The small table size picker.
 pub(super) struct TablePicker {
@@ -218,7 +218,7 @@ pub(super) fn frame(margin: f32, radius: u8) -> egui::Frame {
         .shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: theme::INK.gamma_multiply(0.22) })
 }
 
-fn separator(ui: &mut egui::Ui) {
+pub(super) fn separator(ui: &mut egui::Ui) {
     let (r, _) = ui.allocate_exact_size(vec2(1.0, 20.0), Sense::hover());
     ui.painter().rect_filled(r, 0.0, theme::RULE);
 }
@@ -267,16 +267,25 @@ fn grid(ui: &mut egui::Ui, id: Id, p: &mut TablePicker, name: &str) -> bool {
 }
 
 /// A button in the bar. With `menu`, a down arrow is added on the right.
-fn bar_button(ui: &mut egui::Ui, text: &str, menu: bool) -> egui::Response {
+pub(super) fn bar_button(ui: &mut egui::Ui, text: &str, menu: bool) -> egui::Response {
+    bar_button_with(ui, None, text, menu)
+}
+
+/// [`bar_button`] with an optional picture in front.
+pub(super) fn bar_button_with(ui: &mut egui::Ui, icon: Option<(widgets::Icon, egui::Color32)>, text: &str, menu: bool) -> egui::Response {
+    let lead = icon.map_or(0.0, |i| i.0.size().x + 6.0);
     let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::INK);
     let mark = if menu { 18.0 } else { 0.0 };
-    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 20.0 + mark, theme::CONTROL_HEIGHT), Sense::click());
+    let (rect, resp) = ui.allocate_exact_size(vec2(lead + galley.size().x + 20.0 + mark, theme::CONTROL_HEIGHT), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
     let open = menu && egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
     if resp.hovered() || open {
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
     }
-    ui.painter().galley(pos2(rect.left() + 10.0, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    if let Some((i, color)) = icon {
+        i.paint(ui.painter(), pos2(rect.left() + 10.0, rect.center().y - i.size().y / 2.0), color);
+    }
+    ui.painter().galley(pos2(rect.left() + 10.0 + lead, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
     if menu {
         let c = pos2(rect.right() - 14.0, rect.center().y);
         let points = vec![c + vec2(-4.0, -2.0), c + vec2(0.0, 2.0), c + vec2(4.0, -2.0)];

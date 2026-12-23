@@ -10,14 +10,15 @@
 //! layout mode) goes into `postword/manifest.json`.
 
 use crate::embed::EmbeddedFont;
+use crate::images::{self, Images};
 use std::io::Cursor;
 
 use epub_multi::{
     Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
     nav_xhtml, resolve_href,
 };
-use crate::flow::PackagePart;
-use pw_model::{MarkKind, BaseFonts, BodyText, Document, IdGen, Mode, PageSetup};
+use crate::flow::{PackagePart, Width};
+use pw_model::{MarkKind, BaseFonts, BodyText, Document, IdGen, ImageData, Mode, PageSetup, Picture};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -201,7 +202,13 @@ impl LayoutCache {
 fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedded: &[EmbeddedFont]) -> Result<BuiltLayout, String> {
     use frame_xhtml as fx;
     let pages = crate::layout::layout(doc, title)?;
-    let frame_pages = pw_page::to_frame_pages(&pages);
+    let images = Images::of(doc);
+    // A picture without contents (not found in the opened document) is shown in fixed layout as a frame and
+    // text
+    let frame_pages = pw_page::to_frame_pages(&pages, &|i| {
+        let d = &pages.images[i].data;
+        (!d.bytes().is_empty()).then(|| images.href(d, "../"))
+    });
     let faces = pw_page::epub_fonts(&pages, &|f| {
         let e = embedded.iter().find(|e| e.family == f.family && e.weight == f.weight)?;
         Some(format!("../../{}{}", crate::embed::DIR, e.name))
@@ -223,6 +230,7 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     let drawn = |e: &&EmbeddedFont| pages.fonts.iter().any(|f| !f.outline_in_xhtml && f.family == e.family);
     let used: Vec<EmbeddedFont> = embedded.iter().filter(drawn).cloned().collect();
     add_font_items(&mut pkg, &used);
+    add_image_items(&mut pkg, &images);
     let opts = fx::PageOptions { title: title.into(), lang: lang.into(), css_href: "css/page.css".into() };
     let mut toc = Vec::new();
     for (i, page) in frame_pages.iter().enumerate() {
@@ -270,6 +278,24 @@ fn add_font_items(pkg: &mut Package, fonts: &[EmbeddedFont]) {
             pkg.add_item(Item::new(format!("font-license{}", licenses.len()), format!("../{}{name}", crate::embed::DIR), "text/plain"));
         }
     }
+}
+
+/// Lists the pictures in the package document.
+fn add_image_items(pkg: &mut Package, images: &Images) {
+    for (i, (d, name)) in images.files().enumerate() {
+        pkg.add_item(Item::new(format!("img{:03}", i + 1), format!("../{}{name}", images::DIR), d.media_type()));
+    }
+}
+
+/// Writes the picture files.
+fn write_images<W: std::io::Write + std::io::Seek>(w: &mut EpubWriter<W>, images: &Images) -> Result<(), String> {
+    for (d, name) in images.files() {
+        let path = format!("{}{name}", images::DIR);
+        // Pictures in supported formats are already compressed
+        let r = if d.size().is_some() { w.add_stored(&path, d.bytes()) } else { w.add_file(&path, d.bytes()) };
+        r.map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 /// Writes the font files to embed.
@@ -326,7 +352,7 @@ fn inherit_layout<R: std::io::Read + std::io::Seek>(
     };
     let mut files = Vec::new();
     for name in r.file_names() {
-        if name == root.full_path || !(name.starts_with("layout/") || name.starts_with("shared/")) || name.starts_with(crate::embed::DIR) {
+        if name == root.full_path || !(name.starts_with("layout/") || name.starts_with("shared/")) || name.starts_with(crate::embed::DIR) || name.starts_with(images::DIR) {
             continue;
         }
         match r.read_file(&name) {
@@ -388,6 +414,7 @@ pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &LayoutCac
         w.add_file(path, data).map_err(|e| e.to_string())?;
     }
     write_fonts(&mut w, &fonts)?;
+    write_images(&mut w, &Images::of(doc))?;
     w.add_file(LAYOUT_OPF, built.package.to_xml().as_bytes()).map_err(|e| e.to_string())?;
     // There is only one version, so do not write how to select one (rendition:layout and so on)
     let container = Container { rootfiles: vec![Rootfile::new(LAYOUT_OPF)] };
@@ -440,6 +467,12 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     pkg.add_item(Item::new("nav", "nav.xhtml", "application/xhtml+xml").with_properties("nav"));
     add_font_items(&mut pkg, &fonts);
     write_fonts(&mut w, &fonts)?;
+    let images = Images::of(doc);
+    add_image_items(&mut pkg, &images);
+    write_images(&mut w, &images)?;
+    for (d, _) in images.files() {
+        hash.update(images::digest(d).as_bytes());
+    }
     w.add_file("flow/css/theme.css", css.as_bytes()).map_err(|e| e.to_string())?;
     let toc: Vec<(String, String)> = chapters.iter().map(|c| (c.label.clone(), c.href.clone())).collect();
     w.add_file("flow/nav.xhtml", nav_xhtml(&title, &lang, &toc).as_bytes()).map_err(|e| e.to_string())?;
@@ -579,6 +612,8 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .map(|i| i.href.rsplit('/').next().unwrap_or(&i.href))
         .collect();
     let mut ids = IdGen::new();
+    let mut pictures: std::collections::HashMap<String, ImageData> = Default::default();
+    let area = crate::layout::text_area(PageSetup::default_for(Mode::Yokogaki), BodyText::default());
     for it in &pkg.spine {
         let Some(item) = pkg.item(&it.idref) else { continue };
         if !item.media_type.contains("xhtml") {
@@ -588,6 +623,18 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         let x = r.read_string(&path).map_err(|e| pw_i18n::t!("export-file-unreadable", path = path.clone(), error = e.to_string()))?;
         media.retain(|n| !x.contains(n));
         flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes, manifest.is_some()).map_err(|e| format!("{path}: {e}"))?;
+        for p in std::mem::take(&mut notes.pictures) {
+            let Some(b) = blocks.iter_mut().rfind(|b| b.id == p.block) else { continue };
+            let Some(pic) = &mut b.attrs.picture else { continue };
+            // Do not fetch pictures at external URLs
+            let at = if p.src.contains("://") { p.src.clone() } else { resolve_href(&path, &p.src) };
+            pic.image = pictures.entry(at.clone()).or_insert_with(|| read_picture(&mut r, &at, &root.full_path, &pkg)).clone();
+            pic.width = match p.width {
+                Some(Width::Part(v)) => Picture::clamp_width(v),
+                Some(Width::Px(v)) => Picture::clamp_width((v as f32 * 0.75 / area.0 * 1000.0).round().min(1000.0) as u16),
+                None => Picture::initial_width(&pic.image, area),
+            };
+        }
     }
     if let Some(m) = &manifest {
         for id in &m.protected_ids {
@@ -622,6 +669,17 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .and_then(|m| m.body_text)
         .map(|t| BodyText { size: t.size, pitch: t.pitch }.normalized());
     Ok(Loaded { doc, manifest, notes, layout, has_fixed })
+}
+
+/// Reads a picture in the EPUB. If it is not found, makes a picture without contents (its place and name
+/// remain).
+fn read_picture<R: std::io::Read + std::io::Seek>(r: &mut EpubReader<R>, path: &str, opf: &str, pkg: &Package) -> ImageData {
+    if path.contains("://") {
+        return ImageData::new(path, "", Vec::new(), None);
+    }
+    let name = path.rsplit('/').next().unwrap_or(path);
+    let media = pkg.manifest.iter().find(|i| resolve_href(opf, &i.href) == path).map(|i| i.media_type.as_str());
+    images::image_data(name, media, r.read_file(path).unwrap_or_default())
 }
 
 /// Reads the record by Lenpitsu. Unreadable entries are dropped and take their defaults (false if any was
@@ -745,7 +803,9 @@ li.pw-wrap { list-style: none; }\n\
 table { width: 100%; border-collapse: collapse; margin: 1em 0; }\n\
 th, td { border: 1px solid #8a867c; padding: 0.3em 0.5em; text-align: left; vertical-align: top; }\n\
 th { background: #f0eee8; font-weight: bold; }\n\
-td p, th p { margin: 0; }\n",
+td p, th p { margin: 0; }\n\
+figure { margin: 1em 0; text-align: center; }\n\
+figure img { max-width: 100%; }\n",
     );
     if let Some(m) = book.math(&doc.fonts).filter(|m| fonts.iter().any(|f| f.family == m.font.family)) {
         s.push_str(&format!("math {{ font-family: {}, math; }}\n", flow::css_family(&m.font.family)));
@@ -961,6 +1021,89 @@ mod tests {
         let id = d.meta.identifier.clone();
         save(&mut d, &SaveOptions::default()).unwrap();
         assert_eq!(d.meta.identifier, id);
+    }
+
+    fn png(w: u32, h: u32) -> Vec<u8> {
+        pw_image::Pixels { width: w, height: h, rgba: vec![90; (w * h * 4) as usize] }.to_png().unwrap()
+    }
+
+    /// A document with pictures after a paragraph.
+    fn with_pictures(p: Vec<pw_model::Picture>) -> Document {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let mut blocks = vec![m.new_block(BlockAttrs::new(BlockKind::Paragraph), "前")];
+        blocks.extend(p.into_iter().map(|p| m.new_block(BlockAttrs::picture(p), "")));
+        blocks.push(m.new_block(BlockAttrs::new(BlockKind::Paragraph), "後"));
+        let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        d.meta.title = "画像".into();
+        d
+    }
+
+    /// Both versions use one file per picture, and data, width and description are the same after reopening.
+    #[cfg(windows)]
+    #[test]
+    fn pictures_round_trip() {
+        use crate::images::image_data;
+        use pw_model::Picture;
+        let svg = b"<svg xmlns='http://www.w3.org/2000/svg'/>".to_vec();
+        let same = image_data("同じ.png", None, png(30, 20));
+        let list = vec![
+            Picture { alt: "\"窓\" & <本>".into(), ..Picture::new(same.clone(), 635) },
+            Picture { decorative: true, ..Picture::new(same, 1000) },
+            Picture::new(image_data("a.png", None, png(8, 8)), 50),
+            Picture { alt: "地図".into(), ..Picture::new(image_data("map.svg", None, svg.clone()), 400) },
+        ];
+        let mut d = with_pictures(list.clone());
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let mut r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        let mut files: Vec<String> = r.file_names().into_iter().filter(|n| n.starts_with("shared/images/")).collect();
+        files.sort();
+        assert_eq!(files, ["shared/images/a.png", "shared/images/image-1.png", "shared/images/map.svg"]);
+        assert_eq!(r.read_file("shared/images/map.svg").unwrap(), svg, "表示できない画像も、元のデータのまま残す");
+        let mut l = load(&bytes).unwrap();
+        assert_eq!(l.notes, ReadNotes::default());
+        assert_eq!(l.doc.blocks().len(), 6);
+        for (b, want) in l.doc.blocks()[1..5].iter().zip(&list) {
+            let p = b.picture().unwrap();
+            assert_eq!((p.width, &p.alt, p.decorative), (want.width, &want.alt, want.decorative));
+            assert_eq!((p.image.bytes(), p.image.size()), (want.image.bytes(), want.image.size()));
+        }
+        assert_eq!(crate::images::unshown(&l.doc), 1);
+        // Without a change it is not laid out again, and the same pictures remain
+        save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!(l.layout.builds(), 0);
+        // Even with the same name, a change in contents lays it out again
+        let id = l.doc.blocks()[3].id.clone();
+        let p = Picture::new(image_data("a.png", None, png(9, 8)), 50);
+        let op = l.doc.set_attrs_op(&id, BlockAttrs::picture(p)).unwrap();
+        l.doc.apply(Transaction { ops: vec![op], ..Transaction::user() }).unwrap();
+        save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!(l.layout.builds(), 1);
+    }
+
+    /// It opens even with missing pictures, and their descriptions remain after saving again.
+    #[test]
+    fn missing_pictures_stay_as_frames() {
+        let p = pw_model::Picture { alt: "説明".into(), ..pw_model::Picture::new(crate::images::image_data("a.png", None, png(4, 4)), 500) };
+        let mut d = with_pictures(vec![p]);
+        let opts = SaveOptions { reflow_only: true, ..SaveOptions::default() };
+        let bytes = save(&mut d, &opts).unwrap();
+        // `rewrite` handles only text files, so change the target of the picture instead
+        let mut r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
+        let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        use std::io::Write;
+        for n in r.file_names() {
+            if n.ends_with("a.png") {
+                continue;
+            }
+            let method = if n == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
+            to.start_file(n.as_str(), zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
+            to.write_all(&r.read_file(&n).unwrap()).unwrap();
+        }
+        let mut l = load(&to.finish().unwrap().into_inner()).unwrap();
+        let p = l.doc.blocks()[1].picture().unwrap().clone();
+        assert_eq!((p.alt.as_str(), p.image.size(), p.image.bytes().len()), ("説明", None, 0));
+        let again = load(&save(&mut l.doc, &opts).unwrap()).unwrap();
+        assert_eq!(again.doc.blocks()[1].picture().unwrap().alt, "説明");
     }
 
     /// The title of a document without one comes from the save options. "NewDocument" if there is neither.

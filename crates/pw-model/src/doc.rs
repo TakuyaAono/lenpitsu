@@ -169,7 +169,7 @@ impl Document {
             if !seen.insert(b.id.clone()) {
                 return Err(ModelError::DuplicateId(b.id.clone()));
             }
-            if !b.kind().is_valid() {
+            if !b.is_valid() {
                 return Err(ModelError::Invalid(format!("{:?}", b.kind())));
             }
         }
@@ -427,6 +427,9 @@ impl Document {
                     return Err(ModelError::Invalid("装飾の範囲が入れる文字の外".into()));
                 }
                 let b = self.get_mut(block)?;
+                if b.attrs.picture.is_some() {
+                    return Err(ModelError::Invalid("画像の段落に文字は入れられない".into()));
+                }
                 if *at > b.len() {
                     return Err(ModelError::OutOfRange {
                         block: block.clone(),
@@ -480,7 +483,7 @@ impl Document {
                 if self.index_of(&block.id).is_some() {
                     return Err(ModelError::DuplicateId(block.id.clone()));
                 }
-                if !block.kind().is_valid() {
+                if !block.is_valid() {
                     return Err(ModelError::Invalid(format!("{:?}", block.kind())));
                 }
                 if block.marks().max_end() > block.len() || !block.marks().is_normalized() {
@@ -526,12 +529,15 @@ impl Document {
                 before,
                 after,
             } => {
-                if !after.kind.is_valid() {
+                if !after.is_valid() {
                     return Err(ModelError::Invalid(format!("{:?}", after.kind)));
                 }
                 let b = self.get_mut(block)?;
                 if b.attrs != *before {
                     return Err(ModelError::Mismatch(block.clone()));
+                }
+                if after.picture.is_some() && !b.is_empty() {
+                    return Err(ModelError::Invalid("文字のある段落は画像にできない".into()));
                 }
                 b.attrs = after.clone();
             }

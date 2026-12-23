@@ -211,3 +211,27 @@ fn typing_over_several_paragraphs_replaces_them() {
         assert_eq!(plain(&h), "一二\n三四", "1 回の取り消しで戻る");
     }
 }
+
+/// Text composed while a picture is selected does not delete the picture; on commit it goes into the
+/// paragraph below.
+#[test]
+fn text_converted_on_a_picture_goes_below() {
+    let mut h = harness();
+    text(&mut h, "前");
+    let png = pw_image::Pixels { width: 40, height: 20, rgba: vec![9; 3200] }.to_png().unwrap();
+    let file = std::env::temp_dir().join(format!("lenpitsu-ime-{}.png", std::process::id()));
+    std::fs::write(&file, png).unwrap();
+    h.state_mut().insert_picture_files(std::slice::from_ref(&file), pw_canvas::picture::Place::Caret);
+    h.run_steps(3);
+    let picture = h.state().canvas().caret_rect().unwrap();
+    let _c = h.state().ime().unwrap().tsf().compose_for_test("はな").unwrap();
+    h.run_steps(2);
+    assert!(h.state().canvas().caret_rect().unwrap().top() >= picture.bottom(), "変換中の字は画像の下に出す");
+    assert_eq!(plain(&h).matches("はな").count(), 0);
+    h.state_mut().ribbon_mut().focus_search();
+    h.run_steps(4);
+    let doc = h.state().session().doc();
+    let kinds: Vec<_> = doc.blocks().iter().map(|b| (b.picture().is_some(), b.text())).collect();
+    assert_eq!(kinds, [(false, "前"), (true, ""), (false, "はな")]);
+    std::fs::remove_file(file).unwrap();
+}

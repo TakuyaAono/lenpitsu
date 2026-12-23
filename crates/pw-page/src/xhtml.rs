@@ -128,7 +128,10 @@ fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
 }
 
 /// Turns the pages of a document into frame-xhtml pages.
-pub fn to_frame_pages(doc: &Document) -> Vec<fx::Page> {
+///
+/// `image` returns the place of an image (number in [`Document::images`]) as seen from the XHTML of the page.
+/// `None` for an image without a file.
+pub fn to_frame_pages(doc: &Document, image: &dyn Fn(usize) -> Option<String>) -> Vec<fx::Page> {
     doc.pages
         .iter()
         .map(|p| {
@@ -152,6 +155,18 @@ pub fn to_frame_pages(doc: &Document) -> Vec<fx::Page> {
                         stroke: Some(color.css()),
                         stroke_width: px(*width),
                     })),
+                    Item::Image { x, y, w, h, image: i, instead } => match image(*i) {
+                        Some(href) => fp.items.push(fx::Item::Image(fx::Image {
+                            x: px(*x),
+                            y: px(*y),
+                            width: px(*w),
+                            height: px(*h),
+                            href,
+                            alt: doc.images[*i].alt.clone(),
+                            decorative: doc.images[*i].decorative,
+                        })),
+                        None => instead.iter().for_each(|r| run_texts(doc, r, &mut fp.items)),
+                    },
                     Item::Link { x, y, w, h, url } => fp.items.push(fx::Item::Link(fx::Link {
                         x: px(*x),
                         y: px(*y),

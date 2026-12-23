@@ -7,9 +7,12 @@
 use pw_model::{Block, BlockKind, Document, Grid, MarkKind, table_range};
 
 use crate::flow::segments;
+use crate::images::Images;
 
-/// Turns a document into Markdown.
-pub fn write(doc: &Document) -> String {
+/// Turns a document into Markdown. `folder` is the name of the folder for pictures (placed under the file
+/// names of [`Images`]).
+pub fn write(doc: &Document, folder: &str) -> String {
+    let images = Images::of(doc);
     let mut out = String::new();
     // Open lists (indent width of the contents, number), per depth
     let mut lists: Vec<(usize, u32, bool)> = Vec::new();
@@ -55,6 +58,15 @@ pub fn write(doc: &Document) -> String {
         }
         lists.clear();
         in_list = false;
+        if let Some(p) = b.picture() {
+            if !out.is_empty() {
+                out.push('\n');
+            }
+            let name = p.image.name();
+            let to = if name.contains("://") { name.to_string() } else { format!("{folder}/{}", images.name(&p.image).unwrap_or_default()) };
+            out.push_str(&format!("![{}](<{}>)\n", if p.decorative { String::new() } else { escape(&p.alt) }, link_target(&to)));
+            continue;
+        }
         // Markdown cannot express empty paragraphs
         if b.is_empty() {
             continue;
@@ -158,19 +170,21 @@ fn tags(k: &MarkKind, html: bool) -> (String, String) {
         // Markdown cannot express fonts. Furigana and math are written with the segments
         MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } => Default::default(),
         MarkKind::Link(url) => {
-            let url: String = url
-                .chars()
-                .map(|c| match c {
-                    '<' => "%3C".into(),
-                    '>' => "%3E".into(),
-                    '\\' => "%5C".into(),
-                    ' ' => "%20".into(),
-                    c => c.to_string(),
-                })
-                .collect();
-            ("[".into(), format!("](<{url}>)"))
+            ("[".into(), format!("](<{}>)", link_target(url)))
         }
     }
+}
+
+/// A target that can be written inside `<…>`.
+fn link_target(url: &str) -> String {
+    let one = |c| match c {
+        '<' => "%3C".into(),
+        '>' => "%3E".into(),
+        '\\' => "%5C".into(),
+        ' ' => "%20".into(),
+        c => c.to_string(),
+    };
+    url.chars().map(one).collect()
 }
 
 /// Puts `\\` before characters that would be read as Markdown symbols.
@@ -220,7 +234,7 @@ mod tests {
         blocks.extend(pw_model::table_blocks(&mut m, 2, &rows(&[["あ", ""]]), 2, false));
         let d = Document::from_blocks(blocks, pw_model::IdGen::fixed(1)).unwrap();
         assert_eq!(
-            write(&d),
+            write(&d, "images"),
             "| 月 | 数 |\n| --- | ---: |\n| a\\|b<br>c | 12 |\n\n|  |  |\n| --- | --- |\n| あ |  |\n"
         );
     }
@@ -239,12 +253,22 @@ mod tests {
             (li(false, 3), "飛んだ深さ", vec![]),
             (BlockKind::Paragraph, "後", vec![]),
         ]);
-        assert_eq!(write(&d), "## 見出し\n\n本文\n\n1. 一\n   - 内\n2. 二\n- 点\n  - 飛んだ深さ\n\n後\n");
+        assert_eq!(write(&d, "images"), "## 見出し\n\n本文\n\n1. 一\n   - 内\n2. 二\n- 点\n  - 飛んだ深さ\n\n後\n");
+    }
+
+    #[test]
+    fn pictures() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let image = crate::images::image_data("a.png", None, vec![0x89, b'P', b'N', b'G', 0x0D, 0x0A, 0x1A, 0x0A]);
+        let p = pw_model::Picture { alt: "窓 [1]".into(), ..pw_model::Picture::new(image, 500) };
+        let blocks = vec![m.new_block(BlockAttrs::new(BlockKind::Paragraph), "前"), m.new_block(BlockAttrs::picture(p), "")];
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        assert_eq!(write(&d, "夏の たより_images"), "前\n\n![窓 \\[1\\]](<夏の%20たより_images/a.png>)\n");
     }
 
     #[test]
     fn marks() {
-        let p = |t, marks| write(&doc(vec![(BlockKind::Paragraph, t, marks)]));
+        let p = |t, marks| write(&doc(vec![(BlockKind::Paragraph, t, marks)]), "images");
         assert_eq!(p("これは太字だ", vec![Mark::new(MarkKind::Bold, 3..5)]), "これは**太字**だ\n");
         // Bold text that starts or ends with punctuation is not read as a mark when written with symbols
         assert_eq!(p("これは「太字」だ", vec![Mark::new(MarkKind::Bold, 3..7)]), "これは<strong>「太字」</strong>だ\n");
@@ -263,7 +287,7 @@ mod tests {
     fn formulas_and_readings() {
         let p = |src: &str| {
             let (t, m) = pw_model::read_source(src);
-            write(&doc(vec![(BlockKind::Paragraph, t.as_str(), m)]))
+            write(&doc(vec![(BlockKind::Paragraph, t.as_str(), m)]), "images")
         };
         assert_eq!(p("式 $x^2$ と 5$"), "式 $x^2$ と 5\\$\n");
         assert_eq!(p("$$a|b$$"), "$$a|b$$\n");
@@ -272,7 +296,7 @@ mod tests {
 
     #[test]
     fn special_characters_stay_text() {
-        let p = |t| write(&doc(vec![(BlockKind::Paragraph, t, vec![])]));
+        let p = |t| write(&doc(vec![(BlockKind::Paragraph, t, vec![])]), "images");
         assert_eq!(p("a*b_c <x>"), "a\\*b\\_c \\<x\\>\n");
         assert_eq!(p("# 見出しではない"), "\\# 見出しではない\n");
         assert_eq!(p("- 点ではない"), "\\- 点ではない\n");

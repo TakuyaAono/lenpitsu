@@ -16,6 +16,7 @@ use pw_model::{
 
 mod a11y;
 mod inline;
+mod picture;
 mod suggest;
 
 pub use inline::{CanvasFonts, MathView, OpenObject};
@@ -90,6 +91,7 @@ fn block_style(kind: BlockKind) -> BlockStyle {
             space_after: 2.0,
             ..body
         },
+        BlockKind::Picture => BlockStyle { space_before: 8.0, space_after: 16.0, ..body },
         // The table layout decides the space before and after
         BlockKind::Cell(c) => BlockStyle {
             weight: if c.header { 700.0 } else { 400.0 },
@@ -239,6 +241,15 @@ pub struct Canvas {
     open: Option<OpenObject>,
     /// The text last copied. If the pasted text is the same, marks and math are inserted too.
     copied: Option<(String, Vec<pw_model::Block>)>,
+    pictures: picture::Pictures,
+    picture_geoms: Vec<picture::PictureGeom>,
+    resize: Option<picture::Resize>,
+    width_preview: Option<(BlockId, u16)>,
+    /// Pointer position while something is being dragged (screen coordinates).
+    dropping: Option<Pos2>,
+    warn_mark: Option<fn(&Ui, Rect)>,
+    /// The visible range of the canvas (screen coordinates).
+    view: Rect,
 }
 
 /// Mouse operation on the text being composed.
@@ -264,6 +275,8 @@ pub struct CanvasOutput {
     pub pasted: Option<Pasted>,
     /// The object whose edit window opens (by double-click, or Enter with math selected).
     pub open: Option<OpenObject>,
+    /// An image was pasted (the pixels of the copied image).
+    pub image: Option<std::sync::Arc<egui::ColorImage>>,
 }
 
 /// How pasted text was treated.
@@ -312,6 +325,13 @@ impl Canvas {
             math: None,
             open: None,
             copied: None,
+            pictures: picture::Pictures::new(),
+            picture_geoms: Vec::new(),
+            resize: None,
+            width_preview: None,
+            dropping: None,
+            warn_mark: None,
+            view: Rect::NOTHING,
         }
     }
 
@@ -407,6 +427,8 @@ impl Canvas {
     pub fn show(&mut self, ui: &mut Ui, session: &mut Session, now_ms: u64) -> CanvasOutput {
         let mut out = CanvasOutput::default();
         self.atlas.begin_frame(ui.ctx());
+        self.begin_pictures(ui.ctx());
+        self.view = ui.available_rect_before_wrap();
         self.sel = edit::clamp_sel(session.doc(), &self.sel);
         let avail = ui.available_size();
         self.viewport_h = avail.y;
@@ -463,11 +485,18 @@ impl Canvas {
                         )
                     });
                 }
-                if !self.suspended {
+                let mut resized = false;
+                if self.suspended {
+                    self.resize = None;
+                } else if self.composition.block.is_some() || !self.handle_resize(ui, &resp, session, text_w, now_ms, &mut resized) {
                     self.handle_pointer(ui, &resp, session.doc());
                 }
+                if resized || self.resize.is_some() {
+                    out.changed |= resized;
+                    self.place(session.doc(), text_w, side, pad);
+                }
                 if self.focused && self.composition.block.is_none() {
-                    out.changed |= self.handle_keys(ui, session, now_ms, &mut out.pasted);
+                    out.changed |= self.handle_keys(ui, session, now_ms, &mut out);
                     if out.changed {
                         // Paragraphs were added or removed, so lay out again before drawing
                         self.sel = edit::clamp_sel(session.doc(), &self.sel);
@@ -475,6 +504,7 @@ impl Canvas {
                     }
                 }
                 self.paint(ui, session.doc(), rect, vp, column_w, side);
+                self.paint_drop(ui, session.doc(), side + pad, text_w);
                 out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
                 resp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pw_i18n::tr("canvas-name"))
@@ -504,6 +534,7 @@ impl Canvas {
         let mut y = pad;
         self.geom.clear();
         self.tables.clear();
+        self.picture_geoms.clear();
         let mut in_table = 0;
         for (i, b) in doc.blocks().iter().enumerate() {
             if i < in_table {
@@ -525,13 +556,20 @@ impl Canvas {
             let st = block_style(b.kind());
             let h = self.cache.get(&b.id).map(|c| c.layout.height()).unwrap_or(0.0);
             y += st.space_before * z;
-            self.geom.push(Geom {
-                id: b.id.clone(),
-                x: side + pad + st.indent * z,
-                top: y,
-                height: h,
-            });
-            y += h + st.space_after * z;
+            let mut geom = Geom { id: b.id.clone(), x: side + pad + st.indent * z, top: y, height: h };
+            if let Some(p) = b.picture() {
+                let rect = self.picture_box(&b.id, p, side + pad, y, text_w);
+                self.picture_geoms.push(picture::PictureGeom { id: b.id.clone(), rect });
+                if self.composition.block.as_ref() == Some(&b.id) {
+                    // Text being typed while a picture is selected is shown below the picture (on commit it
+                    // goes into the paragraph below)
+                    geom.top = rect.bottom() + st.space_before * z;
+                } else {
+                    geom.height = rect.height();
+                }
+            }
+            y = geom.top + geom.height + st.space_after * z;
+            self.geom.push(geom);
             // Insert the frames of proposals for this paragraph below it
             for gh in &mut self.ghosts {
                 if self.suggestions[gh.index].block == b.id {
@@ -725,6 +763,9 @@ impl Canvas {
     fn caret_box(&self, doc: &Document, p: &Position) -> Option<Rect> {
         let g = self.geom_of(&p.block)?;
         let c = self.cache.get(&p.block)?;
+        if c.key.kind == BlockKind::Picture && self.composition.block.as_ref() != Some(&p.block) {
+            return self.picture_geoms.iter().find(|x| x.id == p.block).map(|x| x.rect);
+        }
         let txt = self.shown_text(doc, &p.block);
         let byte = text::byte_offset(txt, p.offset).unwrap_or(txt.len());
         let bb = Cursor::from_byte_index(&c.layout, byte, Affinity::Downstream)
@@ -813,7 +854,11 @@ impl Canvas {
             }
             resp.request_focus();
         }
-        if resp.double_clicked()
+        let on_picture = resp.hover_pos().or(resp.interact_pointer_pos()).and_then(|p| self.picture_hit(to_content(p))).cloned();
+        if let Some(id) = on_picture.clone().filter(|_| resp.double_clicked()) {
+            self.sel = Selection::caret(Position::new(id.clone(), 0));
+            self.open = Some(OpenObject::Picture(id));
+        } else if resp.double_clicked()
             && let Some(p) = resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p)))
         {
             let object = resp.interact_pointer_pos().and_then(|p| self.object_at(doc, to_content(p)));
@@ -841,12 +886,12 @@ impl Canvas {
             self.drag_anchor = None;
         }
         if resp.hovered() {
-            ui.ctx().set_cursor_icon(egui::CursorIcon::Text);
+            ui.ctx().set_cursor_icon(if on_picture.is_some() { egui::CursorIcon::Default } else { egui::CursorIcon::Text });
         }
     }
 
     /// Editing keys. True if the document changed.
-    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64, pasted: &mut Option<Pasted>) -> bool {
+    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64, out: &mut CanvasOutput) -> bool {
         let events = ui.input(|i| i.events.clone());
         let mut changed = false;
         for ev in events {
@@ -884,12 +929,12 @@ impl Canvas {
                             if let Ok(s) = table::insert_table(session, &self.sel, &rows, true, now_ms) {
                                 self.after_edit(s);
                                 changed = true;
-                                *pasted = Some(Pasted::Table(t));
+                                out.pasted = Some(Pasted::Table(t));
                                 continue;
                             }
                         }
-                        table::Pasted::TooBig => *pasted = Some(Pasted::TooBig),
-                        table::Pasted::Broken => *pasted = Some(Pasted::Broken),
+                        table::Pasted::TooBig => out.pasted = Some(Pasted::TooBig),
+                        table::Pasted::Broken => out.pasted = Some(Pasted::Broken),
                         table::Pasted::Text => {}
                     }
                     let marks = self.typing_marks(session.doc());
@@ -898,13 +943,14 @@ impl Canvas {
                         changed = true;
                     }
                 }
+                egui::Event::PasteImage(image) => out.image = Some(image),
                 egui::Event::Copy => {
-                    if !self.sel.is_caret() {
+                    if self.has_selection(session.doc()) {
                         self.copy(ui.ctx(), session.doc());
                     }
                 }
                 egui::Event::Cut => {
-                    if !self.sel.is_caret() {
+                    if self.has_selection(session.doc()) {
                         self.copy(ui.ctx(), session.doc());
                         if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
                             self.after_edit(s);
@@ -926,6 +972,11 @@ impl Canvas {
         changed
     }
 
+    /// Whether something that can be copied or cut is selected (including a single picture).
+    pub fn has_selection(&self, doc: &Document) -> bool {
+        !self.sel.is_caret() || self.selected_picture(doc).is_some()
+    }
+
     fn after_edit(&mut self, s: Selection) {
         self.sel = s;
         self.pending_marks = None;
@@ -944,7 +995,28 @@ impl Canvas {
         let doc = session.doc();
         let ext = m.shift;
         let word = m.command;
+        let on_picture = self.selected_picture(doc).map(|b| b.id.clone());
         let r = match key {
+            // Deselect the picture and go to the paragraph below (or else to the end of the paragraph above)
+            K::Escape if on_picture.is_some() => {
+                let is_text = |p: &Position| doc.block(&p.block).is_some_and(|b| b.picture().is_none());
+                let near = [true, false].map(|fwd| step(doc, &self.sel.focus, fwd, false));
+                if let Some(p) = near.into_iter().find(is_text) {
+                    self.move_to(p, false);
+                }
+                self.preferred_x = None;
+                return false;
+            }
+            K::ArrowUp | K::ArrowDown if on_picture.is_some() && !ext => {
+                let x = *self.preferred_x.get_or_insert(self.geom_of(&self.sel.focus.block).map_or(0.0, |g| g.x));
+                if let Some(p) = self.beyond(doc, &self.sel.focus, x, key == K::ArrowDown) {
+                    self.move_to(p, false);
+                }
+                return false;
+            }
+            K::Home | K::End if on_picture.is_some() && !m.command => return false,
+            // Do not type an indent below the picture
+            K::Tab if on_picture.is_some() => return false,
             K::Backspace => Some(edit::backspace(session, &self.sel, now_ms)),
             K::Delete => Some(edit::delete_forward(session, &self.sel, now_ms)),
             K::Enter if !m.command && !m.shift && self.selected_math(doc).is_some() => {
@@ -985,9 +1057,11 @@ impl Canvas {
                     return false;
                 };
                 let x = *self.preferred_x.get_or_insert(cr.left());
+                // Do not take the height of a picture as one line
+                let line = cr.height().min(48.0 * self.zoom);
                 let dy = match key {
-                    K::ArrowUp => -(cr.height() * 0.5 + 2.0),
-                    K::ArrowDown => cr.height() * 1.5 + 2.0,
+                    K::ArrowUp => -(line * 0.5 + 2.0),
+                    K::ArrowDown => cr.height() + line * 0.5 + 2.0,
                     K::PageUp => -self.viewport_h * 0.9,
                     _ => self.viewport_h * 0.9,
                 };
@@ -1155,12 +1229,17 @@ impl Canvas {
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, TABLE_RULE), egui::StrokeKind::Middle);
             }
         }
+        let ends = self.sel.clone();
+        self.paint_pictures(ui, doc, vp, |id| !ends.is_caret() && doc.index_of(id).is_some_and(|i| (i_s..=i_e).contains(&i)));
         let mut numbering: Vec<u32> = Vec::new();
         for (bi, g) in self.geom.iter().enumerate() {
             let block = &doc.blocks()[bi];
             // Numbers of ordered lists count invisible places too
             let label = list_label(block.kind(), &mut numbering);
             if g.top + g.height < vp.top() - 50.0 || g.top > vp.bottom() + 50.0 {
+                continue;
+            }
+            if block.picture().is_some() && self.composition.block.as_ref() != Some(&g.id) {
                 continue;
             }
             let Some(c) = self.cache.get(&g.id) else {
@@ -1279,7 +1358,8 @@ impl Canvas {
             let r = cr.translate(o);
             self.caret_rect = Some(r);
             let t = ui.input(|i| i.time);
-            if self.focused && (t * 2.0) as i64 % 2 == 0 {
+            let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(|b| b.picture().is_some());
+            if self.focused && !on_picture && (t * 2.0) as i64 % 2 == 0 {
                 painter.rect_filled(
                     Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
                     0.0,
