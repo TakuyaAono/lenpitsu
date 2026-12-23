@@ -63,6 +63,23 @@ pub struct Sample {
     pub rgba: Vec<u8>,
 }
 
+impl Sample {
+    /// From a PNG image.
+    pub fn from_png(data: &[u8]) -> Option<Self> {
+        let map = pw_page::decode_png(data)?;
+        Some(Sample { size: [map.width() as usize, map.height() as usize], rgba: map.take() })
+    }
+}
+
+/// Whether these are the contents of a font file (readable and with names). Returns the names of the fonts in
+/// the file.
+pub fn names_in_file(data: &[u8]) -> Vec<String> {
+    // A .ttc contains two or more
+    let mut out: Vec<String> = (0..64).map_while(|i| pw_page::Face::new(data, i)).filter_map(|f| f.family_name()).collect();
+    out.dedup();
+    out
+}
+
 impl Loaded {
     /// Draws `text` in this font. `size` is the character size (pixels).
     pub fn sample(&self, text: &str, size: f32) -> Option<Sample> {
@@ -101,14 +118,26 @@ pub fn book() -> Arc<FontBook> {
     if let Some(b) = &*slot {
         return b.clone();
     }
+    let b = Arc::new(load());
+    *slot = Some(b.clone());
+    b
+}
+
+/// Reloads after fonts were added or removed. The list is swapped only after everything has been examined, so
+/// calling it from a background thread does not block the UI.
+pub fn reload() {
+    let b = Arc::new(load());
+    b.families();
+    *BOOK.write().unwrap_or_else(|e| e.into_inner()) = Some(b);
+}
+
+fn load() -> FontBook {
     let added = ADDED.read().unwrap_or_else(|e| e.into_inner()).clone();
     let mut sys = SystemFonts::load();
     if let Some(d) = &added {
         sys.add_dir(d);
     }
-    let b = Arc::new(FontBook { sys, added, loaded: Default::default(), fallback: Default::default(), families: OnceLock::new() });
-    *slot = Some(b.clone());
-    b
+    FontBook { sys, added, loaded: Default::default(), fallback: Default::default(), families: OnceLock::new() }
 }
 
 impl FontBook {

@@ -466,6 +466,30 @@ fn font_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     save(&mut h, dir, &format!("{lang}-font-base-list{suffix}.png"));
 }
 
+/// The "Add fonts" window. Downloaded fonts are dummy files; progress and failure are samples.
+fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let root = std::env::temp_dir().join(format!("pw-font-shots-{}", std::process::id()));
+    let fonts = root.join("fonts");
+    std::fs::create_dir_all(fonts.join("shippori-mincho")).unwrap();
+    for f in ["ShipporiMincho-Regular.ttf", "ShipporiMincho-Bold.ttf"] {
+        std::fs::write(fonts.join("shippori-mincho").join(f), b"x").unwrap();
+    }
+    let mut a = App::new(sample_document(), None);
+    a.set_font_dir(Some(fonts));
+    a.fake_font_get("zen-old-mincho", "zen-maru-gothic");
+    a.open_font_get();
+    let mut h = harness(a, scale);
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-font-get{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-font-get-small.png"));
+    }
+    h.state_mut().set_font_dir(None);
+    std::fs::remove_dir_all(&root).unwrap();
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -497,6 +521,7 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("fonts") {
                 font_shots(&dir, lang, scale, suffix);
+                font_get_shot(&dir, lang, scale, suffix);
             }
             if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts")) {
                 continue;

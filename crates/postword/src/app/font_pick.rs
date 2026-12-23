@@ -132,13 +132,17 @@ impl App {
         all.extend(font_list::sections(on, |f| f.japanese || f.latin, note));
         drop(book);
         let anchor = self.ribbon.font_field_rect().unwrap_or(Rect::from_min_size(pos2(10.0, 146.0), vec2(1.0, 1.0)));
-        match list.popup(ctx, "pw-font-picker", anchor, &all, None) {
+        match list.popup(ctx, "pw-font-picker", anchor, &all, Some(&t!("font-add"))) {
             None => {
                 self.font_picker = Some(list);
                 return;
             }
             Some(Outcome::Pick(font)) => self.set_selected_font(font.as_deref()),
-            Some(Outcome::Footer | Outcome::Close) => {}
+            Some(Outcome::Footer) => {
+                self.open_font_get();
+                return;
+            }
+            Some(Outcome::Close) => {}
         }
         // Closing returns to the text, and typing can continue with the same selection
         self.canvas.focus();

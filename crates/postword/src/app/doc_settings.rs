@@ -220,6 +220,7 @@ impl App {
         let mode = self.session.doc().mode;
         // The name shown faintly in the box when the title is empty (the file name)
         let hint = self.title.clone();
+        let mut add_fonts = false;
         let mut lists = std::mem::take(&mut self.doc_font_lists);
         let out = show(ctx, &d, |ui, _| {
             let names = [t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
@@ -229,13 +230,18 @@ impl App {
                 Tab::Page => page_tab(ui, &mut draft, mode),
                 Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
-                Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| fonts_tab(ui, &mut draft.fonts, &mut lists)),
+                Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| {
+                    add_fonts = fonts_tab(ui, &mut draft.fonts, &mut lists);
+                }),
             });
             if let Some(i) = picked {
                 lists = [None, None];
                 draft.tab = TABS[i];
             }
         });
+        if add_fonts {
+            self.open_font_get();
+        }
         // Also look at a language tag edited in the same frame (when confirmed with Enter)
         if out.button == Some(0) && pw_i18n::normalize_tag(&draft.language).is_some() {
             self.apply_doc_settings(&draft);
@@ -472,9 +478,19 @@ fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
 }
 
 /// Base fonts. `lists` are the open lists (body, headings).
-fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, lists: &mut [Option<FontList>; 2]) {
+fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, lists: &mut [Option<FontList>; 2]) -> bool {
     let book = pw_export::fonts::book();
-    ui.label(theme::body(t!("doc-fonts-intro")));
+    let mut add = false;
+    ui.horizontal(|ui| {
+        let text = t!("font-add");
+        let w = ui.available_width() - widgets::button_width(ui, ButtonKind::Normal, &text) - 12.0;
+        ui.vertical(|ui| {
+            ui.set_width(w);
+            ui.add_space(6.0);
+            ui.add(egui::Label::new(theme::body(t!("doc-fonts-intro"))).wrap());
+        });
+        add = widgets::button(ui, ButtonKind::Normal, &text).clicked();
+    });
     ui.add_space(12.0);
     let col = (ui.available_width() - 12.0) / 2.0;
     let auto = BaseFonts::default();
@@ -527,4 +543,5 @@ fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, lists: &mut [Option<FontList>
             font_list::paint_sample(&p, l, &text, size, rect.min + vec2(20.0, y));
         }
     }
+    add
 }

@@ -317,7 +317,11 @@ impl App {
     }
 
     fn file_dialog(&self, filter: String, extension: &str) -> rfd::FileDialog {
-        let d = rfd::FileDialog::new().add_filter(filter, &[extension]);
+        self.file_dialog_for(filter, &[extension])
+    }
+
+    pub(super) fn file_dialog_for(&self, filter: String, extensions: &[&str]) -> rfd::FileDialog {
+        let d = rfd::FileDialog::new().add_filter(filter, extensions);
         #[cfg(windows)]
         let d = match self.hwnd {
             Some(h) => d.set_parent(&Parent(h)),

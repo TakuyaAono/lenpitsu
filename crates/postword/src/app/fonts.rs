@@ -46,6 +46,9 @@ pub fn added_dir() -> Option<std::path::PathBuf> {
 /// Makes added fonts available, and looks up the font list in the background (so that opening the list does
 /// not make the user wait).
 pub fn prepare() {
+    if let Some(d) = added_dir() {
+        crate::font_store::clean(&d);
+    }
     fonts::set_added_dir(added_dir());
     std::thread::spawn(|| {
         fonts::book().families();

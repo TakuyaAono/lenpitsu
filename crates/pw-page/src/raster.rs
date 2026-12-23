@@ -121,3 +121,8 @@ pub fn render_page(doc: &Document, page: usize, dpi: f32) -> Option<Pixmap> {
 pub fn render_png(doc: &Document, page: usize, dpi: f32) -> Option<Vec<u8>> {
     render_page(doc, page, dpi)?.encode_png().ok()
 }
+
+/// Reads PNG.
+pub fn decode_png(data: &[u8]) -> Option<Pixmap> {
+    Pixmap::decode_png(data).ok()
+}

@@ -18,6 +18,7 @@ pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
+mod font_get;
 mod font_list;
 mod font_panel;
 mod font_pick;
@@ -68,6 +69,10 @@ pub struct App {
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
     font_panel: Option<font_panel::FontPanel>,
+    /// The "Add fonts" window and downloads in progress.
+    font_get: font_get::FontGet,
+    /// Location of added fonts.
+    font_dir: Option<PathBuf>,
     /// Notice about fonts not on this PC.
     font_notice: Option<font_use::Used>,
     /// The font list open in the document settings (body, headings).
@@ -190,6 +195,8 @@ impl App {
             table_picker: None,
             font_picker: None,
             font_panel: None,
+            font_get: Default::default(),
+            font_dir: fonts::added_dir(),
             font_notice: None,
             doc_font_lists: [None, None],
             math: None,
@@ -439,7 +446,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -686,6 +693,7 @@ impl App {
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
+        self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.overwrite_window(ui.ctx());

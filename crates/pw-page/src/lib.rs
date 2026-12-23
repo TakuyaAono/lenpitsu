@@ -18,7 +18,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 pub use pdf::write_pdf;
-pub use raster::{render_line, render_page, render_png};
+pub use raster::{decode_png, render_line, render_page, render_png};
 pub use xhtml::{EpubFont, FontEmbedding, epub_fonts, font_file, local_names, to_frame_pages};
 
 /// A font used in the document.
@@ -113,6 +113,12 @@ impl<'a> Face<'a> {
     /// Whether it has an OpenType MATH table.
     pub fn has_math(&self) -> bool {
         self.font.math().is_ok()
+    }
+
+    /// Family name of the font (name ID 16 of the name table, or else 1).
+    pub fn family_name(&self) -> Option<String> {
+        use skrifa::string::StringId;
+        [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].into_iter().find_map(|id| self.names(id).into_iter().next())
     }
 
     /// Names in the name table (all languages, in table order).
