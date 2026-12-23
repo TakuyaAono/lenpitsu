@@ -19,6 +19,8 @@ pub struct SystemFont {
     pub index: u32,
     /// The family name under which it was found.
     pub family: String,
+    /// Weight of the face (400 is regular, 700 bold).
+    pub weight: u16,
 }
 
 impl SystemFont {
@@ -54,6 +56,26 @@ impl SystemFonts {
             let _ = db.load_font_file(p);
         }
         Self { db }
+    }
+
+    /// Also reads the location of fonts added to Lenpitsu.
+    pub fn add_dir(&mut self, dir: &std::path::Path) {
+        self.db.load_fonts_dir(dir);
+    }
+
+    /// List of faces (their family names, file).
+    pub fn faces(&self) -> impl Iterator<Item = (Vec<String>, SystemFont)> {
+        self.db.faces().filter_map(|i| {
+            let names: Vec<String> = i.families.iter().map(|(n, _)| n.clone()).collect();
+            let f = self.to_system_font(i.id, names.first()?)?;
+            Some((names, f))
+        })
+    }
+
+    /// Examines the data of a face without reading all of it.
+    pub fn with_face<T>(&self, f: &SystemFont, look: impl FnOnce(&crate::Face<'_>) -> T) -> Option<T> {
+        let id = self.db.faces().find(|i| i.index == f.index && matches!(&i.source, fontdb::Source::File(p) if *p == f.path))?.id;
+        self.db.with_face_data(id, |data, index| crate::Face::new(data, index).map(|f| look(&f)))?
     }
 
     /// Number of faces.
@@ -123,7 +145,7 @@ impl SystemFonts {
             // The memmap feature is not used, so SharedFile never comes. Binary is loaded data without a file
             _ => return None,
         };
-        Some(SystemFont { path, index: info.index, family: family.to_string() })
+        Some(SystemFont { path, index: info.index, family: family.to_string(), weight: info.weight.0 })
     }
 }
 

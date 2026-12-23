@@ -34,8 +34,8 @@ pub fn clamp_sel(doc: &Document, s: &Selection) -> Selection {
     }
 }
 
-/// Marks to apply to the next character typed at the caret (those of the preceding character; links are not
-/// carried over).
+/// Marks to apply to the next character typed at the caret (those of the preceding character; links, furigana
+/// and math are not carried over).
 pub fn marks_at(doc: &Document, p: &Position) -> Vec<MarkKind> {
     let Some(b) = doc.block(&p.block) else {
         return Vec::new();
@@ -50,7 +50,7 @@ pub fn marks_at(doc: &Document, p: &Position) -> Vec<MarkKind> {
     b.marks()
         .kinds_at(at)
         .into_iter()
-        .filter(|k| !matches!(k, MarkKind::Link(_)))
+        .filter(MarkKind::is_inherited)
         .collect()
 }
 
@@ -70,9 +70,65 @@ pub fn selected_text(doc: &Document, sel: &Selection) -> String {
             let same_row = matches!(cells, (Some(a), Some(c)) if a.table == c.table && a.row == c.row && a.col != c.col);
             out.push(if same_row { '\t' } else { '\n' });
         }
-        out.push_str(text::slice(b.text(), from..to).unwrap_or(""));
+        let part = text::slice(b.text(), from..to).unwrap_or("");
+        if part.contains(pw_model::OBJECT) {
+            // Math goes to other apps as LaTeX text
+            for (k, g) in text::graphemes(part).into_iter().enumerate() {
+                match b.math_at(from + k) {
+                    Some((latex, true)) => out.push_str(&format!("$${latex}$$")),
+                    Some((latex, false)) => out.push_str(&format!("${latex}$")),
+                    None => out.push_str(g),
+                }
+            }
+        } else {
+            out.push_str(part);
+        }
     }
     out
+}
+
+/// A copy of the selection (including marks, math and furigana). Empty when table cells are involved (only
+/// the text is copied). Furigana cut at an end is removed, so that the reading does not stay on the remaining
+/// base characters.
+pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
+    let (s, e) = ordered(doc, sel);
+    let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
+        return Vec::new();
+    };
+    let blocks = &doc.blocks()[i0..=i1];
+    if blocks.iter().any(|b| b.kind().cell().is_some()) && i0 != i1 {
+        return Vec::new();
+    }
+    let part = |(i, b): (usize, &Block)| {
+        let from = if i == 0 { s.offset } else { 0 };
+        let to = if i0 + i == i1 { e.offset } else { b.len() };
+        let marks = b.marks().iter().filter_map(|m| {
+            let r = m.range.start.max(from)..m.range.end.min(to);
+            let cut = matches!(m.kind, MarkKind::Ruby { .. }) && r != m.range;
+            (r.start < r.end && !cut).then(|| Mark::new(m.kind.clone(), r.start - from..r.end - from))
+        });
+        Block::new(b.id.clone(), b.attrs.clone(), text::slice(b.text(), from..to).unwrap_or("")).with_marks(marks)
+    };
+    blocks.iter().enumerate().map(part).collect()
+}
+
+/// Inserts what [`copy_blocks`] copied (replacing the selection). From the 2nd paragraph on, the kind is
+/// copied too.
+pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], now_ms: u64) -> Result<Selection, ModelError> {
+    let lines = blocks.iter().enumerate().map(|(i, b)| Line {
+        text: b.text().to_string(),
+        marks: b.marks().iter().cloned().collect(),
+        kind: (i > 0).then_some(b.kind()),
+    });
+    insert_lines(session, sel, lines.collect(), Coalesce::Never, now_ms)
+}
+
+/// One paragraph to insert.
+struct Line {
+    text: String,
+    marks: Vec<Mark>,
+    /// Kind of the new paragraph (`None` follows the current paragraph).
+    kind: Option<BlockKind>,
 }
 
 /// Ops that delete the selection (empty if nothing is selected). Also returns the caret position after
@@ -188,80 +244,92 @@ pub fn insert_text(
     marks: &[MarkKind],
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
-    let s = s.replace("\r\n", "\n").replace('\r', "\n");
+    let mut s = s.replace("\r\n", "\n").replace('\r', "\n");
+    // Do not insert a U+FFFC without content (such as the trace of a picture from another app)
+    if !marks.iter().any(MarkKind::is_object) {
+        s.retain(|c| c != pw_model::OBJECT);
+    }
+    let lines: Vec<Line> = s
+        .split('\n')
+        .map(|l| {
+            // Decide the ranges of marks by the character count after removing characters that cannot go into
+            // the text (control characters)
+            let text: String = l.chars().filter(|c| *c == '\t' || !c.is_ascii_control()).collect();
+            let n = text::grapheme_len(&text);
+            Line { text, marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(), kind: None }
+        })
+        .collect();
+    let coalesce = if sel.is_caret() && lines.len() == 1 { Coalesce::Typing } else { Coalesce::Never };
+    insert_lines(session, sel, lines, coalesce, now_ms)
+}
+
+/// Inserts a sequence of paragraphs (the first into the current paragraph, the rest as new paragraphs).
+fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coalesce: Coalesce, now_ms: u64) -> Result<Selection, ModelError> {
     let doc = session.doc();
     let (mut ops, at) = delete_range_ops(doc, sel)?;
-    let lines: Vec<&str> = s.split('\n').collect();
-    let coalesce = if ops.is_empty() && lines.len() == 1 {
-        Coalesce::Typing
-    } else {
-        Coalesce::Never
-    };
-    if lines.len() == 1 {
-        let n = text::grapheme_len(&s);
-        ops.push(doc.insert_text_op(&at.block, at.offset, &s, marks));
-        let after = Selection::caret(Position::new(at.block.clone(), at.offset + n));
-        return commit(session, sel, ops, after, coalesce, now_ms);
-    }
-    // Several lines: the first goes into the current block, the rest into new paragraphs. What followed in
-    // the original block goes to the end of the last paragraph
-    let (block_after_delete, tail_text, tail_marks) = {
-        // Compute the state of the block after the range is deleted
-        let mut scratch = session.doc().clone();
+    // Compute the state of the block after the range is deleted
+    let mut left = doc.block(&at.block).ok_or(ModelError::NoBlock(at.block.clone()))?.clone();
+    if !ops.is_empty() {
+        let mut scratch = doc.clone();
         let mut tx = Transaction::user();
         tx.ops = ops.clone();
         scratch.apply(tx)?;
-        let b = scratch
-            .block(&at.block)
-            .ok_or(ModelError::NoBlock(at.block.clone()))?
-            .clone();
-        let tail = text::slice(b.text(), at.offset..b.len()).unwrap_or("").to_string();
-        let tm = b.marks().slice(at.offset..b.len());
-        (b, tail, tm)
+        left = scratch.block(&at.block).ok_or(ModelError::NoBlock(at.block.clone()))?.clone();
+    }
+    // Characters inserted inside a furigana range belong to it (those inserted at its ends do not)
+    let inside = |l: &Line| -> Vec<Mark> {
+        let n = text::grapheme_len(&l.text);
+        let ruby = |m: &&Mark| matches!(m.kind, MarkKind::Ruby { .. });
+        let around = left.marks().iter().filter(ruby).find(|m| m.range.start < at.offset && at.offset < m.range.end);
+        let own = l.marks.iter().filter(|m| around.is_none() || !ruby(m)).cloned();
+        own.chain(around.map(|m| Mark::new(m.kind.clone(), 0..n))).collect()
     };
+    if let [l] = &lines[..] {
+        let n = text::grapheme_len(&l.text);
+        if n > 0 {
+            ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: l.text.clone(), marks: inside(l) });
+        }
+        let after = Selection::caret(Position::new(at.block.clone(), at.offset + n));
+        return commit(session, sel, ops, after, coalesce, now_ms);
+    }
+    // Several paragraphs: what followed in the original block goes to the end of the last paragraph
+    let tail_text = text::slice(left.text(), at.offset..left.len()).unwrap_or("").to_string();
+    let tail_marks = left.marks().slice(at.offset..left.len());
     if !tail_text.is_empty() {
         ops.push(Op::DeleteText {
             block: at.block.clone(),
-            range: at.offset..block_after_delete.len(),
+            range: at.offset..left.len(),
             text: tail_text.clone(),
             marks: tail_marks.clone(),
         });
     }
-    let doc = session.doc();
-    ops.push(doc.insert_text_op(&at.block, at.offset, lines[0], marks));
+    let first = &lines[0];
+    if !first.text.is_empty() {
+        ops.push(Op::InsertText { block: at.block.clone(), at: at.offset, text: first.text.clone(), marks: first.marks.clone() });
+    }
     let mut prev = at.block.clone();
     let mut caret = Position::new(at.block.clone(), 0);
-    let n_lines = lines.len();
-    for (i, line) in lines.iter().enumerate().skip(1) {
-        let attrs = next_attrs(&block_after_delete.attrs);
-        let n = text::grapheme_len(line);
-        let mut nb = session.doc_for_ops().new_block(attrs, line);
-        let mut ms: Vec<Mark> = marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect();
-        if i == n_lines - 1 && !tail_text.is_empty() {
-            nb = Block::new(nb.id.clone(), nb.attrs.clone(), &format!("{line}{tail_text}"));
-            ms.extend(
-                tail_marks
-                    .iter()
-                    .map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)),
-            );
+    let last = lines.len() - 1;
+    for (i, line) in lines.into_iter().enumerate().skip(1) {
+        let mut attrs = next_attrs(&left.attrs);
+        // In a table cell, it stays a paragraph of the cell
+        if let Some(k) = line.kind.filter(|_| attrs.kind.cell().is_none()) {
+            attrs.kind = k;
         }
-        let nb = nb.with_marks(ms);
+        let n = text::grapheme_len(&line.text);
+        let mut marks = line.marks;
+        let mut t = line.text;
+        if i == last {
+            t.push_str(&tail_text);
+            marks.extend(tail_marks.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
+        }
+        let nb = session.doc_for_ops().new_block(attrs, &t).with_marks(marks);
         let id = nb.id.clone();
-        ops.push(Op::InsertBlock {
-            after: Some(prev),
-            block: nb,
-        });
+        ops.push(Op::InsertBlock { after: Some(prev), block: nb });
         prev = id.clone();
         caret = Position::new(id, n);
     }
-    commit(
-        session,
-        sel,
-        ops,
-        Selection::caret(caret),
-        Coalesce::Never,
-        now_ms,
-    )
+    commit(session, sel, ops, Selection::caret(caret), Coalesce::Never, now_ms)
 }
 
 /// Attributes of the second paragraph after a split (body text after a heading; lists continue).
@@ -661,7 +729,18 @@ pub fn sync_block_text(
         Coalesce::Never
     };
     if !ins.is_empty() {
-        ops.push(doc.insert_text_op(id, pre, &ins, marks));
+        let mut op = doc.insert_text_op(id, pre, &ins, marks);
+        // When a reconversion spanned math, attach the math of the deleted range again in order
+        if let Op::InsertText { marks, .. } = &mut op {
+            let is = |g: &&str| g.starts_with(pw_model::OBJECT);
+            let old = (pre..old_g.len() - suf).filter(|i| is(&old_g[*i]));
+            let new = (0..new_g.len() - suf - pre).filter(|i| is(&new_g[pre + i]));
+            for (o, n) in old.zip(new) {
+                let kinds = b.marks().kinds_at(o).into_iter().filter(MarkKind::is_object);
+                marks.extend(kinds.map(|k| Mark::new(k, n..n + 1)));
+            }
+        }
+        ops.push(op);
     }
     let after = sel_after(&new_text);
     commit(session, sel_before, ops, after, coalesce, now_ms).map(Some)
@@ -693,6 +772,63 @@ mod tests {
 
     fn pos(s: &Session, i: usize, o: usize) -> Position {
         Position::new(s.doc().blocks()[i].id.clone(), o)
+    }
+
+    /// A document of one paragraph with `$…$` and furigana.
+    fn rich(src: &str) -> Session {
+        let mut s = session(&[""]);
+        let (t, marks) = pw_model::read_source(src);
+        let id = s.doc().blocks()[0].id.clone();
+        s.commit(Transaction { ops: vec![Op::InsertText { block: id, at: 0, text: t, marks }], ..Transaction::user() }, Coalesce::Never, 0).unwrap();
+        s
+    }
+
+    #[test]
+    fn copies_and_pastes_formulas_and_readings() {
+        let mut s = rich("<ruby>漢字<rt>かんじ</rt></ruby>と$x^2$です");
+        let all = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 0, 6) };
+        assert_eq!(selected_text(s.doc(), &all), "漢字と$x^2$です");
+        let copied = copy_blocks(s.doc(), &all);
+        // Furigana cut partway is not copied
+        let part = copy_blocks(s.doc(), &Selection { anchor: pos(&s, 0, 1), focus: pos(&s, 0, 4) });
+        assert_eq!(part[0].source(), "字と$x^2$");
+        let end = Selection::caret(pos(&s, 0, 6));
+        let after = insert_blocks(&mut s, &end, &copied, 0).unwrap();
+        assert_eq!(after.focus.offset, 12);
+        let one = "<ruby>漢字<rt>かんじ</rt></ruby>と$x^2$です";
+        assert_eq!(s.doc().blocks()[0].source(), format!("{one}{one}"));
+        // It survives both splitting and joining
+        let at = Selection::caret(pos(&s, 0, 6));
+        let sel = split(&mut s, &at, 0).unwrap();
+        assert_eq!(s.doc().blocks()[1].source(), one);
+        backspace(&mut s, &sel, 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].source(), format!("{one}{one}"));
+    }
+
+    #[test]
+    fn typing_next_to_a_formula_or_a_reading_does_not_extend_it() {
+        let mut s = rich("<ruby>漢字<rt>かんじ</rt></ruby>$x$");
+        for at in [3, 2] {
+            let sel = Selection::caret(pos(&s, 0, at));
+            let marks = marks_at(s.doc(), &sel.focus);
+            insert_text(&mut s, &sel, "あ", &marks, 0).unwrap();
+        }
+        assert_eq!(s.doc().blocks()[0].source(), "<ruby>漢字<rt>かんじ</rt></ruby>あ$x$あ");
+        // U+FFFC and control characters from outside are not inserted
+        let sel = Selection::caret(pos(&s, 0, 5));
+        let after = insert_text(&mut s, &sel, "い\u{FFFC}\u{1}う", &[MarkKind::Bold], 0).unwrap();
+        assert_eq!(after.focus.offset, 7);
+        assert_eq!(s.doc().blocks()[0].text(), "漢字あ\u{FFFC}あいう");
+    }
+
+    #[test]
+    fn converting_again_over_a_formula_keeps_it() {
+        let mut s = rich("あ$x$い");
+        let id = s.doc().blocks()[0].id.clone();
+        let sel = Selection::caret(pos(&s, 0, 3));
+        let end = sel.clone();
+        sync_block_text(&mut s, &id, "亜\u{FFFC}胃", &[], &sel, |_| end, 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].source(), "亜$x$胃");
     }
 
     #[test]

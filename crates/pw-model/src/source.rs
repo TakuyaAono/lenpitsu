@@ -1,0 +1,262 @@
+//! Text containing math and furigana, written with characters only (used for exchanges with the AI and for
+//! showing diffs).
+//!
+//! - Math within a sentence is `$LaTeX$`, and display math is `$$LaTeX$$`
+//! - Furigana is `<ruby>base characters<rt>reading</rt></ruby>` (for one character at a time, they are lined
+//!   up in one `ruby`)
+//! - `\` is put before `$` or `<ruby>` in the text only when it would otherwise be read as math or furigana
+
+use std::ops::Range;
+
+use crate::marks::{Mark, MarkKind, OBJECT};
+use crate::{Block, text};
+
+/// Text written with characters only, and how it corresponds to the original characters.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Source {
+    pub text: String,
+    /// For each original character (grapheme), its range in `text` (graphemes).
+    spans: Vec<Range<usize>>,
+}
+
+impl Source {
+    pub fn of(b: &Block) -> Self {
+        let plain = Self::write(b, false);
+        if b.is_plain() && !b.text().contains(['$', '<']) {
+            return plain;
+        }
+        let (t, m) = read_source(&plain.text);
+        let content: Vec<Mark> = b.marks().iter().filter(|m| m.kind.is_content()).cloned().collect();
+        if t == b.text() && same_content(&m, &content) { plain } else { Self::write(b, true) }
+    }
+
+    fn write(b: &Block, escape: bool) -> Self {
+        let g = text::graphemes(b.text());
+        let marks: Vec<&Mark> = b.marks().iter().filter(|m| m.kind.is_content()).collect();
+        let mut s = Self::default();
+        let mut n = 0;
+        let mut in_ruby = false;
+        for (i, c) in g.iter().enumerate() {
+            let math = marks.iter().find(|m| m.range.contains(&i) && m.kind.is_object());
+            let ruby = marks.iter().find(|m| m.range.contains(&i) && !m.kind.is_object());
+            let mut w = String::new();
+            if ruby.is_some_and(|m| m.range.start == i) && !in_ruby {
+                w.push_str("<ruby>");
+                in_ruby = true;
+            }
+            match math.map(|m| &m.kind) {
+                Some(MarkKind::Math { latex, display }) => {
+                    let q = if *display { "$$" } else { "$" };
+                    // `$2x$3` cannot be told from prices, so wrap the formula in braces (its meaning does not
+                    // change)
+                    let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+                    let next = g.get(i + 1).and_then(|c| c.chars().next());
+                    if !display && digit(latex.chars().next()) && digit(next) {
+                        w.push_str(&format!("${{{latex}}}$"));
+                    } else {
+                        w.push_str(&format!("{q}{latex}{q}"));
+                    }
+                }
+                _ => {
+                    if escape && (*c == "$" || (*c == "<" && g[i..].concat().starts_with("<ruby>"))) {
+                        w.push('\\');
+                    }
+                    w.push_str(c);
+                }
+            }
+            if let Some(m) = ruby.filter(|m| m.range.end == i + 1)
+                && let MarkKind::Ruby { text, .. } = &m.kind
+            {
+                w.push_str(&format!("<rt>{text}</rt>"));
+                // If the next character has furigana too, continue in the same ruby
+                if !marks.iter().any(|m| matches!(m.kind, MarkKind::Ruby { .. }) && m.range.start == i + 1) {
+                    w.push_str("</ruby>");
+                    in_ruby = false;
+                }
+            }
+            s.text.push_str(&w);
+            // Additions never join the preceding character (only ASCII is added), but count again to be sure
+            let end = n + text::grapheme_len(&w);
+            s.spans.push(n..end);
+            n = end;
+        }
+        s
+    }
+
+    /// The range of original characters that a range in `text` touches.
+    pub fn to_block(&self, r: &Range<usize>) -> Range<usize> {
+        let hit = |s: &Range<usize>| s.start < r.end && r.start < s.end;
+        let Some(a) = self.spans.iter().position(hit) else {
+            let at = self.spans.iter().take_while(|s| s.end <= r.start).count();
+            return at..at;
+        };
+        let z = self.spans.iter().rposition(hit).unwrap_or(a);
+        a..z + 1
+    }
+}
+
+fn same_content(a: &[Mark], b: &[Mark]) -> bool {
+    let set = |m: &[Mark]| crate::MarkSet::from_marks(m.iter().cloned().map(|mut m| {
+        if let MarkKind::Ruby { alt, .. } = &mut m.kind {
+            *alt = m.range.start % 2 == 1;
+        }
+        m
+    }));
+    set(a) == set(b)
+}
+
+/// Reads text written with characters only. Returns the original text (math as [`OBJECT`]) and the marks for
+/// math and furigana.
+pub fn read_source(s: &str) -> (String, Vec<Mark>) {
+    let mut out = String::new();
+    let mut marks: Vec<Mark> = Vec::new();
+    let mut i = 0;
+    while i < s.len() {
+        let rest = &s[i..];
+        if let Some(r) = rest.strip_prefix('\\')
+            && (r.starts_with('$') || r.starts_with("<ruby>"))
+        {
+            out.push_str(&r[..1]);
+            i += 2;
+            continue;
+        }
+        if let Some((latex, display, len)) = math(rest) {
+            let at = text::grapheme_len(&out);
+            out.push(OBJECT);
+            marks.push(Mark::new(MarkKind::math(latex, display), at..at + 1));
+            i += len;
+            continue;
+        }
+        if let Some((pairs, len)) = ruby(rest) {
+            for (base, rt) in pairs {
+                let at = text::grapheme_len(&out);
+                out.push_str(base);
+                let end = text::grapheme_len(&out);
+                if !rt.is_empty() && end > at {
+                    marks.push(ruby_mark(&marks, at..end, rt));
+                }
+            }
+            i += len;
+            continue;
+        }
+        let c = rest.chars().next().expect("残りがある");
+        out.push(c);
+        i += c.len_utf8();
+    }
+    (out, marks)
+}
+
+/// A furigana mark. If a range with the same reading touches it right before, keeps the two from being
+/// joined.
+pub fn ruby_mark(marks: &[Mark], range: Range<usize>, reading: &str) -> Mark {
+    let alt = marks
+        .iter()
+        .find_map(|m| match &m.kind {
+            MarkKind::Ruby { text, alt } if m.range.end == range.start && text == reading => Some(!alt),
+            _ => None,
+        })
+        .unwrap_or(false);
+    Mark::new(MarkKind::Ruby { text: reading.to_string(), alt }, range)
+}
+
+/// Math at the start (LaTeX, whether display math, length used). So that prices such as `$5` are not read as
+/// math, `$` with a space right inside, and math that starts with a digit and has a digit after the closing
+/// sign, are not math.
+fn math(s: &str) -> Option<(&str, bool, usize)> {
+    let display = s.starts_with("$$");
+    let q = if display { "$$" } else { "$" };
+    let body = s.strip_prefix(q)?;
+    let mut from = 0;
+    let end = loop {
+        let at = from + body[from..].find('$')?;
+        let slashes = body[..at].bytes().rev().take_while(|b| *b == b'\\').count();
+        if slashes % 2 == 0 && body[at..].starts_with(q) {
+            break at;
+        }
+        from = at + 1;
+    };
+    let latex = &body[..end];
+    if latex.trim().is_empty() || latex.contains('\n') {
+        return None;
+    }
+    if !display {
+        let after = body[end + 1..].chars().next();
+        let digit = |c: Option<char>| c.is_some_and(|c| c.is_ascii_digit());
+        if latex.starts_with(char::is_whitespace) || latex.ends_with(char::is_whitespace) || (digit(latex.chars().next()) && digit(after)) {
+            return None;
+        }
+    }
+    Some((latex.trim(), display, q.len() * 2 + end))
+}
+
+/// `<ruby>` at the start (pairs of base characters and reading, length used). Also reads the form with `<rb>`
+/// and `<rp>`.
+fn ruby(s: &str) -> Option<(Vec<(&str, &str)>, usize)> {
+    let body = s.strip_prefix("<ruby>")?;
+    let end = body.find("</ruby>")?;
+    let mut inner = &body[..end];
+    let mut out = Vec::new();
+    while let Some(a) = inner.find("<rt>") {
+        let z = a + inner[a..].find("</rt>")?;
+        let base = inner[..a].trim_end_matches("<rp>（</rp>").trim_end_matches("<rp>(</rp>");
+        let base = base.strip_prefix("<rb>").and_then(|b| b.strip_suffix("</rb>")).unwrap_or(base);
+        out.push((base, &inner[a + 4..z]));
+        inner = inner[z + 5..].trim_start_matches("<rp>）</rp>").trim_start_matches("<rp>)</rp>");
+    }
+    if !inner.is_empty() {
+        out.push((inner, ""));
+    }
+    let clean = |t: &str| !t.contains(['<', '>', '\n']);
+    (out.iter().any(|x| !x.1.is_empty()) && out.iter().all(|x| clean(x.0) && clean(x.1))).then_some((out, 6 + end + 7))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{BlockAttrs, BlockId, BlockKind};
+
+    fn block(src: &str) -> Block {
+        let (t, m) = read_source(src);
+        Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m)
+    }
+
+    #[test]
+    fn math_and_ruby_round_trip() {
+        for s in [
+            "式は $x^2$ と $$\\frac{a}{b}$$ です",
+            "$x$$y$",
+            "$x$$x$",
+            "<ruby>図書館<rt>としょかん</rt></ruby>へ",
+            "<ruby>日<rt>ひ</rt>日<rt>ひ</rt></ruby>",
+            "価格は $5 と $6",
+            "値は \\$x\\$ と書く",
+            "$x$2 倍",
+            "\\alpha はそのまま",
+            "\\<ruby>a<rt>b</rt></ruby>",
+            "普通の文",
+        ] {
+            let b = block(s);
+            assert_eq!(b.source(), s);
+        }
+        assert_eq!(block("$x^2$").text(), "\u{FFFC}");
+        assert_eq!(block("価格は $5 と $6").text(), "価格は $5 と $6");
+        assert_eq!(block("値は \\$x$ と書く").text(), "値は $x$ と書く");
+        assert_eq!(block("$$x$$").display_math(), Some("x"));
+        assert_eq!(block("<ruby><rb>山</rb><rp>（</rp><rt>やま</rt><rp>）</rp></ruby>").source(), "<ruby>山<rt>やま</rt></ruby>");
+        // A `$` without math also comes back, with an escape added where the original characters would be
+        // read as math
+        let b = Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), "\\$a$");
+        let (t, m) = read_source(&b.source());
+        assert_eq!((t.as_str(), m.len()), ("\\$a$", 0));
+    }
+
+    #[test]
+    fn positions_map_back() {
+        let b = block("あ$x^2$い<ruby>山<rt>やま</rt></ruby>");
+        let s = Source::of(&b);
+        assert_eq!(s.to_block(&(0..1)), 0..1);
+        assert_eq!(s.to_block(&(2..4)), 1..2);
+        assert_eq!(s.to_block(&(1..7)), 1..3);
+        assert_eq!(s.to_block(&(15..16)), 3..4);
+    }
+}

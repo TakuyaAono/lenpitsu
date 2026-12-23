@@ -18,6 +18,7 @@ pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
+mod fonts;
 mod recover;
 mod settings_window;
 mod table;
@@ -35,6 +36,7 @@ const OUTLINE_MAX: f32 = 220.0;
 pub struct App {
     session: Session,
     canvas: Canvas,
+    canvas_fonts: Option<fonts::Used>,
     ribbon: Ribbon,
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
@@ -152,6 +154,7 @@ impl App {
         let mut app = Self {
             session: Session::new(doc),
             canvas,
+            canvas_fonts: None,
             ribbon: Ribbon::new(),
             #[cfg(windows)]
             ime,
@@ -529,7 +532,8 @@ impl App {
                             ui.horizontal(|ui| {
                                 ui.add_space(indent);
                                 let empty = t!("outline-empty-heading");
-                                let t = if b.is_empty() { empty.as_str() } else { b.text() };
+                                let label = b.label();
+                                let t = if label.is_empty() { empty.as_str() } else { label.as_ref() };
                                 let size = if l == 1 { 13.5 } else { 12.5 };
                                 if ui
                                     .add(egui::Button::new(RichText::new(t).size(size)).frame(false))
@@ -597,6 +601,7 @@ impl App {
                     ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
                 }
                 self.canvas.set_suggestions(sug);
+                self.update_canvas_fonts();
                 let rev = self.session.doc().rev();
                 self.canvas.set_suspended(self.dialog_open() || self.table_picker.is_some());
                 let out = self.canvas.show(ui, &mut self.session, now);
@@ -665,7 +670,7 @@ impl App {
         for b in self.session.doc().blocks() {
             let BlockKind::Heading(l) = b.kind() else { continue };
             any = true;
-            let text = if b.is_empty() { t!("outline-empty-heading") } else { b.text().to_string() };
+            let text = if b.is_empty() { t!("outline-empty-heading") } else { b.label().to_string() };
             w = w.max(f32::from(l.saturating_sub(1)) * 12.0 + measure(text, if l == 1 { 13.5 } else { 12.5 }));
             if w >= OUTLINE_MAX {
                 break;
@@ -1025,7 +1030,7 @@ impl App {
                 let no_space: usize = doc
                     .blocks()
                     .iter()
-                    .map(|b| b.text().chars().filter(|c| !c.is_whitespace()).count())
+                    .map(|b| b.text().chars().filter(|c| !c.is_whitespace() && *c != pw_model::OBJECT).count())
                     .sum();
                 self.notify(t!("word-count-result", all = all, no_space = no_space, paragraphs = doc.blocks().len()));
                 return;

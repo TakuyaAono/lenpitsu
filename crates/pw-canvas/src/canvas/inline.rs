@@ -1,0 +1,411 @@
+//! Things placed within lines of text: math and furigana.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::ops::Range;
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use egui::{Color32, Mesh, Painter, Pos2, Rect, Stroke, pos2, vec2};
+use parley::{Affinity, Cursor, FontData, FontFamily, InlineBox, Layout, LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign};
+use pw_model::{MarkKind, OBJECT, text};
+use suushiki::{MathBox, MathItem};
+
+use super::{Canvas, INK, LayoutKey, block_style};
+use crate::atlas::{GlyphAtlas, Synth};
+
+/// Font data, and its number in the collection.
+pub type FontFile = (Arc<Vec<u8>>, u32);
+
+/// Fonts used on screen (the caller chooses the same ones as the layout and passes them).
+#[derive(Clone, Default)]
+pub struct CanvasFonts {
+    /// Family names for body and headings. `None` uses the default of the widget.
+    pub body: Option<String>,
+    pub heading: Option<String>,
+    /// The math font and the font for words inside math (data, and number in the collection).
+    pub math: Option<FontFile>,
+    pub math_text: Option<FontFile>,
+    /// Files of the fonts added to Lenpitsu.
+    pub added: Vec<PathBuf>,
+}
+
+impl PartialEq for CanvasFonts {
+    fn eq(&self, o: &Self) -> bool {
+        let same = |a: &Option<FontFile>, b: &Option<FontFile>| match (a, b) {
+            (Some(a), Some(b)) => Arc::ptr_eq(&a.0, &b.0) && a.1 == b.1,
+            (None, None) => true,
+            _ => false,
+        };
+        self.body == o.body && self.heading == o.heading && self.added == o.added && same(&self.math, &o.math) && same(&self.math_text, &o.math_text)
+    }
+}
+
+/// The object to edit on double-click or Enter.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum OpenObject {
+    /// Math (paragraph, and character position).
+    Math(pw_model::BlockId, usize),
+    /// Furigana (paragraph, and range of the base characters).
+    Ruby(pw_model::BlockId, Range<usize>),
+}
+
+/// The font that draws math glyphs.
+#[derive(Clone)]
+pub(super) struct MathFonts {
+    data: FontFile,
+    math: FontData,
+    text: Option<(FontFile, FontData)>,
+}
+
+fn font_data(d: &FontFile) -> FontData {
+    let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = d.0.clone();
+    FontData::new(parley::fontique::Blob::new(shared), d.1)
+}
+
+/// The drawing of an object placed in a line.
+pub(super) enum Object {
+    Math(MathBox),
+    /// Math that cannot be typeset (the LaTeX is shown as is).
+    Raw(Box<Layout<Color32>>),
+}
+
+impl Object {
+    fn size(&self) -> (f32, f32, f32) {
+        match self {
+            Object::Math(b) => (b.width, b.ascent, b.descent),
+            Object::Raw(l) => {
+                let base = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
+                (l.width(), base, l.height() - base)
+            }
+        }
+    }
+}
+
+/// One line of furigana.
+pub(super) struct Reading {
+    /// Range of the base characters (graphemes).
+    pub base: Range<usize>,
+    /// Area for the reading (the origin is the top left of the paragraph).
+    pub rect: Rect,
+    layout: Layout<Color32>,
+    /// Space added between characters, and the starting x.
+    gap: f32,
+    x: f32,
+}
+
+/// Size of furigana (relative to the base characters).
+const RUBY: f32 = 0.5;
+
+impl Canvas {
+    /// Sets the fonts used on screen. Lays out again only if they changed.
+    pub fn set_fonts(&mut self, f: CanvasFonts) {
+        if f == self.fonts {
+            return;
+        }
+        if f.added != self.fonts.added {
+            self.fcx = parley::FontContext::new();
+            for p in &f.added {
+                if let Ok(d) = std::fs::read(p) {
+                    self.fcx.collection.register_fonts(parley::fontique::Blob::from(d), None);
+                }
+            }
+        }
+        self.math = f.math.as_ref().map(|m| MathFonts {
+            data: m.clone(),
+            math: font_data(m),
+            text: f.math_text.as_ref().map(|t| (t.clone(), font_data(t))),
+        });
+        self.fonts = f;
+        self.cache.clear();
+    }
+
+    /// Family list of a paragraph (in CSS notation).
+    pub(super) fn family(&self, kind: pw_model::BlockKind) -> Cow<'static, str> {
+        let st = block_style(kind);
+        let base = if matches!(kind, pw_model::BlockKind::Heading(_)) { &self.fonts.heading } else { &self.fonts.body };
+        match base {
+            Some(f) => Cow::Owned(format!("{}, {}", quote(f), st.family)),
+            None => Cow::Borrowed(st.family),
+        }
+    }
+
+    /// Typesets math. Shrinks it if wider than `width`.
+    pub fn layout_math(&self, latex: &str, size: f32, display: bool, width: f32) -> Option<MathBox> {
+        let f = self.math.as_ref()?;
+        let nodes = suushiki::parse(latex).ok()?;
+        let mut font = suushiki::MathFont::new(&f.data.0, f.data.1)?;
+        if let Some((t, _)) = &f.text {
+            font = font.with_text_font(&t.0, t.1);
+        }
+        let b = font.layout(&nodes, size, display);
+        Some(if b.width > width { font.layout(&nodes, size * width / b.width * 0.999, display) } else { b })
+    }
+
+    /// Lays out the objects in a paragraph, and returns a list for adding their places to `b`.
+    pub(super) fn objects(&mut self, key: &LayoutKey, width: f32) -> Vec<(usize, Object)> {
+        if !key.text.contains(OBJECT) {
+            return Vec::new();
+        }
+        let size = block_style(key.kind).size * self.zoom;
+        let mut out = Vec::new();
+        for (i, g) in text::graphemes(&key.text).iter().enumerate() {
+            if !g.starts_with(OBJECT) {
+                continue;
+            }
+            let at = text::byte_offset(&key.text, i).expect("字の位置");
+            let Some((latex, display)) = key.marks.iter().find_map(|m| match &m.kind {
+                MarkKind::Math { latex, display } if m.range.contains(&i) => Some((latex.clone(), *display)),
+                _ => None,
+            }) else {
+                continue;
+            };
+            let o = match self.layout_math(&latex, size, display, width) {
+                Some(m) => Object::Math(m),
+                None => {
+                    let mut l = self.small_layout(&latex, "monospace", size * 0.85, Color32::from_rgb(0x9B, 0x2A, 0x22));
+                    l.break_all_lines(Some(width));
+                    Object::Raw(Box::new(l))
+                }
+            };
+            out.push((at, o));
+        }
+        out
+    }
+
+    fn small_layout(&mut self, t: &str, family: &str, size: f32, color: Color32) -> Layout<Color32> {
+        let mut b = self.lcx.ranged_builder(&mut self.fcx, t, 1.0, false);
+        b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(family))));
+        b.push_default(StyleProperty::FontSize(size));
+        b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.0)));
+        b.push_default(StyleProperty::Brush(color));
+        let mut l = b.build(t);
+        l.break_all_lines(None);
+        l
+    }
+
+    /// When the furigana is wider than the base characters, the space added after characters (per grapheme
+    /// position). Half of the missing width goes after the preceding character, so that the base characters
+    /// are centered under the reading.
+    pub(super) fn ruby_spacing(&mut self, key: &LayoutKey) -> BTreeMap<usize, f32> {
+        let size = block_style(key.kind).size * self.zoom;
+        let family = self.family(key.kind);
+        let mut out = BTreeMap::new();
+        for m in &key.marks {
+            let MarkKind::Ruby { text: rt, .. } = &m.kind else { continue };
+            let Some(base) = text::slice(&key.text, m.range.clone()) else { continue };
+            let want = self.small_layout(rt, &family, size * RUBY, INK).width();
+            let have = self.small_layout(base, &family, size, INK).width();
+            if want <= have || m.range.is_empty() {
+                continue;
+            }
+            let gap = (want - have) / m.range.len() as f32;
+            for i in m.range.clone() {
+                *out.entry(i).or_default() += if i + 1 == m.range.end { gap / 2.0 } else { gap };
+            }
+            // Nothing can go before the start of a paragraph, so shift it to the end
+            let side = if m.range.start > 0 { m.range.start - 1 } else { m.range.end - 1 };
+            *out.entry(side).or_default() += gap / 2.0;
+        }
+        out
+    }
+
+    /// Places furigana above a laid-out paragraph. When the base characters span lines, the reading is
+    /// divided in proportion to the number of base characters.
+    pub(super) fn readings(&mut self, key: &LayoutKey, layout: &Layout<Color32>, spacing: &BTreeMap<usize, f32>) -> Vec<Reading> {
+        let size = block_style(key.kind).size * self.zoom;
+        let family = self.family(key.kind);
+        let mut out = Vec::new();
+        for m in &key.marks {
+            let MarkKind::Ruby { text: rt, .. } = &m.kind else { continue };
+            // Range of base characters per line
+            let mut parts: Vec<(Range<usize>, f32)> = Vec::new();
+            for line in layout.lines() {
+                let r = line.text_range();
+                let a = text::grapheme_index(&key.text, r.start.min(key.text.len())).max(m.range.start);
+                let z = text::grapheme_index(&key.text, r.end.min(key.text.len())).min(m.range.end);
+                if a < z {
+                    parts.push((a..z, line.metrics().baseline));
+                }
+            }
+            let chars = text::graphemes(rt);
+            let total = m.range.len().max(1);
+            let mut done = 0;
+            for (r, baseline) in parts {
+                let to = chars.len() * (r.end - m.range.start) / total;
+                let part = chars[done..to].concat();
+                let n = to - done;
+                done = to;
+                if n == 0 {
+                    continue;
+                }
+                let byte = |i| text::byte_offset(&key.text, i).unwrap_or(key.text.len());
+                let sel = parley::Selection::new(
+                    Cursor::from_byte_index(layout, byte(r.start), Affinity::Downstream),
+                    Cursor::from_byte_index(layout, byte(r.end), Affinity::Upstream),
+                );
+                let Some((bb, _)) = sel.geometry(layout).into_iter().next() else { continue };
+                // Width of the characters themselves (excluding the space added after the last one; not
+                // excluded at the start of a paragraph)
+                let tail = if m.range.start > 0 { spacing.get(&(r.end - 1)).copied().unwrap_or(0.0) } else { 0.0 };
+                let (x0, w) = (bb.x0 as f32, (bb.x1 - bb.x0) as f32 - tail);
+                let l = self.small_layout(&part, &family, size * RUBY, INK);
+                // If the reading is shorter, spread it with a ratio of 2 between characters and 1 at both
+                // ends
+                let gap = (w - l.width()).max(0.0) / n as f32;
+                let x = if gap > 0.0 { x0 + gap / 2.0 } else { x0 + (w - l.width()) / 2.0 };
+                let bottom = baseline - size * 0.88;
+                let h = size * RUBY;
+                out.push(Reading { base: m.range.clone(), rect: Rect::from_min_max(pos2(x0, bottom - h), pos2(x0 + w, bottom)), layout: l, gap, x });
+            }
+        }
+        out
+    }
+
+    /// The object at a point on the screen (math, or the small characters of furigana).
+    pub(super) fn object_at(&self, doc: &pw_model::Document, p: Pos2) -> Option<OpenObject> {
+        for (i, g) in self.geom.iter().enumerate() {
+            let Some(c) = self.cache.get(&g.id) else { continue };
+            let q = p - vec2(g.x, g.top);
+            if let Some(r) = c.readings.iter().find(|r| r.rect.contains(q)) {
+                return Some(OpenObject::Ruby(g.id.clone(), r.base.clone()));
+            }
+            if q.y < 0.0 || q.y > g.height {
+                continue;
+            }
+            let b = doc.blocks().get(i)?;
+            if c.objects.is_empty() || c.key.text != b.text() {
+                continue;
+            }
+            for (at, r) in c.grapheme_rects().iter().enumerate() {
+                if r.contains(q) && b.math_at(at).is_some() {
+                    return Some(OpenObject::Math(g.id.clone(), at));
+                }
+            }
+        }
+        None
+    }
+}
+
+/// Puts a font name in quotes, in CSS notation.
+pub(super) fn quote(f: &str) -> String {
+    format!("\"{}\"", f.replace(['"', '\\'], ""))
+}
+
+/// Specifies a place within a line.
+pub(super) fn inline_box(id: usize, at: usize, o: &Object) -> InlineBox {
+    let (width, ascent, descent) = o.size();
+    InlineBox { id: id as u64, index: at, width, height: ascent + descent, baseline: Some(ascent), vertical_align: VerticalAlign::BASELINE }
+}
+
+/// Values fixed while drawing.
+pub(super) struct Pen<'a> {
+    pub atlas: &'a mut GlyphAtlas,
+    pub mesh: &'a mut Mesh,
+    pub painter: &'a Painter,
+    pub ppp: f32,
+}
+
+impl Pen<'_> {
+    /// Draws laid-out text. `gap` is the space added per character.
+    pub fn text(&mut self, layout: &Layout<Color32>, base: Pos2, gap: f32) {
+        let mut n = 0.0;
+        for line in layout.lines() {
+            for item in line.items() {
+                let PositionedLayoutItem::GlyphRun(run) = item else { continue };
+                let r = run.run();
+                let synth = Synth::from_parley(r.synthesis());
+                for g in run.positioned_glyphs() {
+                    let at = base + vec2(g.x + n * gap, g.y);
+                    self.atlas.add_glyph(self.mesh, r.font(), g.id, r.font_size() * self.ppp, synth, at, self.ppp, run.style().brush);
+                    n += 1.0;
+                }
+            }
+        }
+    }
+
+    pub fn reading(&mut self, r: &Reading, base: Pos2) {
+        self.text(&r.layout, base + vec2(r.x, r.rect.top()), r.gap);
+    }
+
+    pub(super) fn object(&mut self, o: &Object, fonts: Option<&MathFonts>, origin: Pos2, color: Color32) {
+        match (o, fonts) {
+            (Object::Raw(l), _) => {
+                let top = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
+                self.text(l, origin - vec2(0.0, top), 0.0);
+            }
+            (Object::Math(b), Some(f)) => self.math(b, f, origin, color),
+            _ => {}
+        }
+    }
+
+    /// Math. `origin` is the left end of the baseline.
+    pub fn math(&mut self, b: &MathBox, f: &MathFonts, origin: Pos2, color: Color32) {
+        let synth = Synth { skew_deg: 0, embolden: false };
+        for it in &b.items {
+            match *it {
+                MathItem::Glyph { id, x, y, size, text, .. } => {
+                    let font = if text { f.text.as_ref().map_or(&f.math, |t| &t.1) } else { &f.math };
+                    self.atlas.add_glyph(self.mesh, font, id.into(), size * self.ppp, synth, origin + vec2(x, y), self.ppp, color);
+                }
+                MathItem::Rule { x, y, w, h } => {
+                    let r = Rect::from_min_size(origin + vec2(x, y), vec2(w, h.max(1.0 / self.ppp)));
+                    self.painter.rect_filled(r, 0.0, color);
+                }
+                MathItem::Hole { x, y, w, h } => {
+                    let r = Rect::from_min_size(origin + vec2(x, y), vec2(w, h));
+                    self.painter.rect_stroke(r, 0.0, Stroke::new(1.0, color), egui::StrokeKind::Inside);
+                }
+            }
+        }
+    }
+}
+
+/// A widget that draws only math (for the "Result" part of the math window).
+#[derive(Default)]
+pub struct MathView {
+    atlas: GlyphAtlas,
+    fonts: Option<MathFonts>,
+    source: CanvasFonts,
+}
+
+impl MathView {
+    pub fn set_fonts(&mut self, f: &CanvasFonts) {
+        if *f != self.source {
+            self.fonts = f.math.as_ref().map(|m| MathFonts {
+                data: m.clone(),
+                math: font_data(m),
+                text: f.math_text.as_ref().map(|t| (t.clone(), font_data(t))),
+            });
+            self.source = f.clone();
+        }
+    }
+
+    /// Whether there is a math font.
+    pub fn has_font(&self) -> bool {
+        self.fonts.is_some()
+    }
+
+    /// Draws at the center of `area`. Shrinks if it does not fit. Slots are shown as □.
+    pub fn show(&mut self, ui: &egui::Ui, area: Rect, nodes: &[suushiki::Node], size: f32, display: bool, color: Color32) {
+        self.atlas.begin_frame(ui.ctx());
+        let Some(f) = self.fonts.clone() else { return };
+        let Some(mut font) = suushiki::MathFont::new(&f.data.0, f.data.1) else { return };
+        if let Some((t, _)) = &f.text {
+            font = font.with_text_font(&t.0, t.1);
+        }
+        let mut b = font.layout_with_holes(nodes, size, display);
+        let k = (area.width() / b.width.max(1.0)).min(area.height() / (b.ascent + b.descent).max(1.0));
+        if k < 1.0 {
+            b = font.layout_with_holes(nodes, size * k, display);
+        }
+        let origin = pos2(area.center().x - b.width / 2.0, area.center().y + (b.ascent - b.descent) / 2.0);
+        let mut mesh = Mesh::default();
+        if let Some(t) = self.atlas.texture_id() {
+            mesh.texture_id = t;
+        }
+        let painter = ui.painter_at(area.expand(2.0));
+        Pen { atlas: &mut self.atlas, mesh: &mut mesh, painter: &painter, ppp: ui.ctx().pixels_per_point() }.math(&b, &f, origin, color);
+        painter.add(egui::Shape::mesh(mesh));
+    }
+}

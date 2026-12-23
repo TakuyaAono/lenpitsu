@@ -117,6 +117,15 @@ impl BodyText {
     }
 }
 
+/// Base fonts of the document (family names). `None` is "Automatic".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
+pub struct BaseFonts {
+    pub body: Option<String>,
+    pub heading: Option<String>,
+    /// Math.
+    pub math: Option<String>,
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

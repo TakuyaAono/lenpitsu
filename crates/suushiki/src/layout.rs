@@ -10,7 +10,8 @@ use skrifa::raw::tables::math::{
 };
 use skrifa::{FontRef, GlyphId, MetadataProvider};
 
-use crate::parse::{Atom, Node, Variant};
+use crate::parse::{Accent, Atom, Node, Variant};
+use crate::write::is_hole;
 use crate::{MathBox, MathItem};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -65,6 +66,15 @@ pub(crate) struct Ctx<'a> {
     variants: Option<MathVariants<'a>>,
     upem: f32,
     size: f32,
+    text: Option<TextFont<'a>>,
+    holes: bool,
+}
+
+/// Font for characters missing from the math font.
+struct TextFont<'a> {
+    charmap: Charmap<'a>,
+    glyphs: GlyphMetrics<'a>,
+    upem: f32,
 }
 
 impl<'a> Ctx<'a> {
@@ -84,7 +94,96 @@ impl<'a> Ctx<'a> {
             variants: math.math_variants().ok(),
             upem,
             size,
+            text: None,
+            holes: false,
         })
+    }
+
+    pub(crate) fn with_text(mut self, font: Option<&FontRef<'a>>) -> Self {
+        self.text = font.and_then(|f| {
+            let upem = f32::from(f.head().ok()?.units_per_em());
+            (upem > 0.0).then(|| TextFont { charmap: f.charmap(), glyphs: f.glyph_metrics(Size::unscaled(), LocationRef::default()), upem })
+        });
+        self
+    }
+
+    pub(crate) fn with_holes(mut self) -> Self {
+        self.holes = true;
+        self
+    }
+
+    /// A character missing from the math font. Becomes a full-width space if the font for words lacks it too.
+    fn text_box(&self, ch: char, st: Style) -> MathBox {
+        let size = self.style_size(st);
+        let found = self.text.as_ref().and_then(|t| Some((t, t.charmap.map(ch).filter(|g| g.to_u32() != 0)?)));
+        let Some((t, gid)) = found else {
+            return MathBox { width: size, ascent: size * 0.8, descent: size * 0.2, items: Vec::new() };
+        };
+        let width = t.glyphs.advance_width(gid).unwrap_or(t.upem) * size / t.upem;
+        let items = vec![MathItem::Glyph { id: gid.to_u32() as u16, x: 0.0, y: 0.0, size, ch: Some(ch), text: true }];
+        MathBox { width, ascent: size * 0.86, descent: size * 0.14, items }
+    }
+
+    /// A box for an unfilled place, and the contents otherwise.
+    fn slot(&self, n: &Node, st: Style) -> MathBox {
+        if !(self.holes && is_hole(n)) {
+            return self.node(n, st);
+        }
+        let em = self.style_size(st);
+        let (w, h) = (em * 0.62, em * 0.74);
+        MathBox { width: w, ascent: h, descent: 0.0, items: vec![MathItem::Hole { x: 0.0, y: -h, w, h }] }
+    }
+
+    fn accent(&self, accent: Accent, body: &Node, st: Style) -> MathBox {
+        let mut out = self.slot(body, st);
+        let c = &self.c;
+        match accent {
+            Accent::Overline => {
+                let (gap, t) = (self.v(c.overbar_vertical_gap(), st), self.v(c.overbar_rule_thickness(), st));
+                let y = -(out.ascent + gap + t);
+                out.items.push(MathItem::Rule { x: 0.0, y, w: out.width, h: t });
+                out.ascent = -y;
+            }
+            Accent::Underline => {
+                let (gap, t) = (self.v(c.underbar_vertical_gap(), st), self.v(c.underbar_rule_thickness(), st));
+                out.items.push(MathItem::Rule { x: 0.0, y: out.descent + gap, w: out.width, h: t });
+                out.descent += gap + t;
+            }
+            _ => {
+                // Glyphs of combining characters may have an advance width of 0, so center by the visible
+                // extent
+                let marks: &[char] = match accent {
+                    Accent::Hat => &['\u{302}', 'ˆ', '^'],
+                    Accent::Tilde => &['\u{303}', '˜', '~'],
+                    Accent::Bar => &['\u{304}', '¯'],
+                    Accent::Vec => &['\u{20D7}', '→'],
+                    Accent::Dot => &['\u{307}', '˙'],
+                    _ => &['\u{308}', '¨'],
+                };
+                let Some((ch, gid)) = marks.iter().find_map(|m| Some((*m, self.gid(*m)?))) else { return out };
+                let Some(b) = self.glyphs.bounds(gid) else { return out };
+                let size = self.style_size(st);
+                let k = size / self.upem;
+                // The top of an italic character leans to the right, so move right by the italic correction
+                let slant = match body {
+                    Node::Group(l) if l.len() == 1 => self.italic(&l[0], st),
+                    n => self.italic(n, st),
+                };
+                let x = out.width / 2.0 + slant - (b.x_min + b.x_max) / 2.0 * k;
+                let base = self.v(c.accent_base_height(), st);
+                let up = (out.ascent - base).max(0.0);
+                out.items.push(MathItem::Glyph { id: gid.to_u32() as u16, x, y: -up, size, ch: Some(ch), text: false });
+                out.ascent = out.ascent.max(up + b.y_max * k);
+            }
+        }
+        out
+    }
+
+    fn italic(&self, n: &Node, st: Style) -> f32 {
+        match n {
+            Node::Char { ch, variant, .. } => self.char_box(*ch, *variant, st).1 / 2.0,
+            _ => 0.0,
+        }
     }
 
     /// Height of the axis at body text size (pt).
@@ -134,26 +233,20 @@ impl<'a> Ctx<'a> {
             width: adv,
             ascent: asc,
             descent: desc,
-            items: vec![MathItem::Glyph { id: gid.to_u32() as u16, x: 0.0, y: 0.0, size, ch }],
+            items: vec![MathItem::Glyph { id: gid.to_u32() as u16, x: 0.0, y: 0.0, size, ch, text: false }],
         };
         (b, ic)
     }
 
     fn char_box(&self, ch: char, variant: Variant, st: Style) -> (MathBox, f32) {
         let mapped = map_variant(ch, variant);
-        let (gid, used) = match self.gid(mapped) {
-            Some(g) => (g, mapped),
+        let gid = match self.gid(mapped) {
+            Some(g) => g,
             None => match self.gid(ch) {
-                Some(g) => (g, ch),
-                None => {
-                    // Characters missing from the math font become a full-width space (drawing them with a
-                    // text font is up to the caller)
-                    let w = self.style_size(st);
-                    return (MathBox { width: w, ascent: w * 0.8, descent: w * 0.2, items: Vec::new() }, 0.0);
-                }
+                Some(g) => g,
+                None => return (self.text_box(ch, st), 0.0),
             },
         };
-        let _ = used;
         self.glyph_box(gid, Some(ch), st)
     }
 
@@ -227,7 +320,7 @@ impl<'a> Ctx<'a> {
                 bottom = bottom.min(offset + b.y_min);
             }
             width = width.max(self.glyphs.advance_width(gid).unwrap_or(0.0));
-            items.push(MathItem::Glyph { id: p.glyph_id().to_u16(), x: 0.0, y: -offset * k, size, ch: (i == 0).then_some(ch) });
+            items.push(MathItem::Glyph { id: p.glyph_id().to_u16(), x: 0.0, y: -offset * k, size, ch: (i == 0).then_some(ch), text: false });
             offset += f32::from(p.full_advance().to_u16()) - overlap - extra;
         }
         Some(MathBox { width: width * k, ascent: top * k, descent: -bottom * k, items })
@@ -289,6 +382,7 @@ impl<'a> Ctx<'a> {
             Node::Group(l) => self.list(l, st),
             Node::Space(em) => MathBox { width: em * self.style_size(st), ..MathBox::default() },
             Node::Text(t) => {
+                // Typeset words as one run of characters (in the same size as the formula)
                 let mut b = MathBox::default();
                 for ch in t.chars() {
                     if ch == ' ' {
@@ -312,6 +406,7 @@ impl<'a> Ctx<'a> {
             Node::Sqrt { index, body } => self.sqrt(index.as_deref(), body, st),
             Node::Delimited { open, close, body } => self.delimited(*open, *close, body, st),
             Node::Matrix { rows } => self.matrix(rows, st),
+            Node::Accent { accent, body } => self.accent(*accent, body, st),
         }
     }
 
@@ -319,7 +414,10 @@ impl<'a> Ctx<'a> {
         let Some(gid) = self.gid(ch) else { return self.char_box(ch, Variant::Upright, st) };
         let (mut b, mut ic) = self.glyph_box(gid, Some(ch), st);
         if st.level == Level::Display {
-            let min = self.units(f32::from(self.c.display_operator_min_height().to_u16()), st);
+            // In Cambria Math, this value and the "height at which stretchy delimiters start" are swapped.
+            // The larger one is right
+            let (a, b2) = (self.c.display_operator_min_height().to_u16(), self.c.delimited_sub_formula_min_height().to_u16());
+            let min = self.units(f32::from(a.max(b2)), st);
             if let Some(cons) = self.vertical(gid) {
                 for v in cons.math_glyph_variant_records() {
                     let (vb, vic) = self.glyph_box(v.variant_glyph().into(), Some(ch), st);
@@ -343,8 +441,8 @@ impl<'a> Ctx<'a> {
             other => (self.node(other, st), 0.0),
         };
         let is_op = matches!(base, Node::LargeOp { .. });
-        let sup_b = sup.map(|n| self.node(n, st.sup()));
-        let sub_b = sub.map(|n| self.node(n, st.sub()));
+        let sup_b = sup.map(|n| self.slot(n, st.sup()));
+        let sub_b = sub.map(|n| self.slot(n, st.sub()));
         if limits {
             return self.limits(b, ic, sub_b, sup_b, st);
         }
@@ -423,8 +521,8 @@ impl<'a> Ctx<'a> {
 
     fn frac(&self, num: &Node, den: &Node, st: Style) -> MathBox {
         let c = &self.c;
-        let n = self.node(num, st.frac_num());
-        let d = self.node(den, st.frac_den());
+        let n = self.slot(num, st.frac_num());
+        let d = self.slot(den, st.frac_den());
         let display = st.level == Level::Display;
         let t = self.v(c.fraction_rule_thickness(), st);
         let a = self.axis(st);
@@ -464,7 +562,7 @@ impl<'a> Ctx<'a> {
 
     fn sqrt(&self, index: Option<&Node>, body: &Node, st: Style) -> MathBox {
         let c = &self.c;
-        let b = self.node(body, st.cramp());
+        let b = self.slot(body, st.cramp());
         let display = st.level == Level::Display;
         let gap = if display { self.v(c.radical_display_style_vertical_gap(), st) } else { self.v(c.radical_vertical_gap(), st) };
         let t = self.v(c.radical_rule_thickness(), st);
@@ -479,7 +577,7 @@ impl<'a> Ctx<'a> {
         let mut out = MathBox::default();
         let mut x0 = 0.0;
         if let Some(ix) = index {
-            let mut ib = self.node(ix, Style { level: Level::ScriptScript, cramped: true });
+            let mut ib = self.slot(ix, Style { level: Level::ScriptScript, cramped: true });
             let kb = self.v(c.radical_kern_before_degree(), st);
             let ka = self.v(c.radical_kern_after_degree(), st);
             let raise = f32::from(c.radical_degree_bottom_raise_percent()) / 100.0 * rad_h;
@@ -508,7 +606,8 @@ impl<'a> Ctx<'a> {
         let delta = (b.ascent - a).max(b.descent + a);
         let em = self.style_size(st);
         let target = (2.0 * delta * 0.901).max(2.0 * delta - 0.5 * em);
-        let min = self.units(f32::from(self.c.delimited_sub_formula_min_height().to_u16()), st);
+        let (d1, d2) = (self.c.delimited_sub_formula_min_height().to_u16(), self.c.display_operator_min_height().to_u16());
+        let min = self.units(f32::from(d1.min(d2)), st);
         let mut out = MathBox::default();
         let make = |ch: char| {
             let d = if b.ascent + b.descent < min { self.char_box(ch, Variant::Upright, st).0 } else { self.stretch_v(ch, target, st) };
@@ -524,9 +623,16 @@ impl<'a> Ctx<'a> {
         out
     }
 
+    fn cell(&self, n: &Node, st: Style) -> MathBox {
+        match n {
+            Node::Group(l) if l.len() == 1 => self.slot(&l[0], st),
+            n => self.node(n, st),
+        }
+    }
+
     fn matrix(&self, rows: &[Vec<Node>], st: Style) -> MathBox {
         let cell_st = if st.level == Level::Display { Style { level: Level::Text, ..st } } else { st };
-        let cells: Vec<Vec<MathBox>> = rows.iter().map(|r| r.iter().map(|n| self.node(n, cell_st)).collect()).collect();
+        let cells: Vec<Vec<MathBox>> = rows.iter().map(|r| r.iter().map(|n| self.cell(n, cell_st)).collect()).collect();
         let ncol = cells.iter().map(Vec::len).max().unwrap_or(0);
         let mut widths = vec![0.0f32; ncol];
         for r in &cells {

@@ -7,85 +7,149 @@
 //! - Manuscript paper: `genko-grid`. 400 characters per sheet (20 characters × 20 lines). The paper follows
 //!   the document settings (default B4 landscape)
 //!
-//! Uses the fonts of the running system (the product bundles no fonts). Bold and italic are made by
-//! emboldening and slanting the same face (since many Japanese Mincho fonts have no bold or italic faces).
-//! Character marks are not reflected on manuscript paper yet.
+//! Uses the fonts of the running system (the product bundles no fonts). Bold uses the bold face if there is
+//! one and is emboldened otherwise. Italic is slanted (since many Japanese Mincho fonts have no bold or
+//! italic faces). Characters missing from the body font are taken from other fonts. Character marks are not
+//! reflected on manuscript paper yet.
 
-use std::sync::{Arc, OnceLock};
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
 
 use genko_grid::geometry::{Geometry, Paper};
 use genko_grid::{GridSpec, SlotPosition, UnitKind};
 use pw_model::{Block, BlockKind, BodyText, Document, Grid, MarkKind, Mode, PageSetup, table_range};
-use pw_page::system_fonts::{SystemFont, SystemFonts};
 use yokogumi as yk;
+
+use crate::fonts::{FontBook, Loaded};
 
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.2.0",
-        Mode::Genko => "genko-grid 0.1.0",
+        Mode::Yokogaki => "yokogumi 0.3.0",
+        Mode::Genko => "genko-grid 0.1.0+ruby",
     }
 }
 
-/// Candidates for Mincho (body), tried from the first.
-const MINCHO: &[&str] = &["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho"];
-/// Candidates for Latin text with Mincho (proportional). Without one, the Mincho body font is used.
-const MINCHO_P: &[&str] = &["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho"];
-/// Candidates for Gothic (headings).
-const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic"];
-const GOTHIC_P: &[&str] = &["BIZ UDPGothic", "MS PGothic"];
-
-struct Loaded {
-    font: SystemFont,
-    data: Arc<Vec<u8>>,
-}
-
-/// Fonts used for the layout (found and read only once, then reused).
+/// Base fonts used in the layout.
 struct Fonts {
-    mincho: Loaded,
-    mincho_p: Option<Loaded>,
-    gothic: Loaded,
-    gothic_p: Option<Loaded>,
+    book: Arc<FontBook>,
+    body: (Arc<Loaded>, Arc<Loaded>),
+    heading: (Arc<Loaded>, Arc<Loaded>),
+    math: Option<Arc<Loaded>>,
 }
 
-fn fonts() -> Result<&'static Fonts, String> {
-    static FONTS: OnceLock<Result<Fonts, String>> = OnceLock::new();
-    FONTS
-        .get_or_init(|| {
-            let sys = SystemFonts::load();
-            let load = |cands: &[&str], weight: u16| -> Option<Loaded> {
-                let font = sys.find_weight(cands, weight)?;
-                let data = Arc::new(font.read().ok()?);
-                Some(Loaded { font, data })
-            };
-            let mincho = load(MINCHO, 400).ok_or_else(|| pw_i18n::tr("export-no-mincho"))?;
-            let gothic = load(GOTHIC, 700).ok_or_else(|| pw_i18n::tr("export-no-gothic"))?;
-            Ok(Fonts { mincho_p: load(MINCHO_P, 400), gothic_p: load(GOTHIC_P, 700), mincho, gothic })
-        })
-        .as_ref()
-        .map_err(Clone::clone)
+fn fonts(doc: &Document) -> Result<Fonts, String> {
+    let book = crate::fonts::book();
+    Ok(Fonts {
+        body: book.body(&doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-mincho"))?,
+        heading: book.heading(&doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-gothic"))?,
+        math: book.math(&doc.fonts),
+        book,
+    })
 }
 
 /// A pw-page font. `family` is the name used for CSS `font-family`.
-fn page_font(l: &Loaded, weight: u16, generic: &str) -> pw_page::Font {
+fn page_font(l: &Loaded, generic: &str) -> pw_page::Font {
     pw_page::Font {
         data: l.data.clone(),
         index: l.font.index,
         family: l.font.family.clone(),
-        weight,
+        weight: l.font.weight,
         generic: Some(generic.into()),
         outline_in_xhtml: false,
     }
 }
 
+/// Registers the fonts used in the layout. The numbers in `yokogumi` and pw-page are the same.
+struct Registry {
+    book: Arc<FontBook>,
+    set: yk::FontSet,
+    page: Vec<pw_page::Font>,
+    ids: HashMap<(PathBuf, u32), usize>,
+    /// Characters found in no font.
+    missing: String,
+}
+
+impl Registry {
+    fn new(book: Arc<FontBook>) -> Self {
+        Self { book, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), missing: String::new() }
+    }
+
+    fn add(&mut self, l: &Loaded, generic: &str) -> usize {
+        let key = (l.font.path.clone(), l.font.index);
+        if let Some(id) = self.ids.get(&key) {
+            return *id;
+        }
+        let id = self.set.add(yk::Font::new(l.data.clone(), l.font.index).expect("一度読めたフォント"));
+        self.page.push(page_font(l, generic));
+        self.ids.insert(key, id);
+        id
+    }
+
+    fn has(&self, id: usize, c: char) -> bool {
+        self.page[id].face().is_some_and(|f| f.has_char(c))
+    }
+
+    /// Applies the font set on characters. If the font has no Japanese characters, Japanese text stays as it
+    /// was.
+    fn apply(&mut self, base: yk::TextStyle, family: Option<&str>, bold: bool) -> yk::TextStyle {
+        let weight = if bold { 700 } else { 400 };
+        let mut st = base;
+        if let Some(l) = family.and_then(|f| self.book.get(f, weight)) {
+            let id = self.add(&l, "serif");
+            if l.japanese {
+                st.cjk_font = id;
+            }
+            if l.latin {
+                st.latin_font = id;
+            }
+        } else if bold {
+            // Use the bold face if there is one (otherwise embolden when placing)
+            for id in [&mut st.cjk_font, &mut st.latin_font] {
+                let f = self.page[*id].family.clone();
+                if let Some(l) = self.book.get(&f, 700).filter(|l| l.font.weight >= 600) {
+                    let generic = self.page[*id].generic.clone().unwrap_or_default();
+                    *id = self.add(&l, &generic);
+                }
+            }
+        }
+        st
+    }
+
+    /// The look for characters missing from the font of `st`. `None` if it has the character.
+    fn rescue(&mut self, st: yk::TextStyle, c: char) -> Option<yk::TextStyle> {
+        if c.is_ascii() || c.is_whitespace() || c.is_control() || is_invisible(c) || self.has(st.cjk_font, c) || self.has(st.latin_font, c) {
+            return None;
+        }
+        match self.book.fallback(c).and_then(|n| self.book.get(&n, 400)) {
+            Some(l) => {
+                let id = self.add(&l, "sans-serif");
+                Some(yk::TextStyle { cjk_font: id, latin_font: id, ..st })
+            }
+            None => {
+                if !self.missing.contains(c) {
+                    self.missing.push(c);
+                }
+                None
+            }
+        }
+    }
+}
+
+/// Characters invisible on their own (variation selectors, combining marks and so on).
+fn is_invisible(c: char) -> bool {
+    matches!(c, '\u{200B}'..='\u{200F}' | '\u{2060}'..='\u{206F}' | '\u{FE00}'..='\u{FE0F}' | '\u{FEFF}' | '\u{E0100}'..='\u{E01EF}' | '\u{FFFC}')
+}
+
 /// Lays out a document. `title` is the title of the pages (PDF information and so on; for a document without
 /// a title, the substitute title used when saving).
 pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> {
-    let fonts = fonts()?;
+    let fonts = fonts(doc)?;
     let title = title.to_string();
     let mut out = match doc.mode {
-        Mode::Yokogaki => yokogaki(doc, fonts, title),
-        Mode::Genko => genko(doc, fonts, title),
+        Mode::Yokogaki => yokogaki(doc, &fonts, title),
+        Mode::Genko => genko(doc, &fonts, title),
     };
     out.author = doc.meta.author.clone();
     Ok(out)
@@ -182,42 +246,157 @@ const SCRIPT_SCALE: f32 = 0.65;
 const SUPER_RISE: f32 = 0.38;
 const SUB_DROP: f32 = 0.14;
 
-/// Turns ranges with marks into layout ranges (size, raising and lowering) and decorations.
-fn spans(b: &Block, base: yk::TextStyle, decos: &mut Vec<Deco>) -> Vec<yk::Span> {
-    let mut out = Vec::new();
-    let mut at = 0;
-    for seg in crate::flow::segments(b) {
-        let range = at..at + seg.text.len();
-        at = range.end;
-        if seg.kinds.is_empty() || range.is_empty() {
-            continue;
-        }
-        let mut d = Deco { size: base.size, ..Deco::default() };
-        let mut style = base;
-        let mut shift = 0.0;
-        for k in seg.kinds {
-            match k {
-                MarkKind::Bold => d.bold = true,
-                MarkKind::Italic => d.italic = true,
-                MarkKind::Underline => d.underline = true,
-                MarkKind::Strike => d.strike = true,
-                MarkKind::Superscript | MarkKind::Subscript => {
-                    style.size = base.size * SCRIPT_SCALE;
-                    shift = base.size * if *k == MarkKind::Superscript { SUPER_RISE } else { -SUB_DROP };
+/// Contents of a paragraph.
+struct Content {
+    text: String,
+    spans: Vec<yk::Span>,
+    ruby: Vec<yk::Ruby>,
+    objects: Vec<yk::InlineObject>,
+}
+
+/// Typeset math, its color and so on. [`yk::InlineObject::tag`] is the number in this list.
+struct Formula {
+    math: suushiki::MathBox,
+    /// Number of the font used for words.
+    text_font: usize,
+    color: pw_page::Color,
+}
+
+/// Puts the contents of the text into a form that can be laid out.
+struct Composer<'a> {
+    fonts: &'a Fonts,
+    reg: Registry,
+    decos: Vec<Deco>,
+    formulas: Vec<Formula>,
+}
+
+impl Composer<'_> {
+    /// Turns ranges with marks into layout ranges (font, size, raising and lowering) and decorations, and
+    /// takes out math and furigana. `measure` is the length of the line (wider math is shrunk).
+    fn content(&mut self, b: &Block, base: yk::TextStyle, measure: f32) -> Content {
+        let mut out = Content { text: String::new(), spans: Vec::new(), ruby: Vec::new(), objects: Vec::new() };
+        let mut ruby_from = 0;
+        for seg in crate::flow::segments(b) {
+            let start = out.text.len();
+            if seg.ruby_start {
+                ruby_from = start;
+            }
+            let mut d = Deco { size: base.size, ..Deco::default() };
+            let mut shift = 0.0;
+            let mut size = base.size;
+            let mut family = None;
+            for k in &seg.kinds {
+                match k {
+                    MarkKind::Bold => d.bold = true,
+                    MarkKind::Italic => d.italic = true,
+                    MarkKind::Underline => d.underline = true,
+                    MarkKind::Strike => d.strike = true,
+                    MarkKind::Superscript | MarkKind::Subscript => {
+                        size = base.size * SCRIPT_SCALE;
+                        shift = base.size * if **k == MarkKind::Superscript { SUPER_RISE } else { -SUB_DROP };
+                    }
+                    MarkKind::Link(u) => d.link = Some(u.clone()),
+                    MarkKind::Font(f) => family = Some(f.as_str()),
+                    MarkKind::Ruby { .. } | MarkKind::Math { .. } => {}
                 }
-                MarkKind::Link(u) => d.link = Some(u.clone()),
+            }
+            let mut text = seg.text.replace('\n', " ");
+            if let Some((latex, display)) = seg.math {
+                match self.formula(latex, display, size, measure, base, d.link.is_some()) {
+                    Some(m) => {
+                        out.objects.push(yk::InlineObject {
+                            at: start,
+                            width: m.math.width,
+                            ascent: m.math.ascent,
+                            descent: m.math.descent,
+                            tag: self.formulas.len(),
+                        });
+                        self.formulas.push(m);
+                    }
+                    // For formulas that cannot be typeset, show the LaTeX as is
+                    None => text = latex.to_string(),
+                }
+            } else {
+                text.retain(|c| c != yk::OBJECT);
+            }
+            let style = self.reg.apply(yk::TextStyle { size, ..base }, family, d.bold);
+            out.text.push_str(&text);
+            let plain = seg.kinds.is_empty();
+            let tag = if plain {
+                0
+            } else {
+                let i = self.decos.iter().position(|x| *x == d).unwrap_or_else(|| {
+                    self.decos.push(d);
+                    self.decos.len() - 1
+                });
+                i as u32 + 1
+            };
+            // For characters missing from the font, use another font just there
+            let mut from = start;
+            let mut push = |range: std::ops::Range<usize>, style, plain: bool| {
+                if !plain && !range.is_empty() {
+                    out.spans.push(yk::Span { range, style, shift, tag });
+                }
+            };
+            let mut at = start;
+            for g in pw_model::text::graphemes(&text) {
+                let end = at + g.len();
+                if let Some(other) = g.chars().next().and_then(|c| self.reg.rescue(style, c)) {
+                    push(from..at, style, plain);
+                    push(at..end, other, false);
+                    from = end;
+                }
+                at = end;
+            }
+            push(from..at, style, plain);
+            if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end)
+                && at > ruby_from
+            {
+                out.ruby.push(yk::Ruby { base: ruby_from..at, text: rt.to_string() });
             }
         }
-        let tag = match decos.iter().position(|x| *x == d) {
-            Some(i) => i,
-            None => {
-                decos.push(d);
-                decos.len() - 1
-            }
-        } as u32 + 1;
-        out.push(yk::Span { range, style, shift, tag });
+        if out.text.is_empty() {
+            // An empty paragraph takes the height of one line too
+            out.text.push('\u{3000}');
+        }
+        out
     }
-    out
+
+    fn formula(&self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
+        let math = self.fonts.math.as_ref()?;
+        let text = &self.reg.page[base.cjk_font];
+        let font = suushiki::MathFont::new(&math.data, math.font.index)?.with_text_font(&text.data, text.index);
+        let nodes = suushiki::parse(latex).ok()?;
+        let mut made = font.layout(&nodes, size, display);
+        if made.width > measure && measure > 0.0 {
+            made = font.layout(&nodes, size * measure / made.width * 0.999, display);
+        }
+        Some(Formula { math: made, text_font: base.cjk_font, color: if link { LINK_COLOR } else { pw_page::Color::BLACK } })
+    }
+}
+
+/// Places typeset math on the page.
+fn place_formula(f: &Formula, math_font: usize, o: &yk::PlacedObject, out: &mut Vec<pw_page::Item>) {
+    for it in &f.math.items {
+        out.push(match *it {
+            suushiki::MathItem::Glyph { id, x, y, size, ch, text } => pw_page::Item::Glyphs(pw_page::GlyphRun {
+                font: if text { f.text_font } else { math_font },
+                size,
+                color: f.color,
+                baseline: o.baseline + y,
+                hscale: 1.0,
+                bold: false,
+                italic: false,
+                glyphs: vec![pw_page::Glyph { id, x: o.x + x, text: ch.map(String::from).unwrap_or_default() }],
+            }),
+            suushiki::MathItem::Rule { x, y, w, h } => {
+                pw_page::Item::Rect { x: o.x + x, y: o.baseline + y, w, h, stroke: None, fill: Some(f.color) }
+            }
+            suushiki::MathItem::Hole { x, y, w, h } => {
+                pw_page::Item::Rect { x: o.x + x, y: o.baseline + y, w, h, stroke: Some((f.color, 0.5)), fill: None }
+            }
+        });
+    }
 }
 
 /// Whether the target may be written as an external link (relative targets within the document cannot be
@@ -350,18 +529,18 @@ fn flow(blocks: &[Block], paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
 }
 
 fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
-    // Register fonts in the same order as in the pw-page document (so that the numbers match)
-    let mut set = yk::FontSet::default();
-    let mut page_fonts = Vec::new();
-    let mut add = |l: &Loaded, weight: u16, generic: &str| -> usize {
-        let id = set.add(yk::Font::new(l.data.clone(), l.font.index).expect("フォントを読めない"));
-        page_fonts.push(page_font(l, weight, generic));
+    let mut reg = Registry::new(f.book.clone());
+    let mincho = reg.add(&f.body.0, "serif");
+    let mincho_p = reg.add(&f.body.1, "serif");
+    let gothic = reg.add(&f.heading.0, "sans-serif");
+    let gothic_p = reg.add(&f.heading.1, "sans-serif");
+    let math_font = f.math.as_ref().map(|m| {
+        let id = reg.add(m, "serif");
+        // Parts of stretched brackets and the like do not correspond to characters, so draw them as outlines
+        // in fixed layout
+        reg.page[id].outline_in_xhtml = true;
         id
-    };
-    let mincho = add(&f.mincho, 400, "serif");
-    let mincho_p = f.mincho_p.as_ref().map_or(mincho, |l| add(l, 400, "serif"));
-    let gothic = add(&f.gothic, 700, "sans-serif");
-    let gothic_p = f.gothic_p.as_ref().map_or(gothic, |l| add(l, 700, "sans-serif"));
+    });
 
     let body_text = doc.body_text.unwrap_or_default();
     let (body_size, body_line) = body_pt(body_text);
@@ -376,6 +555,7 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
+        center: false,
     };
     let heading = |size: f32, line: f32, before: f32, after: f32| yk::ParaStyle {
         text: yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, size: size * k },
@@ -387,13 +567,16 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
         ..body.clone()
     };
     let marks = markers(doc.blocks());
-    let mut decos = Vec::new();
+    let measure = page_spec(doc.page_setup(), body_text).measure();
+    let mut comp = Composer { fonts: f, reg, decos: Vec::new(), formulas: Vec::new() };
+    let blocks = doc.blocks();
     let paras = doc
         .blocks()
         .iter()
+        .enumerate()
         .zip(marks)
-        .map(|(b, marker)| {
-            let style = match b.attrs.kind {
+        .map(|((i, b), marker)| {
+            let mut style = match b.attrs.kind {
                 BlockKind::Heading(1) => heading(16.0, 24.0, 12.0, 10.0),
                 BlockKind::Heading(2) => heading(13.0, 20.0, 10.0, 6.0),
                 BlockKind::Heading(_) => heading(11.0, 17.5, 8.0, 4.0),
@@ -410,25 +593,33 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                     ..body.clone()
                 },
             };
-            yk::Paragraph {
-                id: Some(b.id.to_string()),
-                // An empty paragraph takes the height of one line too
-                spans: spans(b, style.text, &mut decos),
-                text: if b.text().is_empty() { "\u{3000}".into() } else { b.text().replace('\n', " ") },
-                ruby: Vec::new(),
-                objects: Vec::new(),
-                marker,
-                style,
+            if b.display_math().is_some() {
+                style.center = true;
+                if b.kind().cell().is_none() {
+                    (style.space_before, style.space_after) = (4.0 * k, 8.0 * k);
+                }
             }
+            // Table columns are equal, so the number of columns decides the line length in cells
+            let room = match table_range(blocks, i) {
+                Some(r) => {
+                    let cols = blocks[r].iter().filter_map(|b| b.kind().cell()).map(|c| c.col + c.cols).max().unwrap_or(1);
+                    measure / f32::from(cols.max(1)) * f32::from(b.kind().cell().map_or(1, |c| c.cols)) - 10.0 * k
+                }
+                None => measure - style.left_indent,
+            };
+            let c = comp.content(b, style.text, room);
+            yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
     let flow = flow(doc.blocks(), paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = yk::Options::default();
+    let Composer { reg, decos, formulas, .. } = comp;
+    let set = reg.set;
     let pages = yk::layout_flow(&set, &flow, &spec, &opts);
     // Page numbers are 10pt whatever the size of the body text
     let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
-    let mut out = pw_page::Document { title, fonts: page_fonts, ..Default::default() };
+    let mut out = pw_page::Document { title, fonts: reg.page, missing: reg.missing, ..Default::default() };
     for (i, p) in pages.into_iter().enumerate() {
         let mut pg = pw_page::Page { width: p.width, height: p.height, block_ids: p.block_ids, items: Vec::new() };
         for c in p.cells {
@@ -442,6 +633,9 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
             });
         }
         place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
+        for o in &p.objects {
+            place_formula(&formulas[o.tag], math_font.unwrap_or(0), o, &mut pg.items);
+        }
         // Page number (bottom center)
         let np = yk::Paragraph { id: None, text: (i + 1).to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: nombre.clone() };
         if let Some(l) = yk::layout_paragraph(&set, &np, f32::MAX / 4.0, &opts).first() {
@@ -455,19 +649,51 @@ fn yokogaki(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     out
 }
 
+/// Fonts and furigana of a manuscript paper paragraph (byte ranges of `text`).
+#[derive(Default)]
+struct GenkoPara {
+    text: String,
+    fonts: Vec<(std::ops::Range<usize>, String)>,
+    ruby: Vec<(std::ops::Range<usize>, String)>,
+}
+
+fn genko_para(b: &Block) -> GenkoPara {
+    let mut out = GenkoPara::default();
+    let mut ruby_from = 0;
+    for seg in crate::flow::segments(b) {
+        let start = out.text.len();
+        if seg.ruby_start {
+            ruby_from = start;
+        }
+        match seg.math {
+            // Math cannot be typeset on manuscript paper, so show the LaTeX as is
+            Some((latex, _)) => out.text.push_str(latex),
+            None => out.text.extend(seg.text.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT))),
+        }
+        for k in &seg.kinds {
+            if let MarkKind::Font(f) = k {
+                out.fonts.push((start..out.text.len(), f.clone()));
+            }
+        }
+        if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
+            out.ruby.push((ruby_from..out.text.len(), rt.to_string()));
+        }
+    }
+    out
+}
+
 fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
     let spec = GridSpec::default();
-    let paras: Vec<genko_grid::Paragraph> = doc
-        .blocks()
-        .iter()
-        .map(|b| genko_grid::Paragraph::new(b.text().replace('\n', "")))
-        .collect();
+    let sources: Vec<GenkoPara> = doc.blocks().iter().map(genko_para).collect();
+    let paras: Vec<genko_grid::Paragraph> = sources.iter().map(|s| genko_grid::Paragraph::new(s.text.clone())).collect();
     let laid = genko_grid::layout(&spec, &paras);
     let geo = genko_geometry(doc.page_setup());
     let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
     let font_pt = geo.auto_font_size_pt() as f32;
-    let mut out = pw_page::Document { title, ..Default::default() };
-    let fid = out.add_font(page_font(&f.mincho, 400, "serif"));
+    let mut reg = Registry::new(f.book.clone());
+    let fid = reg.add(&f.body.0, "serif");
+    let base = yk::TextStyle { cjk_font: fid, latin_font: fid, size: font_pt };
+    let mut pages = Vec::new();
     let grid = pw_page::Color(0xc8, 0x55, 0x3d);
     let c = pt(geo.cell_mm);
     for page in 0..laid.page_count {
@@ -491,15 +717,75 @@ fn genko(doc: &Document, f: &Fonts, title: String) -> pw_page::Document {
                 let y = if p.position == SlotPosition::Shared { y + geo.cell_mm * 0.35 } else { y };
                 vec![(p.text.clone(), y)]
             };
+            let family = sources[p.para].fonts.iter().find(|(r, _)| r.contains(&p.bytes.start)).map(|x| x.1.clone());
             for (text, y) in cells {
                 let tcy = p.kind == UnitKind::Tcy;
                 let fs = if tcy { font_pt * 0.9 } else { font_pt };
-                pg.items.push(pw_page::Item::Cell(pw_page::cell(fid, &out.fonts[fid], (pt(x), pt(y), c), fs, &text, tcy)));
+                let mut st = reg.apply(base, family.as_deref(), false);
+                let first = text.chars().next().unwrap_or(' ');
+                if let Some(other) = reg.rescue(st, first) {
+                    st = other;
+                }
+                let font = if reg.has(st.cjk_font, first) && !first.is_ascii() { st.cjk_font } else { st.latin_font };
+                pg.items.push(pw_page::Item::Cell(pw_page::cell(font, &reg.page[font], (pt(x), pt(y), c), fs, &text, tcy)));
             }
         }
-        out.pages.push(pg);
+        for (i, s) in sources.iter().enumerate() {
+            for (range, rt) in &s.ruby {
+                genko_ruby(&laid, &geo, i, page, range, rt, &reg.page[fid], fid, &mut pg.items);
+            }
+        }
+        pages.push(pg);
     }
-    out
+    pw_page::Document { title, fonts: reg.page, missing: reg.missing, pages, ..Default::default() }
+}
+
+/// Furigana on manuscript paper. Placed in the space to the right of the cells (between lines), aligned with
+/// the height of the base characters. When the base characters span lines, the reading is divided in
+/// proportion to the number of base characters.
+#[allow(clippy::too_many_arguments)]
+fn genko_ruby(
+    laid: &genko_grid::GridLayout,
+    geo: &Geometry,
+    para: usize,
+    page: u32,
+    range: &std::ops::Range<usize>,
+    reading: &str,
+    font: &pw_page::Font,
+    font_id: usize,
+    out: &mut Vec<pw_page::Item>,
+) {
+    let base: Vec<_> = laid.placements.iter().filter(|p| p.para == para && p.bytes.start < range.end && range.start < p.bytes.end).collect();
+    let chars: Vec<&str> = pw_model::text::graphemes(reading);
+    let (total, mut done) = (base.len().max(1), 0);
+    let mut i = 0;
+    while i < base.len() {
+        let same = base[i..].iter().take_while(|p| laid.global_line(p) == laid.global_line(base[i])).count();
+        let part = &base[i..i + same];
+        i += same;
+        let to = chars.len() * i / total;
+        let text = &chars[done..to];
+        done = to;
+        if part[0].page != page || text.is_empty() {
+            continue;
+        }
+        let (x, top, w, _) = geo.placement_rect(part[0]);
+        let (_, last, _, h) = geo.placement_rect(part[part.len() - 1]);
+        let height = last + h - top;
+        // The size is half that of the base characters. A long reading may extend up to half a cell above and
+        // below; if it still does not fit, it is shrunk
+        let half = geo.cell_mm * 0.8 * 0.5;
+        let n = text.len() as f64;
+        let size = half.min((height + geo.cell_mm) / n).min(geo.gap_mm);
+        let step = (height / n).max(size);
+        let start = top + (height - step * n) / 2.0 + (step - size) / 2.0;
+        let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
+        let left = x + w + (geo.gap_mm - size) / 2.0;
+        for (k, t) in text.iter().enumerate() {
+            let square = (pt(left), pt(start + step * k as f64), pt(size));
+            out.push(pw_page::Item::Cell(pw_page::cell(font_id, font, square, pt(size), t, false)));
+        }
+    }
 }
 
 #[cfg(test)]
@@ -544,8 +830,8 @@ mod tests {
             assert!(p.pages.iter().any(|pg| pg.block_ids.contains(&b.id.to_string())), "{}", b.id);
         }
         // Print the fonts found (for checking)
-        let f = fonts().unwrap();
-        eprintln!("明朝 {} / {:?}、ゴシック {} / {:?}", f.mincho.font.family, f.mincho_p.as_ref().map(|l| &l.font.family), f.gothic.font.family, f.gothic_p.as_ref().map(|l| &l.font.family));
+        let f = fonts(&d).unwrap();
+        eprintln!("明朝 {:?}、ゴシック {:?}", f.body.0.font, f.heading.0.font);
     }
 
     #[cfg(windows)]
@@ -678,5 +964,82 @@ mod tests {
         assert_eq!(size(&d), (297.0, 210.0));
         d.page = None;
         assert_eq!(size(&d), (364.0, 257.0));
+    }
+
+    fn glyph_text(p: &pw_page::Document) -> String {
+        let runs = p.pages.iter().flat_map(|p| &p.items);
+        runs.filter_map(|i| match i {
+            pw_page::Item::Glyphs(r) => Some(r.glyphs.iter().map(|g| g.text.as_str()).collect::<String>()),
+            pw_page::Item::Cell(c) => Some(c.text.clone()),
+            _ => None,
+        })
+        .collect()
+    }
+
+    fn marked(items: &[(&str, Vec<pw_model::Mark>)]) -> Document {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let blocks = items
+            .iter()
+            .map(|(src, extra)| {
+                let (t, mut marks) = pw_model::read_source(src);
+                marks.extend(extra.iter().cloned());
+                m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks)
+            })
+            .collect();
+        Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn formulas_readings_fonts_and_missing_letters() {
+        use pw_model::Mark;
+        let long = format!("$${}$$", ["\\frac{a}{b}"; 60].join("+"));
+        let mut d = marked(&[
+            ("<ruby>図書館<rt>としょかん</rt></ruby>の式 $x^2$ と한글😀", vec![]),
+            ("$$\\text{速さ} = \\frac{\\text{距離}}{\\text{時間}}$$", vec![]),
+            (&long, vec![]),
+            ("$\\frac{$", vec![]),
+            ("ゴシックABC", vec![Mark::new(MarkKind::Font("MS Gothic".into()), 0..7)]),
+            ("英字だけのABC", vec![Mark::new(MarkKind::Font("Arial".into()), 0..8)]),
+        ]);
+        let p = layout(&d, "T").unwrap();
+        let t = glyph_text(&p);
+        for part in ["図書館", "としょかん", "한글", "😀", "速さ", "距離", "\\frac{"] {
+            assert!(t.contains(part), "{part}: {t}");
+        }
+        assert_eq!(p.missing, "");
+        let spec = page_spec(d.page_setup(), BodyText::default());
+        for i in &p.pages[0].items {
+            if let pw_page::Item::Rect { x, w, .. } = i {
+                assert!(*x >= spec.margin_left - 0.1 && x + w <= spec.width - spec.margin_right + 0.1, "{x} {w}");
+            }
+        }
+        let family = |text: &str| {
+            p.pages[0].items.iter().find_map(|i| match i {
+                pw_page::Item::Glyphs(r) if r.glyphs.iter().map(|g| g.text.as_str()).collect::<String>().contains(text) => Some(p.fonts[r.font].family.as_str()),
+                _ => None,
+            })
+        };
+        assert_eq!(family("ゴシック"), Some("MS Gothic"));
+        assert_eq!(family("ABC"), Some("MS Gothic"));
+        assert_eq!(family("英字だけの"), Some(p.fonts[0].family.as_str()));
+        assert!(p.fonts.iter().any(|f| f.family == "Arial"));
+        pw_page::write_pdf(&p).unwrap();
+        // Change the base font
+        d.fonts.body = Some("MS Gothic".into());
+        assert_eq!(layout(&d, "T").unwrap().fonts[0].family, "MS Gothic");
+        // Manuscript paper
+        d.mode = Mode::Genko;
+        let p = layout(&d, "T").unwrap();
+        let t = glyph_text(&p);
+        assert!(t.contains("としょかん") && t.contains("x^2"), "{t}");
+        // Images for checking
+        if let Ok(dir) = std::env::var("PW_LAYOUT_PNG") {
+            d.fonts.body = None;
+            for (mode, name) in [(Mode::Yokogaki, "yoko"), (Mode::Genko, "genko")] {
+                d.mode = mode;
+                std::fs::write(format!("{dir}/{name}.png"), pw_page::render_png(&layout(&d, "T").unwrap(), 0, 110.0).unwrap()).unwrap();
+            }
+        }
     }
 }

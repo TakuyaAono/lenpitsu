@@ -272,6 +272,7 @@ fn styles(mincho: usize, gothic: usize, mincho_p: usize, gothic_p: usize) -> Sty
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
+        center: false,
     };
     Styles {
         h1: yk::ParaStyle { text: ts(gothic, 16.0), line_height: 24.0, space_before: 0.0, space_after: 12.0, justify: false, keep_with_next: true, ..body.clone() },
@@ -350,7 +351,10 @@ fn math_items(b: &suushiki::MathBox, font: usize, x: f32, baseline: f32) -> Vec<
     b.items
         .iter()
         .map(|it| match *it {
-            suushiki::MathItem::Glyph { id, x: gx, y, size, ch } => pw_page::Item::Glyphs(pw_page::GlyphRun {
+            suushiki::MathItem::Hole { x: rx, y, w, h } => {
+                pw_page::Item::Rect { x: x + rx, y: baseline + y, w, h, stroke: Some((pw_page::Color::BLACK, 0.5)), fill: None }
+            }
+            suushiki::MathItem::Glyph { id, x: gx, y, size, ch, .. } => pw_page::Item::Glyphs(pw_page::GlyphRun {
                 font,
                 size,
                 color: pw_page::Color::BLACK,
@@ -374,7 +378,7 @@ fn math_paragraph(src: &str, base: &yk::Paragraph, math: &suushiki::MathFont<'_>
             p.text.push_str(part);
         } else {
             let b = math.layout_latex(part, p.style.text.size, false).unwrap_or_else(|e| panic!("数式 {part}: {e}"));
-            p.objects.push(yk::InlineObject { at: p.text.len(), width: b.width, ascent: b.ascent, descent: b.descent });
+            p.objects.push(yk::InlineObject { at: p.text.len(), width: b.width, ascent: b.ascent, descent: b.descent, tag: boxes.len() });
             p.text.push(yk::OBJECT);
             boxes.push(b);
         }
@@ -742,6 +746,7 @@ fn kinsoku_stress(out: &Path) {
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
+        center: false,
     };
     let para = yk::Paragraph { id: None, text: text.into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style };
     let mut report = String::new();

@@ -13,6 +13,7 @@ mod id;
 mod marks;
 mod op;
 mod page;
+mod source;
 mod table;
 pub mod text;
 
@@ -20,7 +21,8 @@ pub use block::{Block, BlockAttrs, BlockId, BlockKind};
 pub use doc::{Applied, Document, Metadata, Mode, ModelError, TitleState};
 pub use history::{COALESCE_MS, Coalesce, Restored, RevertError, Session};
 pub use id::IdGen;
-pub use marks::{Mark, MarkKind, MarkSet};
+pub use marks::{Mark, MarkKind, MarkSet, OBJECT};
 pub use op::{Op, Origin, Position, Selection, Transaction};
-pub use page::{BodyText, PAPERS, PageSetup};
+pub use page::{BaseFonts, BodyText, PAPERS, PageSetup};
+pub use source::{Source, read_source, ruby_mark};
 pub use table::{Cell, Grid, GridCell, table_blocks, table_range};

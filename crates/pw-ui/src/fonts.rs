@@ -59,7 +59,7 @@ fn load(db: &fontdb::Database, name: &str, weight: fontdb::Weight) -> Option<egu
     let (src, index) = db.face_source(id)?;
     let data = match src {
         fontdb::Source::File(p) => std::fs::read(p).ok(),
-        fontdb::Source::Binary(b) => Some((*b).as_ref().to_vec()),
+        fontdb::Source::Binary(b) | fontdb::Source::SharedFile(_, b) => Some((*b).as_ref().to_vec()),
     }?;
     let mut fd = egui::FontData::from_owned(data);
     fd.index = index;

@@ -1,4 +1,4 @@
-use suushiki::{Atom, Node, Variant, parse};
+use suushiki::{Atom, ErrorKind, Node, Variant, parse};
 
 fn ch(c: char, atom: Atom) -> Node {
     Node::Char { ch: c, atom, variant: Variant::Normal }
@@ -60,10 +60,9 @@ fn text_keeps_spaces_and_styles() {
 #[test]
 fn errors_have_positions() {
     let e = parse(r"\frac{a}").unwrap_err();
-    assert!(e.message.contains("引数"), "{e}");
+    assert!(e.kind == ErrorKind::MissingArgument, "{e}");
     let e = parse(r"a + \unknown").unwrap_err();
-    assert!(e.message.contains("unknown"));
-    assert_eq!(e.at, 12);
+    assert_eq!((e.kind, e.at), (ErrorKind::UnknownCommand("unknown".into()), 4));
     assert!(parse("{a").is_err());
     assert!(parse("a}").is_err());
     assert!(parse(r"\left( a").is_err());

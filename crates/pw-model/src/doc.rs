@@ -123,6 +123,8 @@ pub struct Document {
     /// Character size and line spacing of the body text in the author's layout version. `None` is the default
     /// (10pt, 17.5pt). Used only for horizontal writing.
     pub body_text: Option<crate::BodyText>,
+    /// Base fonts.
+    pub fonts: crate::BaseFonts,
     blocks: Vec<Block>,
     rev: u64,
     ids: IdGen,
@@ -148,6 +150,7 @@ impl Document {
             mode: Mode::default(),
             page: None,
             body_text: None,
+            fonts: Default::default(),
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
             ids,
@@ -242,10 +245,17 @@ impl Document {
     pub fn insert_text_op(&self, block: &BlockId, at: usize, s: &str, marks: &[MarkKind]) -> Op {
         let text = strip_newlines(s);
         let n = text::grapheme_len(&text);
+        // Characters inserted inside a furigana range belong to it (those inserted at its ends do not)
+        let inside = self
+            .block(block)
+            .into_iter()
+            .flat_map(|b| b.marks().iter())
+            .filter(|m| matches!(m.kind, MarkKind::Ruby { .. }) && m.range.start < at && at < m.range.end)
+            .map(|m| m.kind.clone());
         Op::InsertText {
             block: block.clone(),
             at,
-            marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(),
+            marks: marks.iter().cloned().chain(inside).map(|k| Mark::new(k, 0..n)).collect(),
             text,
         }
     }
@@ -521,6 +531,12 @@ impl Document {
                     return Err(ModelError::Mismatch(block.clone()));
                 }
                 b.attrs = after.clone();
+            }
+            Op::SetFonts { before, after } => {
+                // As with the title, if it was changed in "Document settings" in between, keep that
+                if self.fonts == *before {
+                    self.fonts = after.clone();
+                }
             }
             Op::SetTitle { before, after } => {
                 if after.text.contains(['\n', '\r']) {

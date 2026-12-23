@@ -129,6 +129,44 @@ impl Block {
         &self.marks
     }
 
+    /// Whether it is plain text only, without objects such as math and without furigana.
+    pub fn is_plain(&self) -> bool {
+        !self.marks.iter().any(|m| m.kind.is_content())
+    }
+
+    /// Text shown to the AI (with math and furigana written as characters too).
+    pub fn source(&self) -> String {
+        crate::Source::of(self).text
+    }
+
+    /// Characters-only text for the outline and the like (math as LaTeX, furigana left out).
+    pub fn label(&self) -> String {
+        if !self.text.contains(crate::OBJECT) {
+            return self.text.clone();
+        }
+        crate::text::graphemes(&self.text).iter().enumerate().map(|(i, g)| self.math_at(i).map_or(*g, |m| m.0)).collect()
+    }
+
+    /// The math at character `at` (LaTeX, and whether it is display math).
+    pub fn math_at(&self, at: usize) -> Option<(&str, bool)> {
+        self.marks.iter().find_map(|m| match &m.kind {
+            crate::MarkKind::Math { latex, display } if m.range.contains(&at) => Some((latex.as_str(), *display)),
+            _ => None,
+        })
+    }
+
+    /// Whether the paragraph has just one formula and it is display math.
+    pub fn display_math(&self) -> Option<&str> {
+        let mut cs = self.text.chars();
+        if (cs.next(), cs.next()) != (Some(crate::OBJECT), None) {
+            return None;
+        }
+        self.marks.iter().find_map(|m| match &m.kind {
+            crate::MarkKind::Math { latex, display: true } => Some(latex.as_str()),
+            _ => None,
+        })
+    }
+
     /// Number of characters (grapheme clusters).
     pub fn len(&self) -> usize {
         text::grapheme_len(&self.text)
@@ -174,8 +212,10 @@ impl Block {
     }
 }
 
+/// Removes line breaks and characters that cannot be written in XML (control characters and so on). Tabs
+/// stay.
 pub(crate) fn strip_newlines(s: &str) -> String {
-    s.chars().filter(|c| !matches!(c, '\n' | '\r')).collect()
+    s.chars().filter(|c| *c == '\t' || !(*c < ' ' || matches!(*c, '\u{FFFE}' | '\u{FFFF}'))).collect()
 }
 
 #[cfg(test)]

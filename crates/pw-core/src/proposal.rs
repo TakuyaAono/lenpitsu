@@ -8,8 +8,8 @@
 use std::fmt;
 
 use pw_model::{
-    BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mode, ModelError, Op, Origin, Session,
-    Transaction, table_blocks, table_range, text,
+    Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, Mark as ContentMark, MarkKind, MarkSet, Mode, ModelError, Op,
+    Origin, Session, Transaction, read_source, table_blocks, table_range, text,
 };
 
 /// Result of taking a proposal.
@@ -221,6 +221,8 @@ pub enum ProposeError {
     BadTitle,
     /// A change to a block without a target.
     NoTarget,
+    /// The math cannot be read (formula and reason).
+    BadFormula(String, String),
 }
 
 impl fmt::Display for ProposeError {
@@ -237,6 +239,10 @@ impl fmt::Display for ProposeError {
             ProposeError::Duplicate(id) => write!(f, "the proposal changes block {id} more than once"),
             ProposeError::BadTitle => write!(f, "the title must be one line of 1 to {TITLE_MAX_CHARS} characters"),
             ProposeError::NoTarget => write!(f, "an edit has no target block"),
+            ProposeError::BadFormula(latex, why) => write!(
+                f,
+                "the formula ${latex}$ cannot be read: {why}. Fix the LaTeX, or write \\$ for a literal dollar sign"
+            ),
         }
     }
 }
@@ -327,6 +333,9 @@ impl ProposalQueue {
                 });
                 continue;
             }
+            if e.kind != EditKind::Delete {
+                check_formulas(&e.text)?;
+            }
             let target = e.target.clone().ok_or(ProposeError::NoTarget)?;
             let b = doc
                 .block(&target)
@@ -343,7 +352,7 @@ impl ProposalQueue {
                 }
             }
             items.push(ProposedEdit {
-                base_text: b.text().to_string(),
+                base_text: b.source(),
                 base_kind: b.attrs.kind,
                 edit: e,
                 state: EditState::Pending,
@@ -536,7 +545,7 @@ impl ProposalQueue {
                 // If the text is the same as when proposed, it is not stale even if there were changes in
                 // between (such as one reverted by undo)
                 let moved = e.edit.kind != EditKind::InsertAfter
-                    && block.is_some_and(|b| b.text() != e.base_text);
+                    && block.is_some_and(|b| b.source() != e.base_text);
                 if gone || moved {
                     e.state = EditState::Stale;
                     changed = true;
@@ -735,11 +744,18 @@ fn insert_lines(doc: &mut Document, mut after: BlockId, lines: &[&str], ops: &mu
                 let number = pending.max().unwrap_or(1).max(doc.next_table());
                 let cols = rows.iter().map(Vec::len).max().unwrap_or(1);
                 table_blocks(doc, number, &rows, cols, header)
+                    .into_iter()
+                    .map(|b| {
+                        let (t, marks) = read_source(b.text());
+                        Block::new(b.id.clone(), b.attrs.clone(), &t).with_marks(marks)
+                    })
+                    .collect()
             }
             None => {
                 rest = tail;
                 let (kind, t) = parse_line(line);
-                vec![doc.new_block(BlockAttrs::new(kind), t)]
+                let (t, marks) = read_source(t);
+                vec![doc.new_block(BlockAttrs::new(kind), &t).with_marks(marks)]
             }
         };
         for block in blocks {
@@ -841,6 +857,74 @@ fn parse_marks(line: &str) -> (BlockKind, &str) {
     (BlockKind::Paragraph, line)
 }
 
+/// Whether all the math written there can be read.
+fn check_formulas(text: &str) -> Result<(), ProposeError> {
+    for line in text.split('\n') {
+        for m in read_source(line).1 {
+            if let MarkKind::Math { latex, .. } = &m.kind
+                && let Err(e) = suushiki::parse(latex)
+            {
+                return Err(ProposeError::BadFormula(latex.clone(), format!("{:?} at byte {}", e.kind, e.at)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Ops that replace the text of a block with `new`. Keeps the equal parts at the start and end and replaces
+/// only the middle (preserves the marks of the equal parts). `content` is the math and furigana to apply to
+/// `new`.
+fn replace_text_ops(doc: &Document, id: &BlockId, new: &str, content: &[ContentMark], ops: &mut Vec<Op>) -> Result<(), ModelError> {
+    let b = doc.block(id).ok_or_else(|| ModelError::NoBlock(id.clone()))?;
+    let old_content: Vec<ContentMark> = b.marks().iter().filter(|m| m.kind.is_content()).cloned().collect();
+    // Math is represented by the same character (U+FFFC), so compare its contents too
+    let units = |s: &str, marks: &[ContentMark]| -> Vec<(String, Option<MarkKind>)> {
+        text::graphemes(s)
+            .into_iter()
+            .enumerate()
+            .map(|(i, g)| (g.to_string(), marks.iter().find(|m| m.kind.is_object() && m.range.contains(&i)).map(|m| m.kind.clone())))
+            .collect()
+    };
+    let (old, new_units) = (units(b.text(), &old_content), units(new, content));
+    let pre = old.iter().zip(&new_units).take_while(|(a, b)| a == b).count();
+    let max_suf = old.len().min(new_units.len()) - pre;
+    let suf = old.iter().rev().zip(new_units.iter().rev()).take(max_suf).take_while(|(a, b)| a == b).count();
+    let start = ops.len();
+    if old.len() - suf > pre {
+        ops.push(doc.delete_text_op(id, pre..old.len() - suf)?);
+    }
+    let ins: String = new_units[pre..new_units.len() - suf].iter().map(|x| x.0.as_str()).collect();
+    if !ins.is_empty() {
+        // Inserted characters do not take over the marks of the preceding character (excluding links). Text
+        // by the AI goes in as plain characters
+        let n = text::grapheme_len(&ins);
+        ops.push(Op::InsertText { block: id.clone(), at: pre, text: ins, marks: MarkSet::from_marks(content.iter().cloned()).slice(pre..pre + n) });
+    }
+    if old_content.is_empty() && content.is_empty() {
+        return Ok(());
+    }
+    // Fix differences in the furigana of the characters that stay
+    let mut now = b.clone();
+    if ops.len() > start {
+        let mut scratch = doc.clone();
+        let mut tx = Transaction::new(Origin::System);
+        tx.ops = ops[start..].to_vec();
+        scratch.apply(tx)?;
+        now = scratch.block(id).ok_or_else(|| ModelError::NoBlock(id.clone()))?.clone();
+    }
+    let want = MarkSet::from_marks(content.iter().cloned());
+    let mut kinds: Vec<MarkKind> = now.marks().iter().chain(want.iter()).map(|m| m.kind.clone()).filter(MarkKind::is_content).collect();
+    kinds.sort();
+    kinds.dedup();
+    for kind in kinds {
+        let (before, after) = (now.marks().ranges_of(&kind), want.ranges_of(&kind));
+        if before != after {
+            ops.push(Op::SetMarks { block: id.clone(), kind, before, after });
+        }
+    }
+    Ok(())
+}
+
 /// Turns one change into Ops.
 fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), ModelError> {
     if e.kind == EditKind::Title {
@@ -874,33 +958,14 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
             if kind != b.attrs.kind {
                 ops.push(doc.set_attrs_op(target, BlockAttrs { kind, ..b.attrs.clone() })?);
             }
-            // Keep the equal parts at the start and end of the text and replace only the middle (preserves
-            // the marks of the equal parts)
-            let old: Vec<&str> = text::graphemes(b.text());
-            let new: Vec<&str> = text::graphemes(first);
-            let pre = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
-            let max_suf = old.len().min(new.len()) - pre;
-            let suf = old
-                .iter()
-                .rev()
-                .zip(new.iter().rev())
-                .take(max_suf)
-                .take_while(|(a, b)| a == b)
-                .count();
-            if old.len() - suf > pre {
-                ops.push(doc.delete_text_op(target, pre..old.len() - suf)?);
-            }
-            let ins: String = new[pre..new.len() - suf].concat();
-            if !ins.is_empty() {
-                // Inserted characters do not take over the marks of the preceding character (excluding
-                // links). Text by the AI goes in as plain characters
-                ops.push(doc.insert_text_op(target, pre, &ins, &[]));
-            }
+            let (first, content) = read_source(first);
+            replace_text_ops(doc, target, &first, &content, ops)?;
             let mut after = target.clone();
             if let BlockKind::Cell(_) = kind {
                 // A new paragraph in the cell
                 for line in lines {
-                    let nb = doc.new_block(BlockAttrs::new(kind), line);
+                    let (t, marks) = read_source(line);
+                    let nb = doc.new_block(BlockAttrs::new(kind), &t).with_marks(marks);
                     let id = nb.id.clone();
                     ops.push(Op::InsertBlock { after: Some(after), block: nb });
                     after = id;
@@ -923,7 +988,7 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, ops: &mut Vec<Op>) -> Result<(), M
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pw_model::{IdGen, MarkKind};
+    use pw_model::IdGen;
 
     fn doc(paras: &[&str]) -> Document {
         let mut d = Document::with_id_gen(IdGen::fixed(1));
@@ -1416,6 +1481,43 @@ mod tests {
             .submit(&d, AiPolicy::Auto, "c", d.rev(), vec![edit(id(&d, 1), EditKind::Delete, "")], "", "")
             .unwrap();
         assert!(q.needs_confirmation(&d, &big, DeleteGuard::default()));
+    }
+
+    #[test]
+    fn formulas_and_readings_go_through_the_ai() {
+        let mut d = doc(&["図書館の式"]);
+        let a = id(&d, 0);
+        let run = |d: &mut Document, text: &str| {
+            let mut ops = Vec::new();
+            ops_for_edit(d, &edit(a.clone(), EditKind::Replace, text), &mut ops)?;
+            let mut tx = Transaction::user();
+            tx.ops = ops;
+            d.apply(tx)
+        };
+        for text in [
+            "<ruby>図書館<rt>としょかん</rt></ruby>の式 $x^2$ と $y$",
+            "<ruby>図書館<rt>ライブラリー</rt></ruby>の式 $y$",
+            "<ruby>図<rt>と</rt>書<rt>しょ</rt>館<rt>かん</rt></ruby>の式 $y$ と $y$",
+            "図書館の式 $y$ と $z$",
+            "$z$",
+            "",
+            "図書館の式",
+        ] {
+            let before = d.blocks()[0].source();
+            let applied = run(&mut d, text).unwrap();
+            assert_eq!(d.blocks()[0].source(), text);
+            d.check_invariants().unwrap();
+            // Undo reverts it, and it can be applied again
+            let mut undo = Transaction::user();
+            undo.ops = applied.inverse;
+            d.apply(undo).unwrap();
+            assert_eq!(d.blocks()[0].source(), before);
+            d.apply(applied.tx).unwrap();
+            assert_eq!(d.blocks()[0].source(), text);
+        }
+        let mut q = ProposalQueue::new();
+        let e = q.submit(&d, AiPolicy::Approval, "AI", d.rev(), vec![edit(a.clone(), EditKind::Replace, r"$\frac{a}$")], "", "").unwrap_err();
+        assert!(matches!(e, ProposeError::BadFormula(..)), "{e}");
     }
 
     #[test]

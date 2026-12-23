@@ -20,3 +20,5 @@ pw-page.workspace = true
 yokogumi.workspace = true
 genko-grid.workspace = true
 frame-xhtml.workspace = true
+suushiki.workspace = true
+math-core.workspace = true

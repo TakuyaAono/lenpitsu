@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.3.0 (unreleased)
+
+- Added a `tag` to things placed in lines (`InlineObject`), and their places are given in `Page::objects` (in table cells too)
+- Paragraphs can be centered (`ParaStyle::center`)
+
 ## 0.2.0 (unreleased)
 
 - The look of characters (font, size, raising and lowering) can be changed for part of a paragraph (`Paragraph::spans`). Underlines and colors are drawn by the caller, guided by `Span::tag`

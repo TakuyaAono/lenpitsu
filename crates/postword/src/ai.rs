@@ -325,7 +325,8 @@ impl Ai {
                     continue;
                 }
                 let Some(b) = doc.block(target) else { continue };
-                if b.text() != e.base_text {
+                let source = pw_model::Source::of(b);
+                if source.text != e.base_text {
                     continue;
                 }
                 let n = b.len();
@@ -346,7 +347,7 @@ impl Ai {
                             let mut pos = 0;
                             for h in &d.hunks {
                                 if !h.old.is_empty() {
-                                    strike.push(h.old.clone());
+                                    strike.push(source.to_block(&h.old));
                                 }
                                 after.push((ng[pos..h.new.start].concat(), false));
                                 after.push((h.new_text.clone(), true));

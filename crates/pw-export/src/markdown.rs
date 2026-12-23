@@ -1,12 +1,12 @@
 //! Export to Markdown (GitHub Flavored Markdown).
 //!
-//! Marks missing from Markdown (underline, superscript, subscript) are kept as HTML elements. HTML elements
-//! are also used where symbols such as those for bold would not be read as marks because of the neighboring
-//! characters (such as next to punctuation).
+//! Marks missing from Markdown (underline, superscript, subscript, furigana) are kept as HTML elements. Math
+//! is `$…$` and `$$…$$`. Fonts are dropped. HTML elements are also used where symbols such as those for bold
+//! would not be read as marks because of the neighboring characters (such as next to punctuation).
 
 use pw_model::{Block, BlockKind, Document, Grid, MarkKind, table_range};
 
-use crate::flow::{Segment, segments};
+use crate::flow::segments;
 
 /// Turns a document into Markdown.
 pub fn write(doc: &Document) -> String {
@@ -97,20 +97,40 @@ fn table(out: &mut String, blocks: &[Block]) {
 /// Text of a block.
 fn line(b: &Block) -> String {
     let segs = segments(b);
+    let in_cell = b.kind().cell().is_some();
     let mut s = String::new();
     for (i, seg) in segs.iter().enumerate() {
         let neighbours = [i.checked_sub(1).and_then(|p| segs.get(p)), segs.get(i + 1)];
-        let plain_around = neighbours.iter().flatten().all(|n| n.kinds.is_empty());
+        let plain_around = neighbours.iter().flatten().all(|n| n.kinds.iter().all(|k| matches!(k, MarkKind::Font(_))) && n.math.is_none());
         let html = !(plain_around && can_flank(&seg.text));
-        let mut close = Vec::new();
-        for k in &seg.kinds {
-            let (open, end) = tags(k, html);
-            s.push_str(&open);
-            close.push(end);
+        if seg.ruby_start && !neighbours[0].is_some_and(|p| p.ruby.is_some()) {
+            s.push_str("<ruby>");
         }
-        s.push_str(&escape(seg));
-        for c in close.iter().rev() {
-            s.push_str(c);
+        if !seg.is_blank() {
+            let mut close = Vec::new();
+            for k in &seg.kinds {
+                let (open, end) = tags(k, html);
+                s.push_str(&open);
+                close.push(end);
+            }
+            match seg.math {
+                Some((latex, display)) => {
+                    let q = if display { "$$" } else { "$" };
+                    // A vertical bar in a table would be read as a cell separator
+                    let latex = if in_cell { latex.replace('|', "\\vert ") } else { latex.to_string() };
+                    s.push_str(&format!("{q}{latex}{q}"));
+                }
+                None => s.push_str(&escape(&seg.text)),
+            }
+            for c in close.iter().rev() {
+                s.push_str(c);
+            }
+        }
+        if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
+            s.push_str(&format!("<rt>{}</rt>", escape(rt)));
+            if neighbours[1].is_none_or(|n| n.ruby.is_none()) {
+                s.push_str("</ruby>");
+            }
         }
     }
     escape_line_start(s)
@@ -135,6 +155,8 @@ fn tags(k: &MarkKind, html: bool) -> (String, String) {
         MarkKind::Underline => tag("u"),
         MarkKind::Superscript => tag("sup"),
         MarkKind::Subscript => tag("sub"),
+        // Markdown cannot express fonts. Furigana and math are written with the segments
+        MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } => Default::default(),
         MarkKind::Link(url) => {
             let url: String = url
                 .chars()
@@ -152,10 +174,10 @@ fn tags(k: &MarkKind, html: bool) -> (String, String) {
 }
 
 /// Puts `\\` before characters that would be read as Markdown symbols.
-fn escape(seg: &Segment<'_>) -> String {
+fn escape(t: &str) -> String {
     let mut s = String::new();
-    for c in seg.text.chars() {
-        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|') {
+    for c in t.chars() {
+        if matches!(c, '\\' | '`' | '*' | '_' | '[' | ']' | '<' | '>' | '&' | '~' | '|' | '$') {
             s.push('\\');
         }
         s.push(c);
@@ -235,6 +257,17 @@ mod tests {
             p("見る", vec![Mark::new(MarkKind::Link("https://example.com/a(b)".into()), 0..2)]),
             "[見る](<https://example.com/a(b)>)\n"
         );
+    }
+
+    #[test]
+    fn formulas_and_readings() {
+        let p = |src: &str| {
+            let (t, m) = pw_model::read_source(src);
+            write(&doc(vec![(BlockKind::Paragraph, t.as_str(), m)]))
+        };
+        assert_eq!(p("式 $x^2$ と 5$"), "式 $x^2$ と 5\\$\n");
+        assert_eq!(p("$$a|b$$"), "$$a|b$$\n");
+        assert_eq!(p("<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>へ"), "<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>へ\n");
     }
 
     #[test]

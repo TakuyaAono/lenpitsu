@@ -119,7 +119,7 @@ fn outline_width_follows_the_headings() {
 fn overwriting_a_file_with_unreadable_parts_asks_first() {
     let dir = temp("overwrite");
     let file = dir.join("ほかのソフト.epub");
-    // Replace a chapter of a Lenpitsu EPUB with one that has a table and ruby, to pass for a file made by
+    // Replace a chapter of a Lenpitsu EPUB with one that has a table and notes, to pass for a file made by
     // other software
     let mut doc = sample_document();
     doc.meta.title = "本".into();
@@ -135,12 +135,12 @@ fn overwriting_a_file_with_unreadable_parts_asks_first() {
     h.run_steps(3);
     h.get_by_role_and_label(egui::accesskit::Role::AlertDialog, "上書き保存すると、消えるものがあります");
     assert!(h.query_by_label("・ 表").is_none(), "表は読める");
-    h.get_by_label("・ ルビ（読みがな）");
+    h.get_by_label("・ 注・囲み");
     assert!(h.query_by_label("・ 数式").is_none());
     assert_eq!(std::fs::read(&file).unwrap(), original);
     h.get_by_label("やめる").click();
     h.run_steps(3);
-    assert!(h.query_by_label("・ ルビ（読みがな）").is_none());
+    assert!(h.query_by_label("・ 注・囲み").is_none());
     assert_eq!(std::fs::read(&file).unwrap(), original);
 
     // It does not ask for another name. If the original file is overwritten after that, it does ask
@@ -155,11 +155,11 @@ fn overwriting_a_file_with_unreadable_parts_asks_first() {
     // From the 2nd time on it does not ask
     h.state_mut().save_checked(file.clone(), true, None);
     h.run_steps(3);
-    assert!(h.query_by_label("・ ルビ（読みがな）").is_none());
+    assert!(h.query_by_label("・ 注・囲み").is_none());
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// Adds a table and ruby to the end of the chapter.
+/// Adds a table and notes to the end of the chapter.
 fn with_foreign_parts(epub: &[u8]) -> Vec<u8> {
     use std::io::{Cursor, Read, Write};
     let mut from = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
@@ -171,7 +171,7 @@ fn with_foreign_parts(epub: &[u8]) -> Vec<u8> {
         f.read_to_end(&mut data).unwrap();
         if name.ends_with("ch-001.xhtml") {
             let s = String::from_utf8(data).unwrap();
-            let add = "<table><tr><td>甲</td></tr></table><p><ruby>漢<rt>かん</rt></ruby></p></body>";
+            let add = "<table><tr><td>甲</td></tr></table><aside><p>注</p></aside></body>";
             data = s.replace("</body>", add).into_bytes();
         }
         let o = zip::write::SimpleFileOptions::default().compression_method(f.compression());

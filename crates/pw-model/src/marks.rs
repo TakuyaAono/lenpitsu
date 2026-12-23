@@ -13,6 +13,48 @@ pub enum MarkKind {
     Subscript,
     /// Link (target URL).
     Link(String),
+    /// Font (font family name). Only one applies to a character.
+    Font(String),
+    /// Furigana (ruby). The range is the base characters. `alt` keeps adjacent ranges with the same reading
+    /// from being joined into one, and has no other meaning.
+    Ruby { text: String, alt: bool },
+    /// Math (LaTeX). Applies to one [`OBJECT`] character. `display` means display math.
+    Math { latex: String, display: bool },
+}
+
+/// The character that marks the place of something other than a character (math and so on) in the text.
+pub const OBJECT: char = '\u{FFFC}';
+
+impl MarkKind {
+    pub fn math(latex: &str, display: bool) -> Self {
+        // `$` separates math in exchanges with the AI, so leave no bare `$`
+        let mut out = String::new();
+        let mut escaped = false;
+        for c in latex.trim().chars().map(|c| if matches!(c, '\n' | '\r') { ' ' } else { c }) {
+            if c == '$' && !escaped {
+                out.push('\\');
+            }
+            escaped = c == '\\' && !escaped;
+            out.push(c);
+        }
+        MarkKind::Math { latex: out, display }
+    }
+
+    /// Whether the mark stands for an object (math and so on) rather than characters.
+    pub fn is_object(&self) -> bool {
+        matches!(self, MarkKind::Math { .. })
+    }
+
+    /// Whether the mark is treated as part of the contents (written in the text the AI reads, and compared as
+    /// contents on rewriting). Does not include decorations.
+    pub fn is_content(&self) -> bool {
+        self.is_object() || matches!(self, MarkKind::Ruby { .. })
+    }
+
+    /// Whether the mark is taken over by characters typed right after it.
+    pub fn is_inherited(&self) -> bool {
+        !(self.is_content() || matches!(self, MarkKind::Link(_)))
+    }
 }
 
 /// One mark. The range is in grapheme cluster positions.

@@ -167,7 +167,9 @@ pub struct EditParam {
     /// first for a table without a header row; `\|` for a literal bar, `<br>` for a new paragraph in a cell; up to 20 columns).
     /// To change a table cell, replace that cell's block: its text is taken literally. Deleting a cell only empties it,
     /// and insert_after on a cell inserts after the whole table.
-    /// No markup for bold etc.
+    /// Formulas: `$LaTeX$` inside a sentence, `$$LaTeX$$` alone on a line for a formula on its own line. Write `\$` for a literal
+    /// dollar sign that would otherwise start a formula. Readings (furigana): `<ruby>図書館<rt>としょかん</rt></ruby>`.
+    /// Keep the formulas and readings that read_range returned unless you mean to change them. No markup for bold etc.
     #[serde(default)]
     pub text: String,
 }
@@ -411,7 +413,7 @@ fn outline(d: &Document, doc_id: &str, nonce: &str) -> String {
             }
             _ => level,
         };
-        let head: String = text::graphemes(b.text()).into_iter().take(20).collect();
+        let head: String = text::graphemes(&b.source()).into_iter().take(20).collect();
         let more = if b.len() > 20 { "…" } else { "" };
         let _ = writeln!(
             body,
@@ -463,7 +465,7 @@ fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<(String,
             "{}{} {}",
             id_tag(b),
             b.kind().cell().map(|_| format!(" <{}>", kind_name(b.kind()))).unwrap_or_default(),
-            pw_core::proposal::format_line(b.kind(), b.text())
+            pw_core::proposal::format_line(b.kind(), &b.source())
         );
     }
     let mut s = format!("rev {}, {} characters\n", d.rev(), used);
@@ -491,7 +493,8 @@ fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<(String, LogRes
     let mut hits = 0;
     let mut more = false;
     'outer: for b in d.blocks() {
-        let t = b.text();
+        let source = b.source();
+        let t = source.as_str();
         let ranges: Vec<(usize, usize)> = match &re {
             Some(re) => re
                 .find_iter(t)
@@ -600,7 +603,7 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams) -> Result<(
             ),
             EditKind::Replace => {
                 let (kind, first, _) = pw_core::proposal::split_replace(b.attrs.kind, &e.text);
-                let df = ja_diff::diff(b.text(), first);
+                let df = ja_diff::diff(&b.source(), first);
                 let hunks: Vec<String> = df
                     .hunks
                     .iter()

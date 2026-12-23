@@ -15,11 +15,13 @@ use pw_model::{
 };
 
 mod a11y;
+mod inline;
 mod suggest;
 
+pub use inline::{CanvasFonts, MathView, OpenObject};
 pub use suggest::{Suggestion, SuggestionAction};
 
-use crate::atlas::{GlyphAtlas, Synth};
+use crate::atlas::GlyphAtlas;
 use crate::{edit, table};
 
 /// Color of the text.
@@ -104,19 +106,26 @@ struct LayoutKey {
     zoom: u32,
 }
 
+type Built = (Layout<Color32>, Vec<inline::Object>, Vec<inline::Reading>);
+
 struct Cached {
     key: LayoutKey,
     layout: Layout<Color32>,
+    /// Objects placed in the line (in the order of [`parley::InlineBox`] IDs).
+    objects: Vec<inline::Object>,
+    readings: Vec<inline::Reading>,
     /// Rectangles per grapheme (the origin is the top left of the character area of the block). Computed only
     /// once, when needed for the IME or screen readers.
     rects: std::cell::OnceCell<Vec<Rect>>,
 }
 
 impl Cached {
-    fn new(key: LayoutKey, layout: Layout<Color32>) -> Self {
+    fn new(key: LayoutKey, (layout, objects, readings): Built) -> Self {
         Self {
             key,
             layout,
+            objects,
+            readings,
             rects: std::cell::OnceCell::new(),
         }
     }
@@ -219,6 +228,12 @@ pub struct Canvas {
     suggestions: Vec<Suggestion>,
     /// Proposal frames (laid out in this frame).
     ghosts: Vec<suggest::Ghost>,
+    fonts: CanvasFonts,
+    math: Option<inline::MathFonts>,
+    /// An object to edit was chosen (goes into the result of this frame).
+    open: Option<OpenObject>,
+    /// The text last copied. If the pasted text is the same, marks and math are inserted too.
+    copied: Option<(String, Vec<pw_model::Block>)>,
 }
 
 /// Mouse operation on the text being composed.
@@ -242,6 +257,8 @@ pub struct CanvasOutput {
     pub suggestion: Option<SuggestionAction>,
     /// How pasted text was treated (made into a table, or inserted as text because it could not be).
     pub pasted: Option<Pasted>,
+    /// The object whose edit window opens (by double-click, or Enter with math selected).
+    pub open: Option<OpenObject>,
 }
 
 /// How pasted text was treated.
@@ -285,6 +302,10 @@ impl Canvas {
             ime_mouse_down: false,
             suggestions: Vec::new(),
             ghosts: Vec::new(),
+            fonts: CanvasFonts::default(),
+            math: None,
+            open: None,
+            copied: None,
         }
     }
 
@@ -447,6 +468,7 @@ impl Canvas {
                 }
             });
         out.focused = self.focused;
+        out.open = self.open.take();
         if self.focused {
             // Blinking of the caret
             ui.ctx()
@@ -595,19 +617,23 @@ impl Canvas {
             if self.cache.get(&b.id).is_some_and(|c| c.key == key) {
                 continue;
             }
-            let layout = self.build_layout(&key, width);
-            self.cache.insert(b.id.clone(), Cached::new(key, layout));
+            let made = self.build_layout(&key, width);
+            self.cache.insert(b.id.clone(), Cached::new(key, made));
         }
         self.cache.retain(|k, _| alive.contains(k));
     }
 
-    fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Layout<Color32> {
+    fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Built {
         let z = self.zoom;
         let st = block_style(key.kind);
         let text = &key.text;
+        let width = (width - st.indent * z).max(if key.kind.cell().is_some() { 8.0 } else { 40.0 });
+        let family = self.family(key.kind);
+        let objects = self.objects(key, width);
+        let spacing = self.ruby_spacing(key);
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
-            st.family,
+            &family,
         ))));
         b.push_default(StyleProperty::FontSize(st.size * z));
         b.push_default(StyleProperty::FontWeight(FontWeight::new(st.weight)));
@@ -636,11 +662,30 @@ impl Canvas {
                     b.push(StyleProperty::Brush(LINK), r.clone());
                     b.push(StyleProperty::Underline(true), r);
                 }
+                // Append the body font for fonts that lack characters
+                MarkKind::Font(f) => b.push(
+                    StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(format!("{}, {family}", inline::quote(f))))),
+                    r,
+                ),
+                MarkKind::Ruby { .. } | MarkKind::Math { .. } => {}
             }
         }
+        for (&i, &w) in &spacing {
+            if let Some(r) = text::byte_range(text, i..i + 1) {
+                b.push(StyleProperty::LetterSpacing(w), r);
+            }
+        }
+        for (i, (at, o)) in objects.iter().enumerate() {
+            b.push_inline_box(inline::inline_box(i, *at, o));
+        }
         let mut layout = b.build(text);
-        layout.break_all_lines(Some((width - st.indent * z).max(if key.kind.cell().is_some() { 8.0 } else { 40.0 })));
-        layout
+        // Display math is centered horizontally
+        if text.chars().eq([pw_model::OBJECT]) && key.marks.iter().any(|m| matches!(m.kind, MarkKind::Math { display: true, .. })) {
+            layout.set_alignment(parley::Alignment::Center, Default::default());
+        }
+        layout.break_all_lines(Some(width));
+        let readings = self.readings(key, &layout, &spacing);
+        (layout, objects.into_iter().map(|o| o.1).collect(), readings)
     }
 
     fn geom_of(&self, id: &BlockId) -> Option<&Geom> {
@@ -751,7 +796,15 @@ impl Canvas {
         if resp.double_clicked()
             && let Some(p) = resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p)))
         {
-            self.sel = word_at(doc, &p);
+            let object = resp.interact_pointer_pos().and_then(|p| self.object_at(doc, to_content(p)));
+            self.sel = match &object {
+                Some(OpenObject::Math(b, at)) => Selection {
+                    anchor: Position::new(b.clone(), *at),
+                    focus: Position::new(b.clone(), at + 1),
+                },
+                _ => word_at(doc, &p),
+            };
+            self.open = object;
         }
         if resp.dragged()
             && let (Some(a), Some(p)) = (
@@ -789,6 +842,15 @@ impl Canvas {
                     }
                 }
                 egui::Event::Paste(t) => {
+                    // If it was copied in Lenpitsu, insert marks, math and furigana too
+                    let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
+                    if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && !c.1.is_empty())
+                        && let Ok(s) = edit::insert_blocks(session, &self.sel, blocks, now_ms)
+                    {
+                        self.after_edit(s);
+                        changed = true;
+                        continue;
+                    }
                     // Outside a table, in a horizontal document, tables from Excel and the like become tables
                     let read = if session.doc().mode == pw_model::Mode::Yokogaki
                         && table::cell_at(session.doc(), &self.sel).is_none()
@@ -818,12 +880,12 @@ impl Canvas {
                 }
                 egui::Event::Copy => {
                     if !self.sel.is_caret() {
-                        ui.ctx().copy_text(edit::selected_text(session.doc(), &self.sel));
+                        self.copy(ui, session.doc());
                     }
                 }
                 egui::Event::Cut => {
                     if !self.sel.is_caret() {
-                        ui.ctx().copy_text(edit::selected_text(session.doc(), &self.sel));
+                        self.copy(ui, session.doc());
                         if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
                             self.after_edit(s);
                             changed = true;
@@ -865,6 +927,10 @@ impl Canvas {
         let r = match key {
             K::Backspace => Some(edit::backspace(session, &self.sel, now_ms)),
             K::Delete => Some(edit::delete_forward(session, &self.sel, now_ms)),
+            K::Enter if !m.command && !m.shift && self.selected_math(doc).is_some() => {
+                self.open = self.selected_math(doc).map(|(b, at)| OpenObject::Math(b, at));
+                return false;
+            }
             K::Enter if !m.command => Some(edit::split(session, &self.sel, now_ms)),
             K::Tab if !m.command && !m.alt && table::cell_at(doc, &self.sel).is_some() => {
                 Some(table::next_cell(session, &self.sel, m.shift, now_ms))
@@ -958,6 +1024,20 @@ impl Canvas {
             }
             _ => false,
         }
+    }
+
+    /// Where the math is, if exactly one is selected.
+    pub fn selected_math(&self, doc: &Document) -> Option<(BlockId, usize)> {
+        let (s, e) = edit::ordered(doc, &self.sel);
+        let one = s.block == e.block && e.offset == s.offset + 1 && doc.block(&s.block)?.math_at(s.offset).is_some();
+        one.then_some((s.block, s.offset))
+    }
+
+    /// Copies the selection.
+    fn copy(&mut self, ui: &Ui, doc: &Document) {
+        let t = edit::selected_text(doc, &self.sel);
+        self.copied = Some((t.clone(), edit::copy_blocks(doc, &self.sel)));
+        ui.ctx().copy_text(t);
     }
 
     /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to
@@ -1120,29 +1200,23 @@ impl Canvas {
                 );
             }
             // Glyphs
+            let mut pen = inline::Pen { atlas: &mut atlas, mesh: &mut mesh, painter: &painter, ppp };
+            pen.text(&c.layout, base.to_pos2(), 0.0);
+            for r in &c.readings {
+                pen.reading(r, base.to_pos2());
+            }
             for line in c.layout.lines() {
                 for item in line.items() {
-                    let PositionedLayoutItem::GlyphRun(run) = item else {
-                        continue;
+                    let run = match item {
+                        PositionedLayoutItem::GlyphRun(run) => run,
+                        PositionedLayoutItem::InlineBox(b) => {
+                            let at = base.to_pos2() + vec2(b.x, b.y + b.baseline.unwrap_or(b.height));
+                            pen.object(&c.objects[b.id as usize], self.math.as_ref(), at, INK);
+                            continue;
+                        }
                     };
                     let style = run.style();
-                    let color = style.brush;
-                    let r = run.run();
-                    let font = r.font();
-                    let size = r.font_size();
-                    let synth = Synth::from_parley(r.synthesis());
-                    for gl in run.positioned_glyphs() {
-                        atlas.add_glyph(
-                            &mut mesh,
-                            font,
-                            gl.id,
-                            size * ppp,
-                            synth,
-                            base.to_pos2() + vec2(gl.x, gl.y),
-                            ppp,
-                            color,
-                        );
-                    }
+                    let size = run.run().font_size();
                     let x0 = base.x + run.offset();
                     let x1 = x0 + run.advance();
                     let by = base.y + run.baseline();
@@ -1305,6 +1379,7 @@ fn char_class(c: char) -> u8 {
         '\u{30A0}'..='\u{30FF}' | '\u{FF66}'..='\u{FF9F}' => 2, // Katakana
         '\u{4E00}'..='\u{9FFF}' | '\u{3400}'..='\u{4DBF}' | '々' => 3, // Kanji
         c if c.is_alphanumeric() => 4,
+        pw_model::OBJECT => 0,                                 // Math and other objects always go one at a time
         c if c.is_whitespace() => 5,
         _ => 6,
     }
@@ -1336,7 +1411,7 @@ fn step(doc: &Document, p: &Position, fwd: bool, word: bool) -> Position {
         let mut o = p.offset + 1;
         if word {
             let c = class_at(b.text(), p.offset);
-            while o < len && class_at(b.text(), o) == c {
+            while c != 0 && o < len && class_at(b.text(), o) == c {
                 o += 1;
             }
         }
@@ -1354,7 +1429,7 @@ fn step(doc: &Document, p: &Position, fwd: bool, word: bool) -> Position {
         let mut o = p.offset - 1;
         if word {
             let c = class_at(b.text(), o);
-            while o > 0 && class_at(b.text(), o - 1) == c {
+            while c != 0 && o > 0 && class_at(b.text(), o - 1) == c {
                 o -= 1;
             }
         }
@@ -1374,11 +1449,11 @@ fn word_at(doc: &Document, p: &Position) -> Selection {
     let at = p.offset.min(len - 1);
     let c = class_at(b.text(), at);
     let mut s = at;
-    while s > 0 && class_at(b.text(), s - 1) == c {
+    while c != 0 && s > 0 && class_at(b.text(), s - 1) == c {
         s -= 1;
     }
     let mut e = at + 1;
-    while e < len && class_at(b.text(), e) == c {
+    while c != 0 && e < len && class_at(b.text(), e) == c {
         e += 1;
     }
     Selection {

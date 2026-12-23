@@ -109,7 +109,14 @@ impl Canvas {
                     let mut widths: Vec<f32> = Vec::new();
                     let x0 = rects.get(cs).map(|r| r.left()).unwrap_or(line_rect.left());
                     for gi in cs..ce {
-                        let s = graphemes.get(gi).copied().unwrap_or("");
+                        // For math, have the LaTeX read in place of the one character (a character can be up
+                        // to 255 bytes long)
+                        let math = c.key.marks.iter().find_map(|m| match &m.kind {
+                            pw_model::MarkKind::Math { latex, .. } if m.range.contains(&gi) => Some(format!(" {latex} ")),
+                            _ => None,
+                        });
+                        let s = math.as_deref().unwrap_or(graphemes.get(gi).copied().unwrap_or(""));
+                        let s = &s[..s.floor_char_boundary(255)];
                         value.push_str(s);
                         lens.push(s.len().min(255) as u8);
                         let r = rects.get(gi).copied().unwrap_or(line_rect);

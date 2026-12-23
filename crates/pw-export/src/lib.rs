@@ -3,13 +3,17 @@
 //! - [`flow`] — converts between the XHTML of the reflowable version (manuscript) and the document model
 //! - [`epub`] — writes and reads the saved file (EPUB)
 //! - [`layout`] — layout of the author's layout version. PDF is made from it too
+//! - [`fonts`] — finds the fonts used in the layout and on screen
+//! - [`math`] — MathML and OMML for math
 //! - [`docx`], [`markdown`] — export to other formats
 
 pub mod docx;
 pub mod epub;
 pub mod flow;
+pub mod fonts;
 pub mod layout;
 pub mod markdown;
+pub mod math;
 
 pub use epub::{UNTITLED, AppManifest, LayoutCache, Loaded, SaveOptions, load, save, save_fixed, save_with};
 pub use flow::ReadNotes;

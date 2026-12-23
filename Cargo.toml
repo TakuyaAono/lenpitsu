@@ -13,7 +13,7 @@ rust-version = "1.96"
 genko-grid = { path = "crates/genko-grid", version = "0.1.0" }
 epub-multi = { path = "crates/epub-multi", version = "0.1.0" }
 frame-xhtml = { path = "crates/frame-xhtml", version = "0.1.0" }
-yokogumi = { path = "crates/yokogumi", version = "0.2.0" }
+yokogumi = { path = "crates/yokogumi", version = "0.3.0" }
 suushiki = { path = "crates/suushiki", version = "0.1.0" }
 pw-page = { path = "crates/pw-page" }
 pw-model = { path = "crates/pw-model" }
@@ -32,16 +32,19 @@ egui = { version = "0.38.1", default-features = false }
 egui_kittest = { version = "0.38.1", features = ["wgpu", "snapshot"] }
 eframe = { version = "0.38.1", default-features = false, features = ["accesskit", "clipboard", "links", "wgpu"] }
 # Finds the fonts of the running system (the product bundles no fonts)
-fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs"] }
+fontdb = { version = "0.24.0", default-features = false, features = ["std", "fs", "memmap"] }
 # pw-canvas: paragraph layout and glyph rasterization for the editing view (Apache-2.0 OR MIT)
 parley = "0.14.0"
 swash = "0.2.11"
 pdf-writer = "0.16.0"
-quick-xml = "0.42.0"
+# escape-html: table of the named entities of XHTML (&mdash; and so on)
+quick-xml = { version = "0.42.0", features = ["escape-html"] }
 # Shaping (the Rust port of HarfBuzz. MIT). Fonts are read with skrifa (MIT OR Apache-2.0); keep its
 # read-fonts version in step with harfrust
 harfrust = "0.16.2"
 skrifa = "0.50.0"
+# pw-export: MathML for saving (LaTeX → MathML Core. MIT)
+math-core = "0.9.1"
 miniz_oxide = "0.9.1"
 sha2 = "0.11.3"
 subsetter = "0.2.6"

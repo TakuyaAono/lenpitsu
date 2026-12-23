@@ -58,6 +58,8 @@ pub enum Op {
     },
     /// Changes the title.
     SetTitle { before: crate::TitleState, after: crate::TitleState },
+    /// Changes the base fonts of the document.
+    SetFonts { before: crate::BaseFonts, after: crate::BaseFonts },
 }
 
 impl Op {
@@ -121,6 +123,7 @@ impl Op {
                 after: before,
             },
             Op::SetTitle { before, after } => Op::SetTitle { before: after, after: before },
+            Op::SetFonts { before, after } => Op::SetFonts { before: after, after: before },
         }
     }
 
@@ -133,7 +136,7 @@ impl Op {
             | Op::MoveBlock { block, .. }
             | Op::SetAttrs { block, .. } => Some(block),
             Op::InsertBlock { block, .. } | Op::DeleteBlock { block, .. } => Some(&block.id),
-            Op::SetTitle { .. } => None,
+            Op::SetTitle { .. } | Op::SetFonts { .. } => None,
         }
     }
 }

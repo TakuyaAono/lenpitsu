@@ -2,13 +2,14 @@
 //!
 //! Writing: splits into chapter files at each level 1 heading. A block is one element (`h1` to `h6`, `p`,
 //! `li` of `ul`/`ol`, `td`/`th` of tables), with the block ID as `id` and the style name as `class`. Marks
-//! are `strong`, `em`, `u`, `s`, `sup`, `sub` and `a`. Reading: reads the elements above, and keeps only the
-//! text inside unknown elements (figures and math will be added in M3).
+//! are `strong`, `em`, `u`, `s`, `sup`, `sub` and `a`; the font is `font-family` on a `span`, furigana is
+//! `ruby`, and math is `math` (the original LaTeX is kept in `annotation`). Reading: reads the elements
+//! above, and keeps only the text inside unknown elements. Math without a LaTeX annotation cannot be read.
 
 use std::collections::HashSet;
 
 use epub_multi::escape;
-use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, Mark, MarkKind, Mode, text};
+use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, Mark, MarkKind, Mode, OBJECT, text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -38,7 +39,7 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
             let label = g
                 .iter()
                 .find(|b| matches!(b.kind(), BlockKind::Heading(_)) && !b.is_empty())
-                .map(|b| b.text().to_string())
+                .map(|b| b.label())
                 .unwrap_or_else(|| title.to_string());
             Chapter {
                 href: format!("text/ch-{:03}.xhtml", i + 1),
@@ -210,12 +211,15 @@ fn block_attrs(b: &Block) -> String {
 fn order(k: &MarkKind) -> u8 {
     match k {
         MarkKind::Link(_) => 0,
+        MarkKind::Font(_) => 1,
         MarkKind::Bold => 1,
         MarkKind::Italic => 2,
         MarkKind::Underline => 3,
         MarkKind::Strike => 4,
         MarkKind::Superscript => 5,
         MarkKind::Subscript => 6,
+        // These do not appear among the marks of a segment ([`Segment::ruby`], [`Segment::math`])
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } => 7,
     }
 }
 
@@ -228,6 +232,8 @@ fn open_tag(k: &MarkKind) -> String {
         MarkKind::Strike => "<s>".into(),
         MarkKind::Superscript => "<sup>".into(),
         MarkKind::Subscript => "<sub>".into(),
+        MarkKind::Font(f) => format!("<span style=\"font-family: {}\">", escape(&css_family(f))),
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } => String::new(),
     }
 }
 
@@ -240,17 +246,59 @@ fn close_tag(k: &MarkKind) -> &'static str {
         MarkKind::Strike => "</s>",
         MarkKind::Superscript => "</sup>",
         MarkKind::Subscript => "</sub>",
+        MarkKind::Font(_) => "</span>",
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } => "",
     }
+}
+
+/// Font name written in CSS (in quotes).
+pub(crate) fn css_family(name: &str) -> String {
+    format!("'{}'", name.replace('\\', "\\\\").replace('\'', "\\'"))
+}
+
+/// The first name in `font-family` of `style` (generic names such as `serif` are not read).
+fn first_family(style: &str) -> Option<String> {
+    let v = style.split(';').find_map(|d| {
+        let (k, v) = d.split_once(':')?;
+        k.trim().eq_ignore_ascii_case("font-family").then_some(v.trim())
+    })?;
+    let name = match v.chars().next()? {
+        q @ ('"' | '\'') => {
+            let mut out = String::new();
+            let mut cs = v[1..].chars();
+            while let Some(c) = cs.next().filter(|c| *c != q) {
+                out.push(if c == '\\' { cs.next()? } else { c });
+            }
+            out
+        }
+        _ => v.split(',').next()?.trim().to_string(),
+    };
+    let generic = ["serif", "sans-serif", "monospace", "cursive", "fantasy", "system-ui", "inherit", "initial", "unset", "math"];
+    (!name.is_empty() && !generic.contains(&name.to_ascii_lowercase().as_str())).then_some(name)
 }
 
 /// A run of characters with the same marks.
 pub(crate) struct Segment<'a> {
     pub text: String,
-    /// The marks applied (from the outside, in the order of [`order`]).
+    /// The marks applied (from the outside, in the order of [`order`]). Does not include furigana and math.
     pub kinds: Vec<&'a MarkKind>,
+    /// For math, the LaTeX and whether it is display math. `text` is one [`OBJECT`] character.
+    pub math: Option<(&'a str, bool)>,
+    /// The reading, if within a furigana range.
+    pub ruby: Option<&'a str>,
+    /// Whether it is the first or the last segment of a furigana range.
+    pub ruby_start: bool,
+    pub ruby_end: bool,
 }
 
-/// Divides the text of a block where the marks change.
+impl Segment<'_> {
+    /// Whether the segment has no characters (an empty paragraph, a U+FFFC without contents).
+    pub fn is_blank(&self) -> bool {
+        self.math.is_none() && self.text.chars().all(|c| c == OBJECT)
+    }
+}
+
+/// Divides the text of a block where the marks change. Each math is a segment of its own.
 pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
     let g = text::graphemes(b.text());
     let mut cuts: Vec<usize> = vec![0, g.len()];
@@ -258,32 +306,59 @@ pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
         cuts.push(m.range.start.min(g.len()));
         cuts.push(m.range.end.min(g.len()));
     }
+    for (i, _) in g.iter().enumerate().filter(|(_, c)| c.starts_with(OBJECT)) {
+        cuts.extend([i, i + 1]);
+    }
     cuts.sort_unstable();
     cuts.dedup();
     cuts.windows(2)
         .map(|w| {
             let (a, z) = (w[0], w[1]);
-            let mut kinds: Vec<&MarkKind> = b
-                .marks()
-                .iter()
-                .filter(|m| m.range.start <= a && z <= m.range.end)
-                .map(|m| &m.kind)
-                .collect();
+            let over = || b.marks().iter().filter(|m| m.range.start <= a && z <= m.range.end);
+            let mut kinds: Vec<&MarkKind> = over().map(|m| &m.kind).filter(|k| !k.is_content()).collect();
             kinds.sort_by_key(|k| order(k));
-            Segment { text: g[a..z].concat(), kinds }
+            let ruby = over().find_map(|m| match &m.kind {
+                MarkKind::Ruby { text, .. } => Some((text.as_str(), m.range.clone())),
+                _ => None,
+            });
+            Segment {
+                text: g[a..z].concat(),
+                kinds,
+                math: if g[a].starts_with(OBJECT) { b.math_at(a) } else { None },
+                ruby_start: ruby.as_ref().is_some_and(|r| r.1.start == a),
+                ruby_end: ruby.as_ref().is_some_and(|r| r.1.end == z),
+                ruby: ruby.map(|r| r.0),
+            }
         })
         .collect()
 }
 
-/// Text and marks of a block. Elements are opened and closed for each segment.
+/// Text and marks of a block. Elements are opened and closed for each segment. The `ruby` of furigana goes
+/// outside the marks.
 fn inline(s: &mut String, b: &Block) {
-    for seg in segments(b) {
-        for k in &seg.kinds {
-            s.push_str(&open_tag(k));
+    let segs = segments(b);
+    for (i, seg) in segs.iter().enumerate() {
+        // Adjacent furigana are put side by side in one ruby
+        if seg.ruby_start && !i.checked_sub(1).is_some_and(|p| segs[p].ruby.is_some()) {
+            s.push_str("<ruby>");
         }
-        s.push_str(&escape(&seg.text));
-        for k in seg.kinds.iter().rev() {
-            s.push_str(close_tag(k));
+        if !seg.is_blank() {
+            for k in &seg.kinds {
+                s.push_str(&open_tag(k));
+            }
+            match seg.math {
+                Some((latex, display)) => s.push_str(&crate::math::mathml(latex, display)),
+                None => s.push_str(&escape(&seg.text)),
+            }
+            for k in seg.kinds.iter().rev() {
+                s.push_str(close_tag(k));
+            }
+        }
+        if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
+            s.push_str(&format!("<rt>{}</rt>", escape(rt)));
+            if segs.get(i + 1).is_none_or(|n| n.ruby.is_none()) {
+                s.push_str("</ruby>");
+            }
         }
     }
 }
@@ -390,10 +465,27 @@ struct Building {
     marks: Vec<Mark>,
     /// Open marks (kind, start).
     open: Vec<(Option<MarkKind>, usize)>,
+    /// In the open `ruby`, the start of the base characters without a reading yet.
+    ruby: Option<usize>,
+    /// The ranges of `rb` without a reading yet.
+    rb: std::collections::VecDeque<std::ops::Range<usize>>,
+    /// Whether the trailing space came from a line break (indentation by formatting).
+    soft_end: bool,
+}
+
+/// An element of which only the text inside is taken (its other contents are skipped).
+struct Capture {
+    /// For math, whether it is display math. `None` for a furigana reading.
+    math: Option<bool>,
+    text: String,
+    /// Depth of the element whose text is being taken (counted by the skip depth).
+    at: Option<usize>,
 }
 
 /// Reads the XHTML of a chapter and adds blocks to `out`.
-pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &mut ReadNotes) -> Result<(), String> {
+/// `exact` is for files Lenpitsu wrote. Spaces at the start and end of paragraphs are then kept as part of
+/// the text.
+pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &mut ReadNotes, exact: bool) -> Result<(), String> {
     let mut r = Reader::from_str(xhtml);
     r.config_mut().trim_text(false);
     // Nesting of lists (whether numbered)
@@ -405,6 +497,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     let mut nested = 0usize;
     // Depth of the element being skipped
     let mut skip = 0usize;
+    let mut capture: Option<Capture> = None;
     let mut in_body = false;
     loop {
         let ev = r.read_event().map_err(|e| pw_i18n::t!("export-xhtml-unreadable", error = e.to_string()))?;
@@ -414,6 +507,13 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 let name = local(&e);
                 if skip > 0 {
                     skip += 1;
+                    if let Some(c) = capture.as_mut().filter(|c| c.math.is_some())
+                        && name == "annotation"
+                        && attr(&e, "encoding").as_deref() == Some(crate::math::TEX)
+                    {
+                        c.at = Some(skip);
+                        c.text.clear();
+                    }
                     continue;
                 }
                 if name == "body" {
@@ -424,8 +524,20 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     continue;
                 }
                 match name.as_str() {
+                    // A paragraph in a list item becomes the text of the item. From the 2nd on, it is
+                    // appended
+                    "p" if cur.as_ref().is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. })) => {
+                        let b = cur.as_mut().expect("確かめた");
+                        if b.text.trim().is_empty() {
+                            b.id = b.id.take().or_else(|| attr(&e, "id"));
+                            b.class = b.class.take().or_else(|| attr(&e, "class"));
+                        } else {
+                            push_unique(&mut notes.flattened, "p");
+                            push_text(b, "\n");
+                        }
+                    }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         let cell = table.as_ref().and_then(|t| t.cell.as_ref()).map(|c| c.0);
                         if cell.is_some() && name != "p" {
                             push_unique(&mut notes.flattened, &name);
@@ -446,7 +558,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         cur = Some(Building::new(attr(&e, "id"), class, kind));
                     }
                     "ul" | "ol" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         lists.push(name == "ol");
                     }
                     "table" if table.is_some() => {
@@ -454,12 +566,12 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         nested += 1;
                     }
                     "table" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         table = Some(TableRead::new(out));
                     }
                     "thead" | "tbody" | "tfoot" | "colgroup" | "caption" | "tr" if nested > 0 => {}
                     "thead" | "tbody" | "tfoot" | "colgroup" | "caption" | "tr" if table.is_some() => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         let t = table.as_mut().expect("確かめた");
                         match name.as_str() {
                             "tr" => t.next_row(),
@@ -472,7 +584,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                     "td" | "th" if table.is_some() => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         let t = table.as_mut().expect("確かめた");
                         if nested == 0 {
                             let span = |k| attr(&e, k).and_then(|v| v.trim().parse::<u16>().ok()).unwrap_or(1);
@@ -480,14 +592,17 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             t.cell = Some((c, attr(&e, "id"), attr(&e, "class"), out.len()));
                         }
                     }
-                    "figure" | "math" | "svg" | "img" | "script" | "style" | "aside" | "rt" | "rp" => {
-                        // rt and rp are ruby readings (only the base characters are kept until ruby is added
-                        // in M3)
-                        match name.as_str() {
-                            "rp" => {}
-                            "rt" => push_unique(&mut notes.skipped, "ruby"),
-                            _ => push_unique(&mut notes.skipped, &name),
-                        }
+                    "math" => {
+                        skip = 1;
+                        capture = Some(Capture { math: Some(attr(&e, "display").as_deref() == Some("block")), text: String::new(), at: None });
+                    }
+                    "rt" => {
+                        skip = 1;
+                        capture = Some(Capture { math: None, text: String::new(), at: Some(1) });
+                    }
+                    "rp" => skip = 1,
+                    "figure" | "svg" | "img" | "script" | "style" | "aside" => {
+                        push_unique(&mut notes.skipped, &name);
                         skip = 1;
                     }
                     _ => {
@@ -504,7 +619,13 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                                 "sup" => Some(MarkKind::Superscript),
                                 "sub" => Some(MarkKind::Subscript),
                                 "a" => attr(&e, "href").map(MarkKind::Link),
-                                "span" | "ruby" | "rb" => None,
+                                "span" => attr(&e, "style").and_then(|s| first_family(&s)).map(MarkKind::Font),
+                                "ruby" => {
+                                    b.ruby = Some(text::grapheme_len(&b.text));
+                                    b.rb.clear();
+                                    None
+                                }
+                                "rb" => None,
                                 other => {
                                     push_unique(&mut notes.flattened, other);
                                     None
@@ -522,34 +643,68 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 let name = e.local_name().as_ref().to_string();
                 if skip > 0 {
                     skip -= 1;
+                    if let Some(c) = &mut capture
+                        && c.math.is_some()
+                        && c.at.is_some_and(|d| skip < d)
+                    {
+                        c.at = None;
+                    }
+                    if skip == 0
+                        && let Some(c) = capture.take()
+                    {
+                        match c.math {
+                            Some(_) if c.text.trim().is_empty() => push_unique(&mut notes.skipped, "math"),
+                            Some(display) => {
+                                let alone = cur.is_none();
+                                if alone {
+                                    cur = cell_paragraph(&mut table).or_else(|| Some(Building::new(None, None, BlockKind::Paragraph)));
+                                }
+                                let b = cur.as_mut().expect("上で作った");
+                                let at = text::grapheme_len(&b.text);
+                                b.push(OBJECT);
+                                b.marks.push(Mark::new(MarkKind::math(&c.text, display), at..at + 1));
+                                if alone && table.is_none() {
+                                    finish(&mut cur, out, ids, &mut taken, exact);
+                                }
+                            }
+                            None => {
+                                if let Some(b) = &mut cur {
+                                    b.reading(c.text.trim());
+                                }
+                            }
+                        }
+                    }
                     continue;
                 }
                 match name.as_str() {
+                    // The end of a paragraph in an item does not close the item
+                    "p" if cur.as_ref().is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. })) => {}
+                    n if is_container(n) && cur.as_ref().is_some_and(|b| b.open.is_empty()) => finish(&mut cur, out, ids, &mut taken, exact),
                     "body" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         in_body = false;
                     }
-                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => finish(&mut cur, out, ids, &mut taken),
+                    "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => finish(&mut cur, out, ids, &mut taken, exact),
                     "table" | "td" | "th" | "tr" if nested > 0 => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         if name == "table" {
                             nested -= 1;
                         }
                     }
                     "td" | "th" if table.is_some() => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         let t = table.as_mut().expect("確かめた");
                         // Put one paragraph in an empty cell too
                         if t.cell.as_ref().is_some_and(|c| c.3 == out.len()) {
                             cur = cell_paragraph(&mut table);
-                            finish(&mut cur, out, ids, &mut taken);
+                            finish(&mut cur, out, ids, &mut taken, exact);
                         }
                         if let Some(t) = &mut table {
                             t.cell = None;
                         }
                     }
                     "caption" if table.is_some() => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         if let Some(t) = &mut table
                             && t.row.is_none()
                         {
@@ -557,7 +712,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                     "table" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         if let Some(t) = table.take() {
                             t.close(out, ids, &mut taken);
                         }
@@ -570,7 +725,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                     "ul" | "ol" => {
-                        finish(&mut cur, out, ids, &mut taken);
+                        finish(&mut cur, out, ids, &mut taken, exact);
                         lists.pop();
                     }
                     _ => {
@@ -582,6 +737,16 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             if end > start {
                                 b.marks.push(Mark::new(kind, start..end));
                             }
+                        } else if let Some(b) = &mut cur {
+                            match name.as_str() {
+                                "ruby" => b.ruby = None,
+                                "rb" => {
+                                    let from = b.rb.back().map_or(b.ruby, |r| Some(r.end));
+                                    let end = text::grapheme_len(&b.text);
+                                    b.rb.extend(from.filter(|f| *f < end).map(|f| f..end));
+                                }
+                                _ => {}
+                            }
                         }
                     }
                 }
@@ -592,7 +757,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     let c = t.place(name == "th" || t.in_head, 1, 1);
                     t.cell = Some((c, attr(&e, "id"), attr(&e, "class"), out.len()));
                     cur = cell_paragraph(&mut table);
-                    finish(&mut cur, out, ids, &mut taken);
+                    finish(&mut cur, out, ids, &mut taken, exact);
                     if let Some(t) = &mut table {
                         t.cell = None;
                     }
@@ -605,7 +770,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     push_unique(&mut notes.flattened, "col");
                 }
                 if skip == 0 && name == "br" && let Some(b) = &mut cur {
-                    b.text.push(' ');
+                    b.push(' ');
                     push_unique(&mut notes.flattened, "br");
                 }
                 if skip == 0 && in_body && matches!(name.as_str(), "img" | "math" | "hr" | "svg") {
@@ -614,57 +779,71 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
             }
             Event::Text(t) => {
                 if skip > 0 {
+                    if let Some(c) = capture.as_mut().filter(|c| c.at.is_some()) {
+                        c.text.push_str(&t.xml10_content());
+                    }
                     continue;
                 }
-                if cur.is_none() && !t.xml10_content().trim().is_empty() {
+                if in_body && cur.is_none() && !t.xml10_content().trim().is_empty() {
                     cur = cell_paragraph(&mut table);
+                    // Text written directly outside paragraphs and the like becomes a paragraph (within the
+                    // frame of a list or table there is nowhere to put it)
+                    if cur.is_none() && table.is_none() {
+                        push_unique(&mut notes.flattened, "text");
+                        cur = Some(Building::new(None, None, BlockKind::Paragraph));
+                    }
                 }
                 if let Some(b) = &mut cur {
-                    push_text(&mut b.text, &t.xml10_content());
+                    push_text(b, &t.xml10_content());
                 } else if in_body && !t.xml10_content().trim().is_empty() {
-                    // Text written directly outside paragraphs and the like has nowhere to go, so it is
-                    // dropped
                     push_unique(&mut notes.skipped, "text");
                 }
             }
             Event::GeneralRef(g) => {
+                let char_ref = g.resolve_char_ref();
+                let name = g.into_inner();
+                let known = match char_ref {
+                    Ok(Some(c)) => Some(c.to_string()),
+                    // The 5 of XML, and the named entities of XHTML (&nbsp;, &mdash; and so on)
+                    _ => quick_xml::escape::resolve_xml_entity(&name)
+                        .or_else(|| quick_xml::escape::resolve_html5_entity(&name))
+                        .map(String::from),
+                };
+                let value = known.unwrap_or_else(|| {
+                    // Unknown entities are kept as written and reported
+                    if skip == 0 {
+                        push_unique(&mut notes.flattened, &format!("&{name};"));
+                    }
+                    format!("&{name};")
+                });
                 if skip > 0 {
+                    if let Some(c) = capture.as_mut().filter(|c| c.at.is_some()) {
+                        c.text.push_str(&value);
+                    }
                     continue;
                 }
-                if cur.is_none() {
+                if in_body && cur.is_none() {
                     cur = cell_paragraph(&mut table);
                 }
                 if let Some(b) = &mut cur {
-                    let s = match g.resolve_char_ref() {
-                        Ok(Some(c)) => c.to_string(),
-                        _ => match &*g.into_inner() {
-                            "amp" => "&".into(),
-                            "lt" => "<".into(),
-                            "gt" => ">".into(),
-                            "quot" => "\"".into(),
-                            "apos" => "'".into(),
-                            // Named entities of XHTML (&nbsp; and so on) cannot be read, so make them spaces
-                            _ => " ".into(),
-                        },
-                    };
-                    b.text.push_str(&s);
+                    b.push_str(&value);
                 }
             }
             Event::CData(t) => {
                 if skip == 0 && let Some(b) = &mut cur {
-                    push_text(&mut b.text, &t.into_inner());
+                    push_text(b, &t.into_inner());
                 }
             }
             _ => {}
         }
     }
-    finish(&mut cur, out, ids, &mut taken);
+    finish(&mut cur, out, ids, &mut taken, exact);
     Ok(())
 }
 
 /// Adds text. A run of whitespace containing a line break becomes one space (so that the indentation of
 /// formatted XHTML does not go into the text).
-fn push_text(dst: &mut String, s: &str) {
+fn push_text(b: &mut Building, s: &str) {
     let mut chars = s.chars().peekable();
     while let Some(c) = chars.next() {
         if c == '\n' || c == '\r' || (c.is_ascii_whitespace() && chars.peek().is_some_and(|n| *n == '\n' || *n == '\r')) {
@@ -672,22 +851,51 @@ fn push_text(dst: &mut String, s: &str) {
             while chars.peek().is_some_and(|n| n.is_ascii_whitespace()) {
                 nl |= matches!(chars.next(), Some('\n' | '\r'));
             }
-            if nl {
-                if !dst.is_empty() && !dst.ends_with(' ') {
-                    dst.push(' ');
-                }
-            } else {
-                dst.push(' ');
+            if !nl {
+                b.push(' ');
+            } else if !b.text.is_empty() && !b.text.ends_with(' ') {
+                b.push(' ');
+                b.soft_end = true;
             }
-        } else {
-            dst.push(c);
+        } else if c != OBJECT {
+            // U+FFFC is used to mark the place of math and the like, so do not insert it as a character
+            b.push(c);
         }
     }
 }
 
 impl Building {
     fn new(id: Option<String>, class: Option<String>, kind: BlockKind) -> Self {
-        Self { id, class, kind, text: String::new(), marks: Vec::new(), open: Vec::new() }
+        Self {
+            id,
+            class,
+            kind,
+            text: String::new(),
+            marks: Vec::new(),
+            open: Vec::new(),
+            ruby: None,
+            rb: Default::default(),
+            soft_end: false,
+        }
+    }
+
+    fn push(&mut self, c: char) {
+        self.text.push(c);
+        self.soft_end = false;
+    }
+
+    fn push_str(&mut self, s: &str) {
+        s.chars().filter(|c| *c != OBJECT).for_each(|c| self.push(c));
+    }
+
+    /// A furigana reading. Applies to the preceding base characters without a reading yet.
+    fn reading(&mut self, rt: &str) {
+        let end = text::grapheme_len(&self.text);
+        let Some(base) = self.rb.pop_front().or_else(|| self.ruby.map(|s| s..end)) else { return };
+        self.ruby = Some(base.end);
+        if !rt.is_empty() && base.end > base.start {
+            self.marks.push(pw_model::ruby_mark(&self.marks, base, rt));
+        }
     }
 }
 
@@ -703,12 +911,18 @@ fn is_container(name: &str) -> bool {
     matches!(name, "section" | "div" | "article" | "main" | "header" | "footer" | "nav")
 }
 
-fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, taken: &mut HashSet<BlockId>) {
+fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, taken: &mut HashSet<BlockId>, exact: bool) {
     let Some(mut b) = cur.take() else { return };
-    // Remove spaces at the start and end that came from formatting (shifting the positions of marks too)
-    let lead = b.text.len() - b.text.trim_start().len();
+    // Remove spaces at the start and end that came from formatting (shifting the positions of marks too).
+    // Full-width spaces are indents, so they stay. In files Lenpitsu wrote, everything except spaces from
+    // line breaks is part of the text
+    if b.soft_end {
+        b.text.pop();
+    }
+    let blank = |c: char| !exact && c.is_ascii_whitespace();
+    let lead = b.text.len() - b.text.trim_start_matches(blank).len();
     let lead_g = text::grapheme_len(&b.text[..lead]);
-    let txt = b.text.trim().to_string();
+    let txt = b.text.trim_matches(blank).to_string();
     let n = text::grapheme_len(&txt);
     let marks: Vec<Mark> = b
         .marks
@@ -792,7 +1006,7 @@ mod tests {
         let mut notes = ReadNotes::default();
         let mut ids = IdGen::fixed(2);
         for c in chs {
-            read_chapter(&c.xhtml, &mut out, &mut ids, &mut notes).unwrap();
+            read_chapter(&c.xhtml, &mut out, &mut ids, &mut notes, true).unwrap();
         }
         (out, notes)
     }
@@ -865,7 +1079,7 @@ mod tests {
 </table><p>後</p></body></html>"##;
         let mut out = Vec::new();
         let mut notes = ReadNotes::default();
-        read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes).unwrap();
+        read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes, false).unwrap();
         assert_eq!(
             cells(&out),
             [
@@ -909,14 +1123,101 @@ mod tests {
 </body></html>"#;
         let mut out = Vec::new();
         let mut notes = ReadNotes::default();
-        read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes).unwrap();
+        read_chapter(x, &mut out, &mut IdGen::fixed(3), &mut notes, false).unwrap();
         let texts: Vec<&str> = out.iter().map(|b| b.text()).collect();
         assert_eq!(texts, ["見出し", "改行を含む 段落と太字&スパン", "一", "二", "表", "漢字と印"]);
         assert_eq!(out[0].kind(), BlockKind::Heading(2));
         assert_eq!(out[1].marks().ranges_of(&MarkKind::Bold), vec![9..11]);
         assert_eq!(out[2].id.as_str(), "dup");
         assert_ne!(out[3].id.as_str(), "dup");
-        assert_eq!(notes.skipped, ["ruby"]);
+        assert_eq!(out[5].source(), "<ruby>漢字<rt>かんじ</rt></ruby>と印");
+        assert!(notes.skipped.is_empty());
         assert_eq!(notes.flattened, ["mark"]);
+    }
+
+    fn read(x: &str, exact: bool) -> (Vec<Block>, ReadNotes) {
+        let mut out = Vec::new();
+        let mut notes = ReadNotes::default();
+        read_chapter(&format!("<html><body>{x}</body></html>"), &mut out, &mut IdGen::fixed(3), &mut notes, exact).unwrap();
+        (out, notes)
+    }
+
+    fn round_trip(b: Vec<Block>) -> Vec<Block> {
+        let d = Document::from_blocks(b, IdGen::fixed(2)).unwrap();
+        let chs = chapters(&d, "題");
+        let (out, notes) = read_all(&chs);
+        assert_eq!(notes, ReadNotes::default(), "{}", chs[0].xhtml);
+        assert_eq!(out.len(), d.blocks().len());
+        for (a, b) in out.iter().zip(d.blocks()) {
+            assert_eq!((a.kind(), a.text(), a.marks()), (b.kind(), b.text(), b.marks()), "{}", chs[0].xhtml);
+        }
+        out
+    }
+
+    #[test]
+    fn formulas_readings_and_fonts_round_trip() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let blocks = [
+            "<ruby>図書館<rt>としょかん</rt></ruby>の式 $x^2 < y \\& z$ と $x$$x$",
+            "$$\\frac{a}{b}$$",
+            "<ruby>日<rt>ひ</rt>日<rt>ひ</rt></ruby>と<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>",
+            "$\\nosuchcommand{a}$",
+        ]
+        .iter()
+        .map(|src| {
+            let (t, mut marks) = pw_model::read_source(src);
+            marks.push(Mark::new(MarkKind::Font("It's \"A\" & B".into()), 0..1));
+            marks.push(Mark::new(MarkKind::Bold, 0..2));
+            m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks)
+        })
+        .collect();
+        round_trip(blocks);
+    }
+
+    #[test]
+    fn leading_and_trailing_spaces_stay() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let kinds = [BlockKind::Paragraph, BlockKind::Heading(2), BlockKind::ListItem { ordered: false, depth: 0 }];
+        let mut blocks = Vec::new();
+        for k in kinds {
+            for t in ["　吾輩は猫である。", "　", " 半角 ", "", "終わりに　"] {
+                blocks.push(m.new_block(BlockAttrs::new(k), t));
+            }
+        }
+        let rows = vec![vec!["　字下げ".to_string(), " x ".into()]];
+        blocks.extend(pw_model::table_blocks(&mut m, 1, &rows, 2, false));
+        round_trip(blocks);
+        // In EPUBs made by other software, only spaces from formatting are removed, and full-width spaces
+        // stay
+        let (out, _) = read("<p>\n    　吾輩は\n    猫 \n</p>", false);
+        assert_eq!(out[0].text(), "　吾輩は 猫");
+        // Reformatting a file by Lenpitsu does not let indentation in
+        let (out, _) = read("<p>\n    　吾輩は猫\n</p>", true);
+        assert_eq!(out[0].text(), "　吾輩は猫");
+    }
+
+    #[test]
+    fn paragraphs_inside_list_items() {
+        let (out, notes) = read("<ul><li><p id=\"a\">一</p></li><li>\n<p>二</p>\n<p>続き</p>\n<ul><li><p>内</p></li></ul></li></ul><p>後</p>", false);
+        let got: Vec<(BlockKind, &str)> = out.iter().map(|b| (b.kind(), b.text())).collect();
+        let li = |depth| BlockKind::ListItem { ordered: false, depth };
+        assert_eq!(got, [(li(0), "一"), (li(0), "二 続き"), (li(1), "内"), (BlockKind::Paragraph, "後")]);
+        assert_eq!(out[0].id.as_str(), "a");
+        assert_eq!(notes.flattened, ["p"]);
+    }
+
+    #[test]
+    fn entities_and_other_forms() {
+        let (out, notes) = read("<p>a&mdash;b&hellip;&copy;&nbsp;c&amp;&nosuch;</p><div>じかの文字</div>", false);
+        assert_eq!(out[0].text(), "a—b…©\u{A0}c&&nosuch;");
+        assert_eq!(out[1].text(), "じかの文字");
+        assert_eq!(notes.flattened, ["&nosuch;", "text"]);
+        let (out, notes) = read(
+            "<p><ruby><rb>図</rb><rb>書</rb><rp>(</rp><rt>と</rt><rt>しょ</rt><rp>)</rp></ruby>と<math><mi>x</mi></math>と\
+             <math display=\"block\"><semantics><mi>x</mi><annotation encoding=\"application/x-tex\">x &lt; 1</annotation></semantics></math></p>",
+            false,
+        );
+        assert_eq!(out[0].source(), "<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>とと$$x < 1$$");
+        assert_eq!(notes.skipped, ["math"]);
     }
 }

@@ -130,7 +130,7 @@ fn push_text(el: &mut Element, s: &str) {
     }
 }
 
-/// Escaping for attribute values and text.
+/// Escaping for attribute values and text. Drops control characters that XML 1.0 cannot contain.
 pub fn escape(s: &str) -> String {
     let mut out = String::with_capacity(s.len());
     for c in s.chars() {
@@ -140,6 +140,8 @@ pub fn escape(s: &str) -> String {
             '>' => out.push_str("&gt;"),
             '"' => out.push_str("&quot;"),
             '\'' => out.push_str("&apos;"),
+            '\u{FFFE}' | '\u{FFFF}' => {}
+            c if c < ' ' && !matches!(c, '\t' | '\n' | '\r') => {}
             c => out.push(c),
         }
     }

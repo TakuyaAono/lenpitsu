@@ -627,7 +627,6 @@ overwrite-other-name = 別の名前で保存
 overwrite-anyway = 上書き保存する
 loss-image = 画像・図
 loss-math = 数式
-loss-ruby = ルビ（読みがな）
 loss-aside = 注・囲み
 loss-rule = 区切りの線
 loss-text = 段落の外に置かれた文字

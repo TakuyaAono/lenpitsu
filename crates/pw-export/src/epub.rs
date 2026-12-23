@@ -15,7 +15,7 @@ use epub_multi::{
     Container, ContainerMetadata, EpubReader, EpubWriter, Item, Itemref, Package, Rootfile, Selection,
     nav_xhtml, resolve_href,
 };
-use pw_model::{BodyText, Document, IdGen, Mode, PageSetup};
+use pw_model::{BaseFonts, BodyText, Document, IdGen, Mode, PageSetup};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -63,6 +63,9 @@ pub struct AppManifest {
     /// Character size and line spacing of the body text in the author's layout version (only when specified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_text: Option<BodyTextRecord>,
+    /// Base fonts (only when specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fonts: Option<FontsRecord>,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
@@ -84,6 +87,17 @@ pub struct PageRecord {
 pub struct BodyTextRecord {
     pub size: u16,
     pub pitch: u16,
+}
+
+/// Record of the base fonts (family names). Those not specified are "Automatic".
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct FontsRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub body: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub heading: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub math: Option<String>,
 }
 
 impl From<PageSetup> for PageRecord {
@@ -193,7 +207,7 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str) -> Res
                 && b.attrs.kind == pw_model::BlockKind::Heading(1)
                 && !toc.iter().any(|(_, h): &(String, String)| h == &name)
             {
-                toc.push((b.text().to_string(), name.clone()));
+                toc.push((b.label(), name.clone()));
             }
         }
     }
@@ -341,7 +355,11 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     let mut hash = Sha256::new();
     for (i, c) in chapters.iter().enumerate() {
         let id = format!("ch{:03}", i + 1);
-        pkg.add_item(Item::new(&id, &c.href, "application/xhtml+xml"));
+        let mut item = Item::new(&id, &c.href, "application/xhtml+xml");
+        if c.xhtml.contains("<math ") {
+            item = item.with_properties("mathml");
+        }
+        pkg.add_item(item);
         pkg.spine.push(Itemref::new(&id));
         w.add_file(&format!("flow/{}", c.href), c.xhtml.as_bytes()).map_err(|e| e.to_string())?;
         hash.update(c.xhtml.as_bytes());
@@ -361,6 +379,9 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     }
     if let Some(t) = doc.body_text {
         hash.update(format!("\n{t:?}").as_bytes());
+    }
+    if doc.fonts != BaseFonts::default() {
+        hash.update(format!("\n{:?}", doc.fonts).as_bytes());
     }
     // The author also goes into the package document of the author's layout version (without one, keep the
     // same value as in earlier files)
@@ -412,6 +433,11 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         title_from_file: Some(opts.title_from_file),
         page: doc.page.map(PageRecord::from),
         body_text: doc.body_text.map(|t| BodyTextRecord { size: t.size, pitch: t.pitch }),
+        fonts: (doc.fonts != BaseFonts::default()).then(|| FontsRecord {
+            body: doc.fonts.body.clone(),
+            heading: doc.fonts.heading.clone(),
+            math: doc.fonts.math.clone(),
+        }),
         protected_ids: doc
             .blocks()
             .iter()
@@ -469,7 +495,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         }
         let path = resolve_href(&root.full_path, &item.href);
         let x = r.read_string(&path).map_err(|e| pw_i18n::t!("export-file-unreadable", path = path.clone(), error = e.to_string()))?;
-        flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes).map_err(|e| format!("{path}: {e}"))?;
+        flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes, manifest.is_some()).map_err(|e| format!("{path}: {e}"))?;
     }
     if let Some(m) = &manifest {
         for id in &m.protected_ids {
@@ -491,6 +517,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         _ => Mode::Yokogaki,
     };
     doc.page = manifest.as_ref().and_then(|m| m.page).map(PageSetup::from);
+    if let Some(f) = manifest.as_ref().and_then(|m| m.fonts.clone()) {
+        doc.fonts = BaseFonts { body: f.body, heading: f.heading, math: f.math };
+    }
     doc.body_text = manifest
         .as_ref()
         .and_then(|m| m.body_text)
@@ -503,9 +532,13 @@ fn theme_css(doc: &Document) -> String {
     // document settings
     let line = doc.body_text.map_or(1.8, |t| f32::from(t.pitch) / f32::from(t.size));
     let line = (line * 100.0).round() / 100.0;
-    let mut s = format!("body {{ font-family: \"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: {line}; }}\n");
+    let family = |f: &Option<String>| f.as_ref().map(|f| format!("{}, ", flow::css_family(f))).unwrap_or_default();
+    let (body, heading) = (family(&doc.fonts.body), family(&doc.fonts.heading));
+    let mut s = format!(
+        "body {{ font-family: {body}\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: {line}; }}\n\
+h1, h2, h3, h4, h5, h6 {{ font-family: {heading}\"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", sans-serif; }}\n"
+    );
     s.push_str("\
-h1, h2, h3, h4, h5, h6 { font-family: \"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", sans-serif; }\n\
 li.pw-wrap { list-style: none; }\n\
 table { width: 100%; border-collapse: collapse; margin: 1em 0; }\n\
 th, td { border: 1px solid #8a867c; padding: 0.3em 0.5em; text-align: left; vertical-align: top; }\n\
@@ -662,7 +695,7 @@ mod tests {
         assert!(page.contains("守られた段落") || page.contains("守"), "本文が文字のまま入る");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.2.0");
+        assert_eq!(m.layout_engine, "yokogumi 0.3.0");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)

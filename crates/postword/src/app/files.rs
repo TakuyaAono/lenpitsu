@@ -35,22 +35,21 @@ pub struct Losses {
 }
 
 /// Names of the kinds of things that would be lost.
-const LOSS_KEYS: [&str; 7] =
-    ["loss-image", "loss-math", "loss-ruby", "loss-aside", "loss-rule", "loss-text", "loss-format"];
+const LOSS_KEYS: [&str; 6] =
+    ["loss-image", "loss-math", "loss-aside", "loss-rule", "loss-text", "loss-format"];
 
 impl Losses {
     pub(super) fn new(file: &Path, notes: &pw_export::ReadNotes) -> Option<Self> {
         let skipped = notes.skipped.iter().filter_map(|n| match n.as_str() {
             "figure" | "img" | "svg" => Some(0),
             "math" => Some(1),
-            "ruby" => Some(2),
-            "aside" => Some(3),
-            "hr" => Some(4),
+            "aside" => Some(2),
+            "hr" => Some(3),
             // Things Lenpitsu does not use (they do not affect how the document looks)
             "script" | "style" => None,
-            _ => Some(5),
+            _ => Some(4),
         });
-        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(6)).collect();
+        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).collect();
         kinds.sort_unstable();
         kinds.dedup();
         (!kinds.is_empty()).then(|| Self { file: file.to_path_buf(), kinds })

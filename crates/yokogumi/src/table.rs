@@ -81,7 +81,8 @@ impl Table {
                 let inner = (w - p.style.left_indent).max(p.style.text.size);
                 for line in layout_paragraph(fonts, p, inner, opts) {
                     let h = place_line(fonts, &line, &p.style, opts, 0.0, 0.0, false).height;
-                    let shift = if c.align_right { (inner - line.width).max(0.0) } else { 0.0 };
+                    let rest = (inner - line.width).max(0.0);
+                    let shift = if c.align_right { rest } else if p.style.center { rest / 2.0 } else { 0.0 };
                     let x = col_w * c.col as f32 + pad_x + p.style.left_indent + shift;
                     lines.push(Placed { top: y, bottom: y + h, x, line, para: p });
                     y += h;
@@ -229,8 +230,9 @@ impl Sheet<'_> {
         }
         for l in self.lines.iter().filter(|l| l.top >= from - 0.01 && l.top < to - 0.01) {
             let py = y + l.top - from + gap;
-            let PlacedLine { runs, .. } = place_line(fonts, &l.line, &l.para.style, opts, x0 + l.x, py, false);
+            let PlacedLine { runs, objects, .. } = place_line(fonts, &l.line, &l.para.style, opts, x0 + l.x, py, false);
             pg.runs.extend(runs);
+            crate::push_objects(pg, l.para, &objects);
             if let Some(id) = &l.para.id
                 && pg.block_ids.last() != Some(id)
             {
@@ -294,6 +296,7 @@ mod tests {
                 left_indent: 0.0,
                 justify: false,
                 keep_with_next: false,
+                center: false,
             },
         }))
     }

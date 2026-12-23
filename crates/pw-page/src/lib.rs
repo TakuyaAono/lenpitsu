@@ -100,8 +100,13 @@ impl<'a> Face<'a> {
         self.font.cff().is_ok()
     }
 
+    /// Whether there is a glyph for this character.
+    pub fn has_char(&self, c: char) -> bool {
+        self.font.charmap().map(c).is_some_and(|g| g.to_u32() != 0)
+    }
+
     /// Whether it has an OpenType MATH table.
-    pub(crate) fn has_math(&self) -> bool {
+    pub fn has_math(&self) -> bool {
         self.font.math().is_ok()
     }
 
@@ -198,6 +203,8 @@ pub struct Document {
     pub author: String,
     pub fonts: Vec<Font>,
     pub pages: Vec<Page>,
+    /// Characters found in no font, which appear as boxes and the like.
+    pub missing: String,
 }
 
 impl Document {

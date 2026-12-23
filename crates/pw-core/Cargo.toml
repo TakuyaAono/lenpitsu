@@ -10,3 +10,4 @@ rust-version.workspace = true
 [dependencies]
 pw-model.workspace = true
 pw-i18n.workspace = true
+suushiki.workspace = true

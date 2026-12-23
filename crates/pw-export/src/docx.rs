@@ -11,7 +11,7 @@ use epub_multi::escape;
 use pw_model::{Block, BlockKind, Document, Grid, GridCell, MarkKind, Mode, table_range};
 use zip::write::SimpleFileOptions;
 
-use crate::flow::segments;
+use crate::flow::{Segment, segments};
 
 /// Bullets (number of the numbering definition). For ordered lists a new one is made for each run, starting
 /// at 2 (so that numbers start from 1).
@@ -19,6 +19,7 @@ const BULLETS: usize = 1;
 const LINK_COLOR: &str = "2F43A3";
 const HEAD: &str = "<?xml version=\"1.0\" encoding=\"UTF-8\" standalone=\"yes\"?>\n";
 const W_NS: &str = "xmlns:w=\"http://schemas.openxmlformats.org/wordprocessingml/2006/main\"";
+const M_NS: &str = "xmlns:m=\"http://schemas.openxmlformats.org/officeDocument/2006/math\"";
 const R_NS: &str = "http://schemas.openxmlformats.org/officeDocument/2006/relationships";
 const PKG_NS: &str = "http://schemas.openxmlformats.org/package/2006";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
@@ -29,6 +30,7 @@ fn twip(v: u16) -> i32 {
 }
 
 fn fonts(name: &str) -> String {
+    let name = escape(name);
     format!("<w:rFonts w:ascii=\"{name}\" w:hAnsi=\"{name}\" w:eastAsia=\"{name}\"/>")
 }
 
@@ -86,12 +88,12 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
         }
-        inline(&mut body, b, &mut links, false);
+        inline(&mut body, b, &mut links, false, half_points(doc, b.kind()));
         body.push_str("</w:p>");
     }
 
     let document = format!(
-        "{HEAD}<w:document {W_NS} xmlns:r=\"{R_NS}\"><w:body>{body}{}</w:body></w:document>",
+        "{HEAD}<w:document {W_NS} {M_NS} xmlns:r=\"{R_NS}\"><w:body>{body}{}</w:body></w:document>",
         section(doc)
     );
     let mut rels = String::new();
@@ -200,7 +202,7 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Ve
                 if cols == 1 && numeric[usize::from(at)] {
                     s.push_str("<w:pPr><w:jc w:val=\"right\"/></w:pPr>");
                 }
-                inline(s, b, links, header);
+                inline(s, b, links, header, half_points(doc, b.kind()));
                 s.push_str("</w:p>");
             }
             if c.is_none() {
@@ -244,6 +246,18 @@ fn section(doc: &Document) -> String {
     s
 }
 
+/// Size of headings (half points, when the body text is 10pt).
+const HEADINGS: [u32; 6] = [32, 26, 22, 22, 22, 22];
+
+/// Character size (half points).
+fn half_points(doc: &Document, kind: BlockKind) -> u32 {
+    let v = match kind {
+        BlockKind::Heading(l) => HEADINGS[usize::from(l.clamp(1, 6)) - 1],
+        _ => 20,
+    };
+    (v * u32::from(doc.body_text.unwrap_or_default().size) / 100).max(2)
+}
+
 fn styles(doc: &Document) -> String {
     let lang = match doc.meta.language.as_str() {
         "" | "ja" => "ja-JP".to_string(),
@@ -251,9 +265,7 @@ fn styles(doc: &Document) -> String {
     };
     // Sizes are in half points, line spacing in 1/20 points. For documents that do not specify it, line
     // spacing is left to the default of the word processor
-    let body = doc.body_text.unwrap_or_default();
-    let half = |v: u32| (v * u32::from(body.size) / 100).max(2);
-    let size = half(20);
+    let size = half_points(doc, BlockKind::Paragraph);
     let spacing = doc.body_text.map_or_else(String::new, |t| {
         format!("<w:pPr><w:spacing w:line=\"{}\" w:lineRule=\"atLeast\"/></w:pPr>", u32::from(t.pitch) * 2)
     });
@@ -261,16 +273,16 @@ fn styles(doc: &Document) -> String {
         "{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>\
 <w:lang w:val=\"{lang}\" w:eastAsia=\"ja-JP\"/></w:rPr></w:rPrDefault><w:pPrDefault>{spacing}</w:pPrDefault></w:docDefaults>\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>",
-        fonts("Yu Mincho")
+        fonts(doc.fonts.body.as_deref().unwrap_or("Yu Mincho"))
     );
-    for (i, size) in [32, 26, 22, 22, 22, 22].into_iter().enumerate() {
-        let (l, size) = (i + 1, half(size));
+    for i in 0..HEADINGS.len() {
+        let (l, size) = (i + 1, half_points(doc, BlockKind::Heading(i as u8 + 1)));
         let _ = write!(
             s,
             "<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/>\
 <w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"100\"/>\
 <w:outlineLvl w:val=\"{i}\"/></w:pPr><w:rPr>{}<w:b/><w:bCs/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>",
-            fonts("Yu Gothic")
+            fonts(doc.fonts.heading.as_deref().unwrap_or("Yu Gothic"))
         );
     }
     s.push_str("</w:styles>");
@@ -304,38 +316,27 @@ fn numbering(last: usize) -> String {
     s
 }
 
-/// Text and marks. With `bold`, all of it is bold (table headings).
-fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool) {
-    for seg in segments(b) {
-        if seg.text.is_empty() {
+/// Text and marks. With `bold`, all of it is bold (table headings). `size` is the character size (half
+/// points).
+fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool, size: u32) {
+    let segs = segments(b);
+    let mut i = 0;
+    while i < segs.len() {
+        let seg = &segs[i];
+        // For furigana, combine all segments in the range into one element
+        let len = match seg.ruby {
+            Some(_) => segs[i..].iter().position(|x| x.ruby_end).map_or(1, |n| n + 1),
+            None => 1,
+        };
+        let part = &segs[i..i + len];
+        i += len;
+        if part.iter().all(|x| x.is_blank()) {
             continue;
         }
-        let has = |k: MarkKind| seg.kinds.contains(&&k);
-        let link = seg.kinds.iter().find_map(|k| match k {
+        let link = part.iter().flat_map(|x| &x.kinds).find_map(|k| match k {
             MarkKind::Link(url) => Some(url.as_str()),
             _ => None,
         });
-        let mut props = String::new();
-        if bold || has(MarkKind::Bold) {
-            props.push_str("<w:b/><w:bCs/>");
-        }
-        if has(MarkKind::Italic) {
-            props.push_str("<w:i/><w:iCs/>");
-        }
-        if has(MarkKind::Strike) {
-            props.push_str("<w:strike/>");
-        }
-        if link.is_some() {
-            let _ = write!(props, "<w:color w:val=\"{LINK_COLOR}\"/>");
-        }
-        if has(MarkKind::Underline) || link.is_some() {
-            props.push_str("<w:u w:val=\"single\"/>");
-        }
-        if has(MarkKind::Superscript) {
-            props.push_str("<w:vertAlign w:val=\"superscript\"/>");
-        } else if has(MarkKind::Subscript) {
-            props.push_str("<w:vertAlign w:val=\"subscript\"/>");
-        }
         if let Some(url) = link {
             let i = links.iter().position(|l| *l == url).unwrap_or_else(|| {
                 links.push(url);
@@ -343,24 +344,82 @@ fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool
             });
             let _ = write!(s, "<w:hyperlink r:id=\"rIdL{}\">", i + 1);
         }
-        s.push_str("<w:r>");
-        if !props.is_empty() {
-            let _ = write!(s, "<w:rPr>{props}</w:rPr>");
-        }
-        // Tabs are written as an element, not as a character
-        for (i, t) in seg.text.split('\t').enumerate() {
-            if i > 0 {
-                s.push_str("<w:tab/>");
+        match seg.ruby {
+            Some(rt) => {
+                let small = (size / 2).max(2);
+                let _ = write!(
+                    s,
+                    "<w:r><w:ruby><w:rubyPr><w:rubyAlign w:val=\"distributeSpace\"/><w:hps w:val=\"{small}\"/><w:hpsRaise w:val=\"{}\"/>\
+<w:hpsBaseText w:val=\"{size}\"/><w:lid w:val=\"ja-JP\"/></w:rubyPr><w:rt><w:r><w:rPr><w:sz w:val=\"{small}\"/><w:szCs w:val=\"{small}\"/></w:rPr>\
+<w:t xml:space=\"preserve\">{}</w:t></w:r></w:rt><w:rubyBase>",
+                    size * 9 / 10,
+                    escape(rt)
+                );
+                for x in part {
+                    run(s, x, bold);
+                }
+                s.push_str("</w:rubyBase></w:ruby></w:r>");
             }
-            if !t.is_empty() {
-                let _ = write!(s, "<w:t xml:space=\"preserve\">{}</w:t>", escape(t));
-            }
+            None => run(s, seg, bold),
         }
-        s.push_str("</w:r>");
         if link.is_some() {
             s.push_str("</w:hyperlink>");
         }
     }
+}
+
+/// One run of characters with the same marks.
+fn run(s: &mut String, seg: &Segment<'_>, bold: bool) {
+    if let Some((latex, display)) = seg.math {
+        s.push_str(&crate::math::omml(latex, display));
+        return;
+    }
+    if seg.is_blank() {
+        return;
+    }
+    let has = |k: MarkKind| seg.kinds.contains(&&k);
+    let link = seg.kinds.iter().any(|k| matches!(k, MarkKind::Link(_)));
+    let mut props = String::new();
+    if let Some(f) = seg.kinds.iter().find_map(|k| match k {
+        MarkKind::Font(f) => Some(f),
+        _ => None,
+    }) {
+        props.push_str(&fonts(f));
+    }
+    if bold || has(MarkKind::Bold) {
+        props.push_str("<w:b/><w:bCs/>");
+    }
+    if has(MarkKind::Italic) {
+        props.push_str("<w:i/><w:iCs/>");
+    }
+    if has(MarkKind::Strike) {
+        props.push_str("<w:strike/>");
+    }
+    if link {
+        let _ = write!(props, "<w:color w:val=\"{LINK_COLOR}\"/>");
+    }
+    if has(MarkKind::Underline) || link {
+        props.push_str("<w:u w:val=\"single\"/>");
+    }
+    if has(MarkKind::Superscript) {
+        props.push_str("<w:vertAlign w:val=\"superscript\"/>");
+    } else if has(MarkKind::Subscript) {
+        props.push_str("<w:vertAlign w:val=\"subscript\"/>");
+    }
+    s.push_str("<w:r>");
+    if !props.is_empty() {
+        let _ = write!(s, "<w:rPr>{props}</w:rPr>");
+    }
+    // Tabs are written as an element, not as a character
+    for (i, t) in seg.text.split('\t').enumerate() {
+        if i > 0 {
+            s.push_str("<w:tab/>");
+        }
+        if !t.is_empty() {
+            let _ = write!(s, "<w:t xml:space=\"preserve\">{}</w:t>", escape(t));
+        }
+    }
+    s.push_str("</w:r>");
 }
 
 fn core_props(doc: &Document, title: &str) -> String {
@@ -402,6 +461,25 @@ mod tests {
         assert_eq!((count("<w:vMerge w:val=\"restart\"/>"), count("<w:vMerge/>")), (1, 1), "{x}");
         assert_eq!((count("<w:b/>"), count("w:val=\"right\"")), (2, 3), "{x}");
         assert!(x.contains("</w:tbl><w:p/><w:sectPr>"), "{x}");
+    }
+
+    #[test]
+    fn formulas_readings_and_fonts() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let (t, mut marks) = pw_model::read_source("<ruby>図書館<rt>としょかん</rt></ruby>の式 $x^2$");
+        marks.push(Mark::new(MarkKind::Font("BIZ UDゴシック".into()), 0..2));
+        let (d, dm) = pw_model::read_source("$$\\frac{a}{b}$$");
+        let p = BlockAttrs::new(BlockKind::Paragraph);
+        let blocks = vec![m.new_block(p.clone(), &t).with_marks(marks), m.new_block(p, &d).with_marks(dm)];
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(write(&d, "式").unwrap())).unwrap();
+        let mut x = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut x).unwrap();
+        let mut r = quick_xml::Reader::from_str(&x);
+        while !matches!(r.read_event().unwrap(), quick_xml::events::Event::Eof) {}
+        let count = |s: &str| x.matches(s).count();
+        assert_eq!((count("<w:ruby>"), count("<w:rubyBase><w:r><w:rPr><w:rFonts")), (1, 1), "{x}");
+        assert_eq!((count("<m:sSup>"), count("<m:oMathPara>"), count("<m:f>"), count("\u{FFFC}")), (1, 1, 1, 0), "{x}");
     }
 
     #[test]

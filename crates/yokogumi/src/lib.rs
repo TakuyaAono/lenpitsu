@@ -132,6 +132,8 @@ pub struct ParaStyle {
     pub justify: bool,
     /// Keep on the same page as the next paragraph (headings).
     pub keep_with_next: bool,
+    /// Center the lines (display math, or paragraphs with only a picture).
+    pub center: bool,
 }
 
 /// Ruby (group ruby).
@@ -152,6 +154,17 @@ pub struct InlineObject {
     pub ascent: f32,
     /// Depth below the baseline.
     pub descent: f32,
+    /// A tag for the caller. Passed on as it is to [`PlacedObject::tag`] in the output.
+    pub tag: usize,
+}
+
+/// Something in a line, placed on the page.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct PlacedObject {
+    pub tag: usize,
+    /// x of the left end, and y of the baseline (pt, from the top left of the page).
+    pub x: f32,
+    pub baseline: f32,
 }
 
 /// A range that changes the look of characters for part of a paragraph (size, font, raising and lowering).
@@ -253,6 +266,8 @@ pub struct Page {
     pub runs: Vec<GlyphRun>,
     /// Frames of table cells (drawn below the characters).
     pub cells: Vec<CellBox>,
+    /// Things in lines.
+    pub objects: Vec<PlacedObject>,
     /// IDs of the paragraphs on this page.
     pub block_ids: Vec<String>,
 }
@@ -982,6 +997,11 @@ pub fn place_line(
     PlacedLine { runs, objects, height: extra + style.line_height + extra_below, baseline }
 }
 
+/// Adds placed things to the list of the page.
+fn push_objects(pg: &mut Page, para: &Paragraph, objects: &[(usize, f32, f32)]) {
+    pg.objects.extend(objects.iter().map(|&(i, x, baseline)| PlacedObject { tag: para.objects[i].tag, x, baseline }));
+}
+
 /// Width of a string laid out as one line (for measuring heading numbers, list marks and so on).
 pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
     let para = Paragraph {
@@ -999,6 +1019,7 @@ pub fn measure_text(fonts: &FontSet, text: &str, style: &TextStyle) -> f32 {
             left_indent: 0.0,
             justify: false,
             keep_with_next: false,
+            center: false,
         },
     };
     layout_paragraph(fonts, &para, f32::MAX / 4.0, &Options::default())[0].width
@@ -1075,6 +1096,8 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
         }
         let x0 = page.margin_left + st.left_indent;
         for (li, line) in lines.iter().enumerate() {
+            let measure = page.measure() - st.left_indent;
+            let x0 = if st.center { x0 + ((measure - line.width) / 2.0).max(0.0) } else { x0 };
             let mut placed = place_line(fonts, line, st, opts, x0, y, at_top);
             if y + placed.height > bottom + 0.01 && !at_top {
                 pages.push(new_page());
@@ -1097,6 +1120,7 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
                 let mx = x0 - w - st.text.size * 0.5;
                 pg.runs.extend(place_line(fonts, &ml[0], st, opts, mx, y, at_top).runs);
             }
+            push_objects(pg, p, &placed.objects);
             pg.runs.extend(placed.runs);
             y += placed.height;
             at_top = false;

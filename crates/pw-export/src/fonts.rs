@@ -1,0 +1,232 @@
+//! Finds the fonts used in the layout and on screen.
+//!
+//! Uses the fonts of the running system and those added to Lenpitsu ([`set_added_dir`]). The product bundles
+//! no fonts. Fonts that were read once are reused.
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
+
+use pw_model::BaseFonts;
+use pw_page::system_fonts::{SystemFont, SystemFonts};
+
+/// Candidates for Mincho (body), tried from the first.
+const MINCHO: &[&str] = &["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho"];
+/// Candidates for Latin text with Mincho (proportional). Without one, the Mincho body font is used.
+const MINCHO_P: &[&str] = &["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho"];
+/// Candidates for Gothic (headings).
+const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic"];
+const GOTHIC_P: &[&str] = &["BIZ UDPGothic", "MS PGothic"];
+/// The order of search for characters missing from the body font (emoji, symbols, characters of other
+/// languages). If none of these has it, all fonts are searched.
+const FALLBACK: &[&str] = &[
+    "Yu Mincho", "Yu Gothic", "MS Mincho", "Segoe UI Symbol", "Segoe UI Emoji", "Malgun Gothic", "Microsoft YaHei", "Microsoft JhengHei", "Segoe UI",
+    "Cambria Math",
+];
+
+/// A font that was read.
+#[derive(Debug)]
+pub struct Loaded {
+    pub font: SystemFont,
+    pub data: Arc<Vec<u8>>,
+    pub japanese: bool,
+    pub latin: bool,
+}
+
+/// One entry of the font list.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Family {
+    /// Name shown on screen (the Japanese name if there is one).
+    pub name: String,
+    /// All names, including the others.
+    pub names: Vec<String>,
+    pub japanese: bool,
+    pub latin: bool,
+    /// Usable for math (has an OpenType MATH table).
+    pub math: bool,
+    /// Added to Lenpitsu.
+    pub added: bool,
+    pub path: PathBuf,
+    pub index: u32,
+}
+
+impl Family {
+    pub fn is(&self, name: &str) -> bool {
+        self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
+    }
+}
+
+/// From name and weight to the font read (`None` if missing).
+type LoadedMap = HashMap<(String, u16), Option<Arc<Loaded>>>;
+
+pub struct FontBook {
+    sys: SystemFonts,
+    added: Option<PathBuf>,
+    loaded: Mutex<LoadedMap>,
+    fallback: Mutex<HashMap<char, Option<String>>>,
+    families: OnceLock<Vec<Family>>,
+}
+
+static BOOK: RwLock<Option<Arc<FontBook>>> = RwLock::new(None);
+static ADDED: RwLock<Option<PathBuf>> = RwLock::new(None);
+
+/// Sets the location of added fonts (at startup, and when fonts are added or removed). They are read again on
+/// the next use.
+pub fn set_added_dir(dir: Option<PathBuf>) {
+    *ADDED.write().unwrap_or_else(|e| e.into_inner()) = dir;
+    *BOOK.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// The current list of fonts.
+pub fn book() -> Arc<FontBook> {
+    if let Some(b) = &*BOOK.read().unwrap_or_else(|e| e.into_inner()) {
+        return b.clone();
+    }
+    let mut slot = BOOK.write().unwrap_or_else(|e| e.into_inner());
+    if let Some(b) = &*slot {
+        return b.clone();
+    }
+    let added = ADDED.read().unwrap_or_else(|e| e.into_inner()).clone();
+    let mut sys = SystemFonts::load();
+    if let Some(d) = &added {
+        sys.add_dir(d);
+    }
+    let b = Arc::new(FontBook { sys, added, loaded: Default::default(), fallback: Default::default(), families: OnceLock::new() });
+    *slot = Some(b.clone());
+    b
+}
+
+impl FontBook {
+    /// Finds and reads a font by name and weight (the closest weight).
+    pub fn get(&self, family: &str, weight: u16) -> Option<Arc<Loaded>> {
+        let key = (family.to_string(), weight);
+        let mut map = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(key)
+            .or_insert_with(|| {
+                let font = self.sys.find_weight(&[family], weight)?;
+                let data = Arc::new(font.read().ok()?);
+                let (japanese, latin) = coverage(&pw_page::Face::new(&data, font.index)?);
+                Some(Arc::new(Loaded { font, data, japanese, latin }))
+            })
+            .clone()
+    }
+
+    fn first(&self, names: &[&str], weight: u16) -> Option<Arc<Loaded>> {
+        names.iter().find_map(|n| self.get(n, weight))
+    }
+
+    /// Body fonts (Japanese, Latin). If the one specified in the document is not on this PC or has no
+    /// Japanese characters, chosen by "Automatic".
+    pub fn body(&self, f: &BaseFonts, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        self.base(f.body.as_deref(), MINCHO, MINCHO_P, weight)
+    }
+
+    /// Heading fonts.
+    pub fn heading(&self, f: &BaseFonts) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        self.base(f.heading.as_deref(), GOTHIC, GOTHIC_P, 700)
+    }
+
+    fn base(&self, name: Option<&str>, auto: &[&str], latin: &[&str], weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        if let Some(l) = name.and_then(|n| self.get(n, weight)).filter(|l| l.japanese) {
+            return Some((l.clone(), l));
+        }
+        let cjk = self.first(auto, weight)?;
+        let latin = self.first(latin, weight).unwrap_or_else(|| cjk.clone());
+        Some((cjk, latin))
+    }
+
+    /// Math font.
+    pub fn math(&self, f: &BaseFonts) -> Option<Arc<Loaded>> {
+        let named = f.math.as_deref().and_then(|n| self.get(n, 400));
+        named.filter(|l| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_math())).or_else(|| {
+            static NAME: Mutex<Option<String>> = Mutex::new(None);
+            let mut name = NAME.lock().unwrap_or_else(|e| e.into_inner());
+            if name.is_none() {
+                *name = self.sys.math_font().map(|f| f.family);
+            }
+            self.get(name.as_deref()?, 400)
+        })
+    }
+
+    /// Name of a font with a glyph for this character (for characters missing from the body font).
+    pub fn fallback(&self, c: char) -> Option<String> {
+        let mut map = self.fallback.lock().unwrap_or_else(|e| e.into_inner());
+        map.entry(c)
+            .or_insert_with(|| {
+                let has = |n: &str| {
+                    self.get(n, 400).is_some_and(|l| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_char(c)))
+                };
+                if let Some(n) = FALLBACK.iter().find(|n| has(n)) {
+                    return Some(n.to_string());
+                }
+                self.sys.faces().find_map(|(names, f)| {
+                    self.sys.with_face(&f, |face| face.has_char(c)).unwrap_or(false).then(|| names[0].clone())
+                })
+            })
+            .clone()
+    }
+
+    /// The list of available fonts (in order of name. The first time, all fonts are examined).
+    pub fn families(&self) -> &[Family] {
+        self.families.get_or_init(|| {
+            let mut out: Vec<Family> = Vec::new();
+            for (names, f) in self.sys.faces() {
+                if names[0].starts_with('@') || out.iter().any(|x| x.is(&names[0])) {
+                    continue;
+                }
+                let Some((japanese, latin, math)) = self.sys.with_face(&f, |face| {
+                    let c = coverage(face);
+                    (c.0, c.1, face.has_math())
+                }) else {
+                    continue;
+                };
+                let name = names.iter().find(|n| !n.is_ascii()).unwrap_or(&names[0]).clone();
+                let added = self.added.as_ref().is_some_and(|d| f.path.starts_with(d));
+                out.push(Family { name, names, japanese, latin, math, added, path: f.path, index: f.index });
+            }
+            out.sort_by_key(|f| f.name.to_lowercase());
+            out
+        })
+    }
+
+    /// Files of the fonts added to Lenpitsu.
+    pub fn added_files(&self) -> Vec<PathBuf> {
+        let Some(dir) = &self.added else { return Vec::new() };
+        let mut out: Vec<PathBuf> = self.sys.faces().map(|(_, f)| f.path).filter(|p| p.starts_with(dir)).collect();
+        out.sort();
+        out.dedup();
+        out
+    }
+
+    /// Looks up a font by name (names in another language work too).
+    pub fn family(&self, name: &str) -> Option<&Family> {
+        self.families().iter().find(|f| f.is(name))
+    }
+}
+
+/// Whether it has Japanese characters, and whether it has alphanumerics.
+fn coverage(f: &pw_page::Face<'_>) -> (bool, bool) {
+    (['あ', 'ア', '日', '本', '語'].iter().all(|c| f.has_char(*c)), ['A', 'z', '0'].iter().all(|c| f.has_char(*c)))
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn finds_families_and_fallbacks() {
+        let b = book();
+        let t = std::time::Instant::now();
+        let n = b.families().len();
+        eprintln!("{n} 種類、{:?}", t.elapsed());
+        assert!(b.families().iter().any(|f| f.japanese));
+        assert!(b.math(&BaseFonts::default()).is_some());
+        // If the one specified is not on this PC, it is the same as "Automatic"
+        let missing = BaseFonts { body: Some("NoSuchFont".into()), ..Default::default() };
+        let auto = b.body(&BaseFonts::default(), 400).unwrap().0;
+        assert_eq!(b.body(&missing, 400).unwrap().0.font, auto.font);
+        // Mincho fonts have no Hangul, so it is found elsewhere
+        assert!(b.fallback('한').is_some());
+        assert_eq!(b.fallback('\u{10FFFD}'), None);
+    }
+}

@@ -22,6 +22,7 @@ fn style() -> ParaStyle {
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
+        center: false,
     }
 }
 

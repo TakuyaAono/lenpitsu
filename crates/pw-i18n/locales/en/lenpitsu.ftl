@@ -672,7 +672,6 @@ overwrite-other-name = Save under another name
 overwrite-anyway = Save over it
 loss-image = Images and figures
 loss-math = Equations
-loss-ruby = Ruby (reading aids)
 loss-aside = Notes and side boxes
 loss-rule = Divider lines
 loss-text = Text outside paragraphs
