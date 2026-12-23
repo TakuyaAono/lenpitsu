@@ -99,6 +99,9 @@ fn latex_goes_back_only_when_it_is_the_same_formula() {
 #[test]
 fn holes() {
     assert!(has_holes(&parse_simple("()/()").unwrap().nodes));
+    assert!(has_holes(&parse_simple("[[a,],[b,c]]").unwrap().nodes));
+    // A matrix with cells left empty on purpose is not converted to the simple notation
+    assert_eq!(latex_to_simple(r"\begin{bmatrix} a & \\ b & c \end{bmatrix}"), None);
     assert!(has_holes(&parse(r"\frac{a}{}").unwrap()));
     assert!(has_holes(&parse(r"\begin{pmatrix} {} & a \end{pmatrix}").unwrap()));
     assert!(!has_holes(&parse(r"\frac{a}{b} + {}_1 x").unwrap()));

@@ -19,6 +19,7 @@ pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
 mod fonts;
+mod math;
 mod recover;
 mod settings_window;
 mod table;
@@ -59,6 +60,9 @@ pub struct App {
     overwrite: Option<files::Overwrite>,
     /// The small table size picker.
     table_picker: Option<table::TablePicker>,
+    /// The window for inserting and editing math.
+    math: Option<math::MathWindow>,
+    math_view: pw_canvas::MathView,
     /// The table just pasted.
     pasted_table: Option<table::PastedTable>,
     /// The list of clients in "Connecting AI".
@@ -172,6 +176,8 @@ impl App {
             losses: None,
             overwrite: None,
             table_picker: None,
+            math: None,
+            math_view: Default::default(),
             pasted_table: None,
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
@@ -416,7 +422,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -614,6 +620,9 @@ impl App {
                 let rev = self.session.doc().rev();
                 self.canvas.set_suspended(self.dialog_open() || self.table_picker.is_some());
                 let out = self.canvas.show(ui, &mut self.session, now);
+                if let Some(o) = out.open {
+                    self.open_object(o);
+                }
                 if let Some(p) = out.pasted {
                     self.table_pasted(p);
                 }
@@ -643,6 +652,7 @@ impl App {
 
         self.table_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
+        self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
@@ -845,6 +855,8 @@ impl App {
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
             // Tables cannot be inserted on manuscript paper
             ids::INSERT_TABLE => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: self.table_picker.is_some() },
+            // Math appears as plain characters on manuscript paper, so it cannot be inserted
+            ids::INSERT_MATH => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: false },
             // Does not work yet
             _ => CmdState {
                 enabled: false,
@@ -938,6 +950,10 @@ impl App {
             }
             ids::INSERT_TABLE => {
                 self.toggle_table_picker(ctx);
+                return;
+            }
+            ids::INSERT_MATH => {
+                self.open_math();
                 return;
             }
             ids::VIEW_OUTLINE => {

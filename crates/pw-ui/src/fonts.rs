@@ -39,6 +39,10 @@ pub fn serif_family() -> egui::FontFamily {
 /// Candidates for Mincho (in the same order as the editing canvas).
 const SERIF_CANDIDATES: &[&str] = &["Yu Mincho", "Noto Serif JP", "MS Mincho"];
 
+/// How far Mincho characters are lowered (relative to the character size). To align baselines with other
+/// text, raise them by this amount.
+pub const SERIF_DROP: f32 = 0.2;
+
 /// The bold family (installed by [`install_ui_font_for`]).
 pub fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name("pw-bold".into())
@@ -102,13 +106,22 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     if let Some((name, mut fd)) = SERIF_CANDIDATES.iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f))) {
         // Yu Mincho sits high in the line. Lower it so that colored backgrounds and strikethroughs come at
         // the middle of the characters
-        fd.tweak.y_offset_factor = 0.2;
+        fd.tweak.y_offset_factor = SERIF_DROP;
         defs.font_data.insert(name.to_string(), fd.into());
         serif.insert(0, name.to_string());
     }
     defs.families.insert(serif_family(), serif);
     defs.families.insert(egui::FontFamily::Proportional, order.clone());
-    defs.families.insert(egui::FontFamily::Monospace, order);
+    // Boxes for formulas and code (Consolas for alphanumerics, BIZ UDGothic for Japanese). Without them, the
+    // UI font fills in
+    let mut mono = order;
+    for (at, name) in ["Consolas", "BIZ UDGothic"].into_iter().enumerate() {
+        if let Some(fd) = load(&db, name, normal) {
+            defs.font_data.insert(name.to_string(), fd.into());
+            mono.insert(at.min(mono.len()), name.to_string());
+        }
+    }
+    defs.families.insert(egui::FontFamily::Monospace, mono);
     ctx.set_fonts(defs);
     ja.map(|(n, _)| n.to_string())
 }

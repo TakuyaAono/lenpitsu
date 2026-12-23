@@ -354,6 +354,23 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     commit(session, sel, ops, Selection::caret(caret), Coalesce::Never, now_ms)
 }
 
+/// Inserts math (replacing the selection). With `display`, it is separated from the surrounding text into a
+/// paragraph of its own.
+pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display: bool, now_ms: u64) -> Result<Selection, ModelError> {
+    let (s, e) = ordered(session.doc(), sel);
+    let after = session.doc().block(&e.block).is_some_and(|b| e.offset < b.len());
+    let line = |text: String, marks| Line { text, marks, kind: None };
+    let math = line(pw_model::OBJECT.to_string(), vec![Mark::new(MarkKind::math(latex, display), 0..1)]);
+    let mut lines = vec![math];
+    if display && s.offset > 0 {
+        lines.insert(0, line(String::new(), Vec::new()));
+    }
+    if display && after {
+        lines.push(line(String::new(), Vec::new()));
+    }
+    insert_lines(session, sel, lines, Coalesce::Never, now_ms)
+}
+
 /// Attributes of the second paragraph after a split (body text after a heading; lists continue).
 fn next_attrs(a: &BlockAttrs) -> BlockAttrs {
     let mut n = a.clone();

@@ -386,26 +386,49 @@ impl MathView {
         self.fonts.is_some()
     }
 
-    /// Draws at the center of `area`. Shrinks if it does not fit. Slots are shown as □.
-    pub fn show(&mut self, ui: &egui::Ui, area: Rect, nodes: &[suushiki::Node], size: f32, display: bool, color: Color32) {
-        self.atlas.begin_frame(ui.ctx());
-        let Some(f) = self.fonts.clone() else { return };
-        let Some(mut font) = suushiki::MathFont::new(&f.data.0, f.data.1) else { return };
+    /// Typesets. `None` if there is no math font.
+    pub fn layout(&self, nodes: &[suushiki::Node], size: f32, display: bool) -> Option<suushiki::MathBox> {
+        let f = self.fonts.as_ref()?;
+        let mut font = suushiki::MathFont::new(&f.data.0, f.data.1)?;
         if let Some((t, _)) = &f.text {
             font = font.with_text_font(&t.0, t.1);
         }
-        let mut b = font.layout_with_holes(nodes, size, display);
+        Some(font.layout_with_holes(nodes, size, display))
+    }
+
+    /// Draws at the center of `area`. Shrinks if it does not fit. Slots and □ are shown in the color `hole`.
+    #[allow(clippy::too_many_arguments)]
+    pub fn show(&mut self, ui: &egui::Ui, area: Rect, nodes: &[suushiki::Node], size: f32, display: bool, color: Color32, hole: Color32) {
+        let Some(mut b) = self.layout(nodes, size, display) else { return };
         let k = (area.width() / b.width.max(1.0)).min(area.height() / (b.ascent + b.descent).max(1.0));
         if k < 1.0 {
-            b = font.layout_with_holes(nodes, size * k, display);
+            let Some(small) = self.layout(nodes, size * k, display) else { return };
+            b = small;
         }
         let origin = pos2(area.center().x - b.width / 2.0, area.center().y + (b.ascent - b.descent) / 2.0);
+        self.paint(ui, area, b, origin, color, hole);
+    }
+
+    /// Draws the typeset formula with the left end of the baseline at `origin`.
+    pub fn paint(&mut self, ui: &egui::Ui, area: Rect, mut b: suushiki::MathBox, origin: Pos2, color: Color32, hole: Color32) {
+        self.atlas.begin_frame(ui.ctx());
+        let Some(f) = self.fonts.clone() else { return };
+        let is_hole = |i: &suushiki::MathItem| match i {
+            suushiki::MathItem::Hole { .. } => true,
+            suushiki::MathItem::Glyph { ch, .. } => *ch == Some('□'),
+            suushiki::MathItem::Rule { .. } => false,
+        };
+        let (empty, rest) = std::mem::take(&mut b.items).into_iter().partition(is_hole);
         let mut mesh = Mesh::default();
         if let Some(t) = self.atlas.texture_id() {
             mesh.texture_id = t;
         }
         let painter = ui.painter_at(area.expand(2.0));
-        Pen { atlas: &mut self.atlas, mesh: &mut mesh, painter: &painter, ppp: ui.ctx().pixels_per_point() }.math(&b, &f, origin, color);
+        let ppp = ui.ctx().pixels_per_point();
+        for (items, color) in [(rest, color), (empty, hole)] {
+            b.items = items;
+            Pen { atlas: &mut self.atlas, mesh: &mut mesh, painter: &painter, ppp }.math(&b, &f, origin, color);
+        }
         painter.add(egui::Shape::mesh(mesh));
     }
 }

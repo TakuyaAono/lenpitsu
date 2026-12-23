@@ -21,6 +21,7 @@ impl App {
         }
         let f = canvas_fonts(&book, base);
         self.canvas_fonts = Some((book, base.clone()));
+        self.math_view.set_fonts(&f);
         self.canvas.set_fonts(f);
     }
 }

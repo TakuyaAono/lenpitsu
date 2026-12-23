@@ -22,6 +22,7 @@ pw-i18n.workspace = true
 toml.workspace = true
 pw-ui.workspace = true
 pw-canvas.workspace = true
+suushiki.workspace = true
 pw-mcp.workspace = true
 pw-export.workspace = true
 ja-diff.workspace = true

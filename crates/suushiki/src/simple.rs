@@ -11,7 +11,7 @@
 //! The output is the same syntax tree ([`Node`]) as when reading LaTeX.
 
 use crate::parse::{Accent, Atom, ErrorKind, LARGE_OPS, MAX_DEPTH, Node, ParseError, SYMBOLS, Variant, char_node, op_name, restyle};
-use crate::write::{normalize, to_latex};
+use crate::write::{has_holes, normalize, to_latex};
 
 /// Symbol names and LaTeX commands. When a symbol has two names, the first one is used for writing back.
 #[rustfmt::skip]
@@ -522,7 +522,11 @@ impl Parser<'_> {
                 self.pos = a + 1;
                 let mut row = Vec::new();
                 loop {
-                    let cell = self.list(false, true)?;
+                    let mut cell = self.list(false, true)?;
+                    if cell.is_empty() {
+                        // A place not filled in yet, the same as `{}` in LaTeX
+                        cell.push(Node::Group(Vec::new()));
+                    }
                     row.push(Node::Group(cell));
                     if self.pos >= z {
                         break;
@@ -661,7 +665,9 @@ pub fn latex_to_simple(latex: &str) -> Option<String> {
     write(&mut s, &nodes);
     let s = tidy(&s);
     let back = crate::parse(&to_latex(&parse_simple(&s).ok()?.nodes)).ok()?;
-    (normalize(&back) == normalize(&nodes)).then_some(s)
+    // A matrix cell left empty on purpose would become "a place not filled in yet" in the simple notation, so
+    // keep it as LaTeX
+    (normalize(&back) == normalize(&nodes) && has_holes(&back) == has_holes(&nodes)).then_some(s)
 }
 
 /// Joins consecutive spaces into one and removes spaces just inside brackets (the inside of `"..."` is not

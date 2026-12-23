@@ -495,18 +495,76 @@ pub fn padded(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 /// Width of the list on the left.
 pub const NAV_WIDTH: f32 = 196.0;
 
+/// A row of buttons for choosing a group of the list (no frame). Returns the number pressed.
+pub fn pills(ui: &mut Ui, selected: usize, items: &[&str]) -> Option<usize> {
+    let mut picked = None;
+    ui.horizontal_wrapped(|ui| {
+        ui.spacing_mut().item_spacing = vec2(4.0, 4.0);
+        for (i, text) in items.iter().enumerate() {
+            let on = i == selected;
+            let (font, ink) = if on { (theme::bold(14.0), theme::AI_DEEP) } else { (egui::FontId::proportional(14.0), theme::INK) };
+            let galley = ui.painter().layout_no_wrap(text.to_string(), font, ink);
+            let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x.ceil() + 24.0, theme::CONTROL_HEIGHT), Sense::click());
+            resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+            if on || resp.hovered() {
+                ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
+            }
+            ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+            if resp.has_focus() {
+                focus_ring(ui, rect.shrink(2.0));
+            }
+            if resp.clicked() {
+                picked = Some(i);
+            }
+        }
+    });
+    picked
+}
+
+/// A button with only a frame, for holding a picture (the caller draws it in the place returned). `name` is
+/// the name for screen readers.
+pub fn tile(ui: &mut Ui, size: Vec2, name: &str) -> Response {
+    let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, name));
+    let fill = if resp.hovered() { theme::AI_TINT } else { theme::PAPER };
+    let edge = Stroke::new(1.0, theme::RULE);
+    ui.painter().rect(rect, CornerRadius::same(theme::RADIUS), fill, edge, StrokeKind::Inside);
+    if resp.has_focus() {
+        focus_ring(ui, rect);
+    }
+    resp
+}
+
 /// A switch for choosing one of several side by side (portrait/landscape and so on). Returns the number
 /// pressed.
 pub fn segmented(ui: &mut Ui, width: f32, selected: usize, items: &[(Option<Icon>, &str)]) -> Option<usize> {
+    segmented_enabled(ui, width, selected, items, |_| true)
+}
+
+/// Width needed for a switch with text only.
+pub fn segmented_width(ui: &Ui, items: &[&str]) -> f32 {
+    let w = |t: &&str| ui.painter().layout_no_wrap(t.to_string(), theme::bold(14.0), theme::INK).size().x.ceil();
+    (items.iter().map(w).fold(0.0, f32::max) + 28.0) * items.len() as f32
+}
+
+/// The same as [`segmented`], with numbers that cannot be pressed.
+pub fn segmented_enabled(
+    ui: &mut Ui,
+    width: f32,
+    selected: usize,
+    items: &[(Option<Icon>, &str)],
+    enabled: impl Fn(usize) -> bool,
+) -> Option<usize> {
     let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::hover());
     let w = width / items.len() as f32;
     let mut picked = None;
     let base = ui.next_auto_id();
     for (i, (icon, text)) in items.iter().enumerate() {
         let r = Rect::from_min_size(pos2(rect.left() + w * i as f32, rect.top()), vec2(w, rect.height()));
-        let resp = ui.interact(r, base.with(("segment", i)), Sense::click());
+        let usable = enabled(i);
+        let resp = ui.interact(r, base.with(("segment", i)), if usable { Sense::click() } else { Sense::hover() });
         let on = i == selected;
-        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, on, *text));
+        resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, usable, on, *text));
         let last = i + 1 == items.len();
         let radius = CornerRadius {
             nw: if i == 0 { theme::RADIUS } else { 0 },
@@ -514,9 +572,15 @@ pub fn segmented(ui: &mut Ui, width: f32, selected: usize, items: &[(Option<Icon
             ne: if last { theme::RADIUS } else { 0 },
             se: if last { theme::RADIUS } else { 0 },
         };
-        let fill = if on || resp.hovered() { theme::AI_TINT } else { theme::PAPER };
+        let fill = match (usable, on || resp.hovered()) {
+            (false, _) => theme::KINARI,
+            (true, true) => theme::AI_TINT,
+            (true, false) => theme::PAPER,
+        };
         ui.painter().rect_filled(r, radius, fill);
-        let (font, ink) = if on {
+        let (font, ink) = if !usable {
+            (egui::FontId::proportional(14.0), theme::DISABLED)
+        } else if on {
             (theme::bold(14.0), theme::AI_DEEP)
         } else {
             (egui::FontId::proportional(14.0), theme::INK)

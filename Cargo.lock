@@ -3194,6 +3194,7 @@ dependencies = [
  "rmcp",
  "serde",
  "serde_json",
+ "suushiki",
  "tokio",
  "toml",
  "toml_edit",

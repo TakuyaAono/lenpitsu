@@ -704,6 +704,9 @@ fn tooltip(info: &command::CommandInfo, st: CmdState) -> String {
     if !st.enabled && info.id == command::ids::INSERT_TABLE {
         return t!("table-not-in-genko");
     }
+    if !st.enabled && info.id == command::ids::INSERT_MATH {
+        return t!("math-not-in-genko");
+    }
     let name = match info.shortcut {
         Some(sc) => t!("command-with-shortcut", label = info.label(), shortcut = sc.to_string()),
         None => info.label(),

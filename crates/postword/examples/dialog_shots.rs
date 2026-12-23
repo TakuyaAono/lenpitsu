@@ -1,7 +1,7 @@
 //! Screenshots for checking windows: the list of shared widgets and the rebuilt windows (Japanese and
 //! English, at 100% and 150% scale). No window is opened.
 //!
-//! `cargo run -p postword --example dialog_shots -- <output folder> [settings|proposals]` (default
+//! `cargo run -p postword --example dialog_shots -- <output folder> [settings|proposals|math]` (default
 //! `out/dialog-shots`; with `settings`, only the "Settings" window; with `proposals`, only the proposal panel
 //! and the side-by-side window)
 
@@ -320,6 +320,58 @@ fn overwrite_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let _ = std::fs::remove_dir_all(file.parent().unwrap());
 }
 
+/// The math window.
+fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::command::ids;
+    let ja = lang == "ja";
+    let word = if ja { "速さ = 距離/時間" } else { "\"speed\" = \"distance\"/\"time\"" };
+    let old = r"A = \boldsymbol{B} \otimes \boldsymbol{C}";
+    let cases: &[(&str, &str, Option<&str>, Option<&str>)] = &[
+        ("", "x = (-b +- sqrt(b^2 - 4ac))/(2a)", None, None),
+        ("-empty", "", None, None),
+        ("-error", " + (a", Some(r"x=\frac{a}{b}"), Some("math-group-brackets")),
+        ("-word", word, None, Some("math-group-greek")),
+        ("-latex", "", Some(old), Some("math-group-relations")),
+        ("-text", "E = mc^2", Some(""), Some("math-group-arrows")),
+    ];
+    for (name, typed, original, group) in cases {
+        let mut doc = pw_model::Document::new();
+        let id = doc.blocks()[0].id.clone();
+        let mut ops = Vec::new();
+        if let Some(l) = original {
+            let around = if ja { "エネルギーは$$になる。" } else { "The energy is $$ here." };
+            let text = if l.is_empty() { around.replace("$$", "") } else { format!("${l}$") };
+            let (t, marks) = pw_model::read_source(&text);
+            ops.push(pw_model::Op::InsertText { block: id.clone(), at: 0, text: t, marks });
+        }
+        doc.apply(pw_model::Transaction { ops, ..pw_model::Transaction::user() }).unwrap();
+        let mut a = App::new(doc, None);
+        a.set_autosave_root(None);
+        let mut h = harness(a, scale);
+        h.run_steps(3);
+        let doc = h.state().session().doc().clone();
+        let at = |i| pw_model::Position::new(id.clone(), i);
+        let sel = match original {
+            Some("") => pw_model::Selection::caret(at(if ja { 6 } else { 14 })),
+            Some(_) => pw_model::Selection { anchor: at(0), focus: at(1) },
+            None => pw_model::Selection::caret(at(0)),
+        };
+        h.state_mut().canvas_mut().set_selection(&doc, sel);
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::INSERT_MATH, &ctx);
+        h.run_steps(3);
+        if !typed.is_empty() {
+            h.event(egui::Event::Text(typed.to_string()));
+        }
+        h.run_steps(20);
+        if let Some(g) = group {
+            h.get_by_label(&pw_i18n::tr(g)).click();
+            h.run_steps(3);
+        }
+        save(&mut h, dir, &format!("{lang}-math{name}{suffix}.png"));
+    }
+}
+
 /// Tables: the small size picker, the bar right after pasting, and the "Rows and columns" menu.
 fn table_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let mut h = harness(App::new(sample_document(), None), scale);
@@ -364,7 +416,10 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("proposals") {
                 proposal_shots(&dir, lang, scale, suffix);
             }
-            if only.as_deref() == Some("proposals") {
+            if only.is_none() || only.as_deref() == Some("math") {
+                math_shots(&dir, lang, scale, suffix);
+            }
+            if matches!(only.as_deref(), Some("proposals" | "math")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {
