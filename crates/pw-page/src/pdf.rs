@@ -43,11 +43,11 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
 
     // Fonts
     let mut font_refs: Vec<Option<Ref>> = vec![None; doc.fonts.len()];
-    let mut remappers: Vec<subsetter::GlyphRemapper> = Vec::new();
+    let mut remappers: Vec<GlyphMap> = Vec::new();
     for (fi, (font, u)) in doc.fonts.iter().zip(&uses).enumerate() {
         let mut remapper = subsetter::GlyphRemapper::new();
         if u.glyphs.is_empty() {
-            remappers.push(remapper);
+            remappers.push(GlyphMap(None));
             continue;
         }
         for &g in u.glyphs.keys() {
@@ -56,8 +56,15 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         let face = font.face().ok_or("フォントを読めない")?;
         let upem = face.units_per_em();
         let is_cff = face.is_cff();
-        let subset = subsetter::subset(&font.data, font.index, &remapper).map_err(|e| format!("部分埋め込み: {e:?}"))?;
-        let compressed = miniz_compress(&subset);
+        // Fonts that must not be subset are embedded whole without renumbering
+        let part = face.embedding().subset;
+        let data = if part {
+            subsetter::subset(&font.data, font.index, &remapper).map_err(|e| format!("部分埋め込み: {e:?}"))?
+        } else {
+            crate::font_file(font).ok_or("フォントを取り出せない")?
+        };
+        let remapper = GlyphMap(part.then_some(remapper));
+        let compressed = miniz_compress(&data);
 
         let type0 = alloc.bump();
         let cid = alloc.bump();
@@ -71,7 +78,8 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
             .into_iter()
             .next()
             .unwrap_or_else(|| format!("Font{fi}"));
-        let base = format!("{}+{}", subset_tag(fi), ps_name.replace(' ', ""));
+        let ps_name = ps_name.replace(' ', "");
+        let base = if part { format!("{}+{ps_name}", subset_tag(fi)) } else { ps_name };
 
         pdf.type0_font(type0)
             .base_font(Name(base.as_bytes()))
@@ -204,11 +212,23 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
     Ok(pdf.finish())
 }
 
+/// Mapping of glyph numbers (unchanged for fonts embedded whole).
+struct GlyphMap(Option<subsetter::GlyphRemapper>);
+
+impl GlyphMap {
+    fn get(&self, id: u16) -> Option<u16> {
+        match &self.0 {
+            Some(m) => m.get(id),
+            None => Some(id),
+        }
+    }
+}
+
 fn set_stroke(c: &mut Content, color: Color) {
     c.set_stroke_rgb(f32::from(color.0) / 255.0, f32::from(color.1) / 255.0, f32::from(color.2) / 255.0);
 }
 
-fn write_run(content: &mut Content, doc: &Document, remappers: &[subsetter::GlyphRemapper], run: &GlyphRun, h: f32) {
+fn write_run(content: &mut Content, doc: &Document, remappers: &[GlyphMap], run: &GlyphRun, h: f32) {
     if run.glyphs.is_empty() {
         return;
     }

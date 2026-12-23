@@ -39,9 +39,9 @@ const GOTHIC_B: &str = "C:/Windows/Fonts/BIZ-UDGothicB.ttc";
 fn main() {
     // Output the version with fonts to another folder (so that it can be compared with the default)
     let (embedding, dir) = if std::env::args().any(|a| a == "--embed-fonts") {
-        (pw_page::FontEmbedding::Embed, "out/m0-embed")
+        (FontEmbedding::Embed, "out/m0-embed")
     } else {
-        (pw_page::FontEmbedding::Reference, "out/m0")
+        (FontEmbedding::Reference, "out/m0")
     };
     let out = Path::new(dir);
     fs::create_dir_all(out).unwrap();
@@ -111,10 +111,36 @@ fn write_epub(path: &Path, title: &str, renditions: Vec<Rendition>, files: Vec<(
     fs::write(path, bytes).unwrap();
 }
 
-fn app_manifest(flow_hash: &str, engine: &str, embedding: pw_page::FontEmbedding) -> Vec<u8> {
+/// Whether to embed fonts (as in the comparison for M0; embedded whole).
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum FontEmbedding {
+    Reference,
+    Embed,
+}
+
+struct EpubFont {
+    face: fx::FontFace,
+    file: Option<(String, Vec<u8>)>,
+}
+
+fn epub_fonts(doc: &pw_page::Document, embedding: FontEmbedding) -> Vec<EpubFont> {
+    let mut out = Vec::new();
+    for (i, mut face) in pw_page::epub_fonts(doc, &|_| None).into_iter().enumerate() {
+        let font = doc.fonts.iter().find(|f| f.family == face.family && f.weight.to_string() == face.weight);
+        let data = font.filter(|_| embedding == FontEmbedding::Embed).and_then(pw_page::font_file);
+        let file = data.map(|d| (format!("f{}.ttf", i + 1), d));
+        if let Some((name, _)) = &file {
+            face.sources.push(fx::FontSource::Url(format!("../../shared/fonts/{name}")));
+        }
+        out.push(EpubFont { face, file });
+    }
+    out
+}
+
+fn app_manifest(flow_hash: &str, engine: &str, embedding: FontEmbedding) -> Vec<u8> {
     let fonts = match embedding {
-        pw_page::FontEmbedding::Reference => "reference",
-        pw_page::FontEmbedding::Embed => "embed",
+        FontEmbedding::Reference => "reference",
+        FontEmbedding::Embed => "embed",
     };
     format!(
         "{{\n  \"format_version\": 1,\n  \"app_version\": \"0.0.0-m0\",\n  \"flow_hash\": \"sha256:{flow_hash}\",\n  \"layout_built_from\": \"sha256:{flow_hash}\",\n  \"layout_engine\": \"{engine}\",\n  \"layout_fonts\": \"{fonts}\",\n  \"ai_policy\": null,\n  \"protected_ids\": []\n}}\n"
@@ -127,7 +153,7 @@ fn layout_rendition(
     title: &str,
     modified: &str,
     pages: &[fx::Page],
-    fonts: &[pw_page::EpubFont],
+    fonts: &[EpubFont],
     rtl: bool,
     files: &mut Vec<(String, Vec<u8>)>,
 ) -> Rendition {
@@ -555,7 +581,7 @@ fn flow(
     doc
 }
 
-fn yokogaki(out: &Path, embedding: pw_page::FontEmbedding) {
+fn yokogaki(out: &Path, embedding: FontEmbedding) {
     let title = "連筆 M0 組版見本";
     let mincho_data = load_font(MINCHO, 0);
     let gothic_data = load_font(GOTHIC_B, 0);
@@ -604,7 +630,7 @@ fn yokogaki(out: &Path, embedding: pw_page::FontEmbedding) {
     }
 
     let pages = pw_page::to_frame_pages(&doc);
-    let fonts = pw_page::epub_fonts(&doc, embedding, "../../shared/fonts/");
+    let fonts = epub_fonts(&doc, embedding);
     for f in &fonts {
         if let Some((name, data)) = &f.file {
             println!("  埋め込みフォント {name}: {} ({:.1} MB)", f.face.family, data.len() as f64 / 1e6);
@@ -649,7 +675,7 @@ fn genko_paragraphs() -> Vec<Paragraph> {
         .collect()
 }
 
-fn genko(out: &Path, embedding: pw_page::FontEmbedding) {
+fn genko(out: &Path, embedding: FontEmbedding) {
     let title = "原稿用紙見本";
     let spec = GridSpec::default();
     let paras = genko_paragraphs();
@@ -705,7 +731,7 @@ fn genko(out: &Path, embedding: pw_page::FontEmbedding) {
         fs::write(out.join(format!("genko-{}.png", i + 1)), pw_page::render_png(&doc, i, 110.0).unwrap()).unwrap();
     }
     let pages = pw_page::to_frame_pages(&doc);
-    let fonts = pw_page::epub_fonts(&doc, embedding, "../../shared/fonts/");
+    let fonts = epub_fonts(&doc, embedding);
     let modified = now_iso();
     let mut files = Vec::new();
     let layout_r = layout_rendition(title, &modified, &pages, &fonts, true, &mut files);

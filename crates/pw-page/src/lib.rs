@@ -8,6 +8,7 @@
 
 mod pdf;
 mod raster;
+mod license;
 pub mod system_fonts;
 mod xhtml;
 
@@ -19,7 +20,8 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 
 pub use pdf::write_pdf;
 pub use raster::{decode_png, render_line, render_page, render_png};
-pub use xhtml::{EpubFont, FontEmbedding, epub_fonts, font_file, local_names, to_frame_pages};
+pub use license::{Embedding, License};
+pub use xhtml::{epub_fonts, font_subset, font_file, local_names, to_frame_pages};
 
 /// A font used in the document.
 #[derive(Clone)]

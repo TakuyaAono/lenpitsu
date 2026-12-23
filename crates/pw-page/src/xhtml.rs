@@ -179,55 +179,37 @@ pub fn to_frame_pages(doc: &Document) -> Vec<fx::Page> {
         .collect()
 }
 
-/// How fonts are treated in the author's layout version (fixed-layout XHTML).
-///
-/// The default is [`FontEmbedding::Reference`] (no fonts in the EPUB).
-/// Embedding is used only when the user asks for it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
-pub enum FontEmbedding {
-    /// Embeds no fonts and refers to the fonts of the reading device by name (`local()`). If the device lacks
-    /// them, the substitute font of the reader is used (character positions stay the same, but the look
-    /// changes).
-    #[default]
-    Reference,
-    /// Embeds the whole font files (tries `local()` first, and uses the embedded file if missing).
-    /// Only for fonts that may be redistributed. There is no subsetting yet (M3).
-    Embed,
-}
-
-/// One `@font-face` of the author's layout version, and the file to put in the EPUB (only when embedding).
-#[derive(Debug, Clone)]
-pub struct EpubFont {
-    pub face: fx::FontFace,
-    /// `(file name, contents)`. `None` with [`FontEmbedding::Reference`].
-    pub file: Option<(String, Vec<u8>)>,
-}
-
 /// Makes the `@font-face` rules for the fonts used in the document.
 ///
-/// `href_prefix` is put before the relative path from the CSS to the font files (used only when embedding).
-/// Fonts drawn as outlines ([`Font::outline_in_xhtml`], math fonts) are not included.
-pub fn epub_fonts(doc: &Document, embedding: FontEmbedding, href_prefix: &str) -> Vec<EpubFont> {
-    let mut out: Vec<EpubFont> = Vec::new();
-    for (i, f) in doc.fonts.iter().enumerate() {
-        if f.outline_in_xhtml || out.iter().any(|e| e.face.family == f.family && e.face.weight == f.weight.to_string()) {
+/// By default no fonts are embedded, and the fonts of the reading device are referred to by name (`local()`).
+/// If the device lacks them, the substitute font of the reader is used (character positions stay the same,
+/// but the look changes). For fonts for which `embedded` returns the place of an embedded file (relative path
+/// from the CSS), that file is used. Fonts drawn as outlines ([`Font::outline_in_xhtml`], math fonts) are not
+/// included.
+pub fn epub_fonts(doc: &Document, embedded: &dyn Fn(&Font) -> Option<String>) -> Vec<fx::FontFace> {
+    let mut out: Vec<fx::FontFace> = Vec::new();
+    for f in &doc.fonts {
+        if f.outline_in_xhtml || out.iter().any(|e| e.family == f.family && e.weight == f.weight.to_string()) {
             continue;
         }
-        let mut sources: Vec<fx::FontSource> = local_names(f).into_iter().map(fx::FontSource::Local).collect();
-        let mut file = None;
-        if embedding == FontEmbedding::Embed
-            && let Some(data) = font_file(f)
-        {
-            let name = format!("f{}.ttf", i + 1);
-            sources.push(fx::FontSource::Url(format!("{href_prefix}{name}")));
-            file = Some((name, data));
-        }
-        out.push(EpubFont {
-            face: fx::FontFace { family: f.family.clone(), sources, weight: f.weight.to_string(), italic: false },
-            file,
-        });
+        let sources = match embedded(f) {
+            Some(url) => vec![fx::FontSource::Url(url)],
+            None => local_names(f).into_iter().map(fx::FontSource::Local).collect(),
+        };
+        out.push(fx::FontFace { family: f.family.clone(), sources, weight: f.weight.to_string(), italic: false });
     }
     out
+}
+
+/// A font with only the characters in use (the character map, and the tables for glyph substitution such as
+/// for vertical writing, are kept). `None` if it cannot be extracted.
+pub fn font_subset(font: &Font, chars: &std::collections::BTreeSet<char>) -> Option<Vec<u8>> {
+    let data = without_bitmaps(&font_file(font)?)?;
+    let list: Vec<u32> = chars.iter().map(|c| u32::from(*c)).collect();
+    let out = std::panic::catch_unwind(|| fontcull::subset_font_data_unicode(&data, &list, &[])).ok()?.ok()?;
+    // Use it only after checking that every character in the original is still there
+    let (old, new) = (crate::Face::new(&data, 0)?, crate::Face::new(&out, 0)?);
+    chars.iter().all(|c| old.has_char(*c) == new.has_char(*c)).then_some(out)
 }
 
 /// Names referred to by `local()` (full names and PostScript names in the name table; all languages, no
@@ -280,6 +262,42 @@ pub fn font_file(font: &Font) -> Option<Vec<u8>> {
     Some(out)
 }
 
+/// Removes the bitmap tables for small text (they do not shrink on subsetting and are not used in EPUB; 2.4
+/// MB in MS Gothic).
+fn without_bitmaps(d: &[u8]) -> Option<Vec<u8>> {
+    let be32 = |o: usize| -> Option<usize> { Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) };
+    let n = usize::from(u16::from_be_bytes(d.get(4..6)?.try_into().ok()?));
+    let mut tables = Vec::new();
+    for r in (0..n).map(|i| 12 + 16 * i) {
+        if !matches!(d.get(r..r + 4)?, b"EBDT" | b"EBLC" | b"EBSC") {
+            let off = be32(r + 8)?;
+            tables.push((d.get(r..r + 8)?, d.get(off..off + be32(r + 12)?)?));
+        }
+    }
+    if tables.len() == n {
+        return Some(d.to_vec());
+    }
+    let count = tables.len() as u16;
+    let log = count.checked_ilog2()? as u16;
+    let range = 16u16 << log;
+    let mut out = d.get(0..4)?.to_vec();
+    for v in [count, range, log, count * 16 - range] {
+        out.extend_from_slice(&v.to_be_bytes());
+    }
+    let mut pos = 12 + 16 * tables.len();
+    for (head, data) in &tables {
+        out.extend_from_slice(head);
+        out.extend_from_slice(&(pos as u32).to_be_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+        pos += data.len().div_ceil(4) * 4;
+    }
+    for (_, data) in &tables {
+        out.extend_from_slice(data);
+        out.resize(out.len().div_ceil(4) * 4, 0);
+    }
+    Some(out)
+}
+
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
@@ -302,25 +320,32 @@ mod tests {
         Some(doc)
     }
 
-    #[test]
-    fn default_is_not_to_embed() {
-        assert_eq!(FontEmbedding::default(), FontEmbedding::Reference);
-    }
-
     #[cfg(windows)]
     #[test]
-    fn reference_and_embed() {
+    fn faces_point_to_the_reader_or_to_the_file() {
         let Some(doc) = doc_with(r"C:\Windows\Fonts\cambria.ttc", 0) else { return };
-        let r = epub_fonts(&doc, FontEmbedding::Reference, "../fonts/");
+        let r = epub_fonts(&doc, &|_| None);
         assert_eq!(r.len(), 1, "輪郭で描くフォントは含めない");
-        assert!(r[0].file.is_none());
-        assert!(r[0].face.sources.contains(&fx::FontSource::Local("Cambria".into())), "{:?}", r[0].face.sources);
-        assert!(r[0].face.sources.iter().all(|s| matches!(s, fx::FontSource::Local(_))));
+        assert!(r[0].sources.contains(&fx::FontSource::Local("Cambria".into())), "{:?}", r[0].sources);
+        let e = epub_fonts(&doc, &|_| Some("../fonts/f1.ttf".into()));
+        assert_eq!(e[0].sources, [fx::FontSource::Url("../fonts/f1.ttf".into())]);
+    }
 
-        let e = epub_fonts(&doc, FontEmbedding::Embed, "../fonts/");
-        let (name, data) = e[0].file.as_ref().expect("埋め込むファイル");
-        assert_eq!(name, "f1.ttf");
-        assert!(crate::Face::new(data, 0).is_some());
-        assert_eq!(e[0].face.sources.last(), Some(&fx::FontSource::Url("../fonts/f1.ttf".into())));
+    /// Only the characters in use remain, and so does the glyph substitution for vertical writing.
+    #[cfg(windows)]
+    #[test]
+    fn a_subset_keeps_the_letters_and_vertical_forms() {
+        use skrifa::raw::TableProvider;
+        for path in [r"C:\Windows\Fonts\yumin.ttf", r"C:\Windows\Fonts\msgothic.ttc"] {
+            let Some(doc) = doc_with(path, 0) else { continue };
+            let chars = "春、「図書室」ーAB".chars().collect();
+            let data = font_subset(&doc.fonts[0], &chars).expect("取り出し");
+            let face = crate::Face::new(&data, 0).unwrap();
+            assert!(chars.iter().all(|c| face.has_char(*c)) && !face.has_char('夏'), "{path}");
+            assert!(data.len() < 300_000, "{path}: {}", data.len());
+            let gsub = face.font.gsub().expect("GSUB");
+            let features = gsub.feature_list().unwrap();
+            assert!(features.feature_records().iter().any(|f| f.feature_tag() == skrifa::Tag::new(b"vert")), "{path}");
+        }
     }
 }

@@ -50,7 +50,7 @@ fn fonts(doc: &Document) -> Result<Fonts, String> {
 }
 
 /// A pw-page font. `family` is the name used for CSS `font-family`.
-fn page_font(l: &Loaded, generic: &str) -> pw_page::Font {
+pub(crate) fn page_font(l: &Loaded, generic: &str) -> pw_page::Font {
     pw_page::Font {
         data: l.data.clone(),
         index: l.font.index,
@@ -166,7 +166,13 @@ fn dmm(v: u16) -> f32 {
 
 /// Turns a document into PDF (from the same layout result as the author's layout version).
 pub fn pdf(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
-    pw_page::write_pdf(&layout(doc, title)?)
+    pdf_with_notes(doc, title).map(|r| r.0)
+}
+
+/// [`pdf`], together with the names of fonts that must not be embedded and were replaced with "Automatic".
+pub fn pdf_with_notes(doc: &Document, title: &str) -> Result<(Vec<u8>, Vec<String>), String> {
+    let (doc, dropped) = crate::embed::for_pdf(doc, &crate::fonts::book());
+    Ok((pw_page::write_pdf(&layout(&doc, title)?)?, dropped))
 }
 
 /// Character size and line spacing of the body text (pt).

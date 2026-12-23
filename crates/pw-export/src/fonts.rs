@@ -198,13 +198,13 @@ impl FontBook {
         map.entry(c)
             .or_insert_with(|| {
                 let has = |n: &str| {
-                    self.get(n, 400).is_some_and(|l| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_char(c)))
+                    self.get(n, 400).is_some_and(|l| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_char(c) && f.embedding().pdf))
                 };
                 if let Some(n) = FALLBACK.iter().find(|n| has(n)) {
                     return Some(n.to_string());
                 }
                 self.sys.faces().find_map(|(names, f)| {
-                    self.sys.with_face(&f, |face| face.has_char(c)).unwrap_or(false).then(|| names[0].clone())
+                    self.sys.with_face(&f, |face| face.has_char(c) && face.embedding().pdf).unwrap_or(false).then(|| names[0].clone())
                 })
             })
             .clone()

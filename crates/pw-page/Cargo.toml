@@ -15,4 +15,5 @@ miniz_oxide.workspace = true
 pdf-writer.workspace = true
 skrifa.workspace = true
 subsetter.workspace = true
+fontcull.workspace = true
 tiny-skia.workspace = true

@@ -8,6 +8,7 @@
 //! - [`docx`], [`markdown`] — export to other formats
 
 pub mod docx;
+pub mod embed;
 pub mod epub;
 pub mod flow;
 pub mod fonts;

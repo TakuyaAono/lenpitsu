@@ -125,6 +125,8 @@ pub struct Document {
     pub body_text: Option<crate::BodyText>,
     /// Base fonts.
     pub fonts: crate::BaseFonts,
+    /// Fonts to embed in EPUB (family names). Only those the user chose.
+    pub embed_fonts: Vec<String>,
     blocks: Vec<Block>,
     rev: u64,
     ids: IdGen,
@@ -151,6 +153,7 @@ impl Document {
             page: None,
             body_text: None,
             fonts: Default::default(),
+            embed_fonts: Vec::new(),
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
             ids,

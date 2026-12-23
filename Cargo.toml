@@ -48,6 +48,9 @@ math-core = "0.9.1"
 miniz_oxide = "0.9.1"
 sha2 = "0.11.3"
 subsetter = "0.2.6"
+# pw-page: extracts only the characters in use from fonts that go into an EPUB (MIT. The character map and the
+# vertical glyph tables are kept)
+fontcull = { version = "2.0.1", default-features = false }
 tiny-skia = "0.12.0"
 unicode-segmentation = "1.14.0"
 # ja-diff: character-level diff (Myers. Apache-2.0)
