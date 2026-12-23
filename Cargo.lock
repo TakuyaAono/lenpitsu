@@ -2539,6 +2539,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "make-dist"
+version = "0.0.0"
+dependencies = [
+ "serde_json",
+ "sha2",
+ "zip",
+]
+
+[[package]]
 name = "math-core"
 version = "0.9.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

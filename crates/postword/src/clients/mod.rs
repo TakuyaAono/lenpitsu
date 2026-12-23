@@ -32,6 +32,10 @@ pub enum Status {
     Registered,
     /// Registered with a relay in another place (Lenpitsu was moved, a development build and so on).
     Elsewhere(String),
+    /// Not registered in the settings file, but installed as an extension.
+    Extension,
+    /// Both registered in the settings file and installed as an extension (the same tools appear twice).
+    Doubled,
     /// The settings file cannot be read.
     Unreadable(String),
 }
@@ -61,7 +65,16 @@ fn status_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Status {
     if files.is_empty() {
         return Status::NotInstalled;
     }
-    files.iter().map(|p| file_status(p, d, relay)).find(|s| *s != Status::Registered).unwrap_or(Status::Registered)
+    let all: Vec<Status> = files.iter().map(|p| file_status(p, d, relay)).collect();
+    if d.has_extension(env) {
+        if all.iter().any(|s| matches!(s, Status::Registered | Status::Elsewhere(_))) {
+            return Status::Doubled;
+        }
+        if all.iter().all(|s| *s == Status::NotRegistered) {
+            return Status::Extension;
+        }
+    }
+    all.into_iter().find(|s| *s != Status::Registered).unwrap_or(Status::Registered)
 }
 
 /// Registers.

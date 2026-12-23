@@ -269,3 +269,25 @@ fn paths_expand_variables_and_home() {
     assert_eq!(expand("relative/x.json", &env), None);
     assert_eq!(expand("~/../b/x.json", &env), None);
 }
+
+/// Recognizes an installation as an extension in Claude Desktop. If it is also registered in the settings,
+/// reports the duplication.
+#[test]
+fn an_installed_extension_is_noticed() {
+    let relay = Path::new(RELAY);
+    let d = builtin("claude-desktop");
+    let t = Tmp::new("extension");
+    let env = t.env();
+    let root = "Local/Claude-Data/x";
+    t.write(&format!("{root}/claude_desktop_config.json"), "{}");
+    assert_eq!(status_in(&d, relay, &env), Status::NotRegistered);
+    t.write(&format!("{root}/Claude Extensions/local.mcpb.lenpitsu-project.lenpitsu/manifest.json"), "{}");
+    assert_eq!(status_in(&d, relay, &env), Status::Extension);
+    register_in(&d, relay, &env).unwrap();
+    assert_eq!(status_in(&d, relay, &env), Status::Doubled);
+    unregister_in(&d, relay, &env).unwrap();
+    assert_eq!(status_in(&d, relay, &env), Status::Extension);
+    // Disabled extensions do not count
+    t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{\"isEnabled\": false}");
+    assert_eq!(status_in(&d, relay, &env), Status::NotRegistered);
+}

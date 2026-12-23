@@ -196,6 +196,14 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     h.state_mut().set_clients(panel);
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-settings-removed{suffix}.png"));
+    // When installed as an extension, and when it is also registered in the settings
+    for (name, state) in [("extension", Status::Extension), ("doubled", Status::Doubled)] {
+        let both = |id: &str| if id == "claude-desktop" { state.clone() } else { usual(id) };
+        let mut h = harness(open(SettingsTab::Connect), scale);
+        h.state_mut().set_clients(Panel::sample(clients(&both), None).0);
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-settings-{name}{suffix}.png"));
+    }
 
     let mut h = harness(open(SettingsTab::Log), scale);
     h.run_steps(4);

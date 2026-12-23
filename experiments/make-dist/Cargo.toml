@@ -1,0 +1,13 @@
+[package]
+name = "make-dist"
+version = "0.0.0"
+description = "Builds the Windows package (zip) of Lenpitsu with third-party license texts"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+serde_json.workspace = true
+sha2.workspace = true
+zip.workspace = true

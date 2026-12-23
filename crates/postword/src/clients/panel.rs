@@ -162,6 +162,12 @@ impl Panel {
                     widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(t!("client-elsewhere")))
                         .on_hover_text(path);
                 }
+                Status::Extension => {
+                    widgets::icon_text(ui, Icon::Check, theme::INSERT_GREEN, theme::note(t!("client-extension")));
+                }
+                Status::Doubled => {
+                    widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(t!("client-doubled")));
+                }
                 Status::Unreadable(e) => {
                     let text = t!("client-unreadable", error = e.as_str());
                     widgets::icon_text(ui, Icon::Error, theme::DELETE_RED, theme::note(text));
@@ -186,14 +192,14 @@ impl Panel {
                 }
             };
             match s {
-                Status::Registered => {}
+                Status::Registered | Status::Extension | Status::Doubled => {}
                 Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), true),
                 Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), true),
                 Status::NotRegistered | Status::NotInstalled => {
                     button(ui, true, ButtonKind::Accent, t!("client-connect"), true);
                 }
             }
-            if matches!(s, Status::Registered | Status::Elsewhere(_)) {
+            if matches!(s, Status::Registered | Status::Elsewhere(_) | Status::Doubled) {
                 button(ui, true, ButtonKind::Normal, t!("client-disconnect"), false);
             }
             act

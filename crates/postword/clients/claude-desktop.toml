@@ -13,6 +13,18 @@ paths = [
 ]
 servers = ["mcpServers"]
 
+# When the Lenpitsu extension (.mcpb) is installed, a folder appears here. Whether it is enabled is isEnabled
+# in the .json of the same name in the neighboring "Claude Extensions Settings" (checked on a real PC on
+# 2026-12-24)
+[extension]
+paths = [
+  "{LOCALAPPDATA}/Claude-Data/*/Claude Extensions/*.lenpitsu",
+  "{LOCALAPPDATA}/Packages/Claude_*/LocalCache/Roaming/Claude/Claude Extensions/*.lenpitsu",
+  "{APPDATA}/Claude/Claude Extensions/*.lenpitsu",
+]
+settings = "Claude Extensions Settings"
+enabled = "isEnabled"
+
 [config.entry]
 command = "{relay}"
 args = []

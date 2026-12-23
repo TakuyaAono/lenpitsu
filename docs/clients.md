@@ -61,6 +61,8 @@ To install it:
 
 The display name of the extension (`display_name`) is also put before the tool names, with every character other than alphanumerics, `_` and `-` replaced with `_`. So it is "Lenpitsu", in letters only ("Lenpitsu (連筆)" gave `Lenpitsu_______list_documents`; "Lenpitsu" gives `Lenpitsu__list_documents`).
 
+Whether it is installed as an extension is judged by `[extension]` in the definition file (it is installed if a folder in `paths` exists, and the `enabled` key in the `.json` of the same name in the `settings` folder is not false). If installed, "Connect" is not shown, and if it is also registered in the settings file, the duplication is reported.
+
 ## Clients that use the same folder
 
 Antigravity CLI (`agy`) and Gemini CLI both use `~/.gemini` (with separate settings files: `~/.gemini/config/mcp_config.json` and `~/.gemini/settings.json`). With `~/.gemini` in `installed`, someone who installed only one of them would see the other as "installed" too, so they are detected by what only each has (`agy.exe`, `~/.gemini/settings.json`).

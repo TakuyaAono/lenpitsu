@@ -37,6 +37,9 @@ pub struct Definition {
     pub config: Config,
     /// Commands to run instead of writing a settings file (embedded definitions only).
     pub cli: Option<Cli>,
+    /// When the client can also take an extension besides the settings file, how to tell whether it is
+    /// installed.
+    pub extension: Option<Extension>,
     /// What to do to use it after connecting (language tag → text).
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
@@ -86,6 +89,19 @@ pub struct Cli {
     pub program: Vec<String>,
     pub add: Vec<String>,
     pub remove: Vec<String>,
+}
+
+/// How to tell whether it is installed as an extension.
+#[derive(Clone, Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Extension {
+    /// Candidates for the folder that appears when it is installed.
+    pub paths: Vec<String>,
+    /// Name of the folder with the settings of each extension (`<name of the extension folder>.json`). It is
+    /// next to the parent of the `paths` folder.
+    pub settings: String,
+    /// The key in those settings that tells whether it is enabled. Only false counts as not installed.
+    pub enabled: String,
 }
 
 /// Embedded definitions.
@@ -238,6 +254,20 @@ impl Definition {
             Pick::All if !existing.is_empty() => existing,
             Pick::All => paths.into_iter().find(|p| p.parent().is_some_and(has_data)).into_iter().collect(),
         }
+    }
+
+    /// Whether the Lenpitsu extension is installed and not disabled.
+    pub fn has_extension(&self, env: Env<'_>) -> bool {
+        let Some(x) = &self.extension else { return false };
+        let dirs = x.paths.iter().filter_map(|p| expand(p, env)).flat_map(|p| glob(&p)).filter(|p| p.is_dir());
+        dirs.into_iter().any(|d| {
+            let settings = d.parent().and_then(Path::parent).zip(d.file_name()).map(|(root, name)| {
+                root.join(&x.settings).join(format!("{}.json", name.to_string_lossy()))
+            });
+            let value: Option<serde_json::Value> =
+                settings.and_then(|p| std::fs::read_to_string(p).ok()).and_then(|s| serde_json::from_str(&s).ok());
+            value.and_then(|v| v.get(&x.enabled)?.as_bool()) != Some(false)
+        })
     }
 
     /// The executable of the command.
