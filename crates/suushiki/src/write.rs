@@ -91,6 +91,11 @@ fn matrix(s: &mut String, env: &str, rows: &[Vec<Node>]) {
             }
         }
     }
+    // If the last row is empty, write one more row separator (on reading, an empty row after the last
+    // separator is dropped)
+    if rows.len() > 1 && rows.last().is_some_and(|r| r.len() == 1 && r[0] == Node::Group(vec![])) {
+        s.push_str(" \\\\");
+    }
     s.push_str(&format!(" \\end{{{env}}}"));
 }
 
@@ -265,5 +270,22 @@ mod tests {
         assert_eq!(to_latex(&crate::parse(&l).unwrap()), l);
         assert!(l.ends_with("{x}"), "{l}");
         assert!(crate::parse_simple(&"sin ".repeat(20_000)).is_err());
+    }
+
+    /// Braces in the simple notation are of the same kind as `\\{` in LaTeX (the same spacing around them).
+    #[test]
+    fn braces_are_the_same_in_both_notations() {
+        let nodes = crate::parse_simple("x={a}").unwrap().nodes;
+        let l = to_latex(&nodes);
+        assert_eq!(normalize(&crate::parse(&l).unwrap()), normalize(&nodes), "{l}");
+    }
+
+    /// An empty last row also remains after writing and reading back.
+    #[test]
+    fn empty_last_rows_stay() {
+        for src in [r"\begin{cases}\\\\\end{cases}", r"\begin{matrix}a\\\\\end{matrix}"] {
+            let nodes = crate::parse(src).unwrap();
+            assert_eq!(normalize(&crate::parse(&to_latex(&nodes)).unwrap()), normalize(&nodes));
+        }
     }
 }

@@ -53,6 +53,8 @@ mod relay {
     const NOT_FOUND: i32 = 2;
     /// ERROR_PIPE_BUSY (all instances are in use; one frees up after a short wait).
     const BUSY: i32 = 231;
+    /// How long to wait for a free pipe instance.
+    const BUSY_WAIT: Duration = Duration::from_secs(10);
     /// How long to wait for Lenpitsu to start.
     const START_WAIT: Duration = Duration::from_secs(30);
 
@@ -93,10 +95,14 @@ mod relay {
 
     async fn connect(name: &str, log: Option<&pw_mcp::calllog::CallLog>) -> io::Result<NamedPipeClient> {
         let mut launched: Option<Instant> = None;
+        let mut busy: Option<Instant> = None;
         loop {
             match ClientOptions::new().open(name) {
                 Ok(p) => return Ok(p),
                 Err(e) if e.raw_os_error() == Some(BUSY) => {
+                    if busy.get_or_insert_with(Instant::now).elapsed() > BUSY_WAIT {
+                        return Err(io::Error::new(io::ErrorKind::TimedOut, "Lenpitsu is running, but it is busy with other connections"));
+                    }
                     tokio::time::sleep(Duration::from_millis(50)).await;
                 }
                 Err(e) if e.raw_os_error() == Some(NOT_FOUND) => {

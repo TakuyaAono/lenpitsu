@@ -580,8 +580,8 @@ pub(crate) fn char_node(c: char) -> Node {
     let atom = match ch {
         '+' | '−' => Atom::Bin,
         '=' | '<' | '>' | ':' => Atom::Rel,
-        '(' | '[' => Atom::Open,
-        ')' | ']' | '!' | '?' => Atom::Close,
+        '(' | '[' | '{' => Atom::Open,
+        ')' | ']' | '}' | '!' | '?' => Atom::Close,
         ',' | ';' => Atom::Punct,
         c => SYMBOLS.iter().find(|x| x.1 == c).map_or(Atom::Ord, |x| x.2),
     };

@@ -50,6 +50,8 @@ pub enum Outcome<'a> {
     Handshake,
     /// There was no answer from Lenpitsu.
     NoResponse,
+    /// The client canceled.
+    Cancelled,
 }
 
 /// Log of the relay.
@@ -118,6 +120,7 @@ impl CallLog {
             Outcome::Connect { detail } => ("connect_failed", Some(clean(detail))),
             Outcome::Handshake => ("handshake_failed", None),
             Outcome::NoResponse => ("no_response", None),
+            Outcome::Cancelled => ("cancelled", None),
         };
         let mut fields = vec![
             ("client", json!(clean(client))),
