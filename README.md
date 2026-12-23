@@ -31,9 +31,8 @@ cargo run -p make-dist                              # build the distribution pac
 | `crates/ja-diff` | Character-level diff for Japanese (published separately) |
 | `experiments/` | Programs for technical validation and development tools (building the distribution packages) (not published as crates) |
 
-## Building the M0 samples
+## Checking Japanese input
 
 ```
-cargo run -p m0-sample     # writes PDF, PNG and EPUB to out/m0
 cargo run -p ime-probe     # test window for Japanese IMEs
 ```
