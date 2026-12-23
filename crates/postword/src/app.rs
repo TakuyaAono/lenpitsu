@@ -28,6 +28,7 @@ pub mod fonts;
 mod math;
 mod recover;
 mod page_view;
+mod print_window;
 mod picture;
 mod ruby;
 mod settings_window;
@@ -51,6 +52,10 @@ pub struct App {
     /// "See as pages" (`None` in the writing view).
     page_view: Option<page_view::PageView>,
     page_prefs: crate::settings::PagePrefs,
+    print: Option<print_window::Print>,
+    print_prefs: std::collections::BTreeMap<String, crate::settings::PrintPref>,
+    /// The dialog for choosing a printer.
+    pick_printer: Box<dyn FnMut(crate::print::Ask) -> crate::print::Picked>,
     ribbon: Ribbon,
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
@@ -209,6 +214,9 @@ impl App {
             canvas_fonts: None,
             page_view: None,
             page_prefs: Default::default(),
+            print: None,
+            print_prefs: Default::default(),
+            pick_printer: print_window::picker(),
             ribbon: Ribbon::new(),
             #[cfg(windows)]
             ime,
@@ -493,7 +501,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -777,6 +785,7 @@ impl App {
         self.settings_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.overwrite_window(ui.ctx());
+        self.print_window(ui.ctx());
         self.recover_window(ui.ctx());
         #[cfg(windows)]
         if let Some(ime) = &mut self.ime {
@@ -958,7 +967,8 @@ impl App {
             | ids::EXPORT_DOCX
             | ids::EXPORT_MD
             | ids::EXPORT_EPUB_FIXED
-            | ids::EXPORT_EPUB_REFLOW => on(false),
+            | ids::EXPORT_EPUB_REFLOW
+            | ids::PRINT => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
                 checked: false,
@@ -1166,6 +1176,10 @@ impl App {
             | ids::EXPORT_EPUB_FIXED
             | ids::EXPORT_EPUB_REFLOW => {
                 self.file_command(c);
+                return;
+            }
+            ids::PRINT => {
+                self.open_print(ctx);
                 return;
             }
             ids::ACCEPT | ids::REJECT => {

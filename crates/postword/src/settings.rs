@@ -3,6 +3,7 @@
 //! If it cannot be read or is broken, the defaults are used (startup is not stopped). Unknown entries are
 //! kept when saving again.
 
+use crate::print::Placing;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -15,6 +16,17 @@ pub struct Settings {
     pub pages: PagePrefs,
     /// Font categories chosen by the user (by English family name).
     pub font_classes: BTreeMap<String, FontClass>,
+    /// Paper and placement chosen for printing (per document paper. Not stored if the paper is the same as
+    /// the document).
+    pub print: BTreeMap<String, PrintPref>,
+}
+
+/// Paper and placement chosen for printing.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PrintPref {
+    /// Name of the paper.
+    pub paper: String,
+    pub placing: Option<Placing>,
 }
 
 /// The way of viewing "See as pages".
@@ -61,6 +73,7 @@ impl Settings {
             panels: PanelWidths { outline: width(&table, "outline"), right: width(&table, "right") },
             pages: PagePrefs { spread: flag(&table, "spread"), whole: flag(&table, "whole") },
             font_classes: classes(&table),
+            print: print_prefs(&table),
         }
     }
 
@@ -112,6 +125,15 @@ impl Settings {
             let t = self.font_classes.iter().map(|(k, c)| (k.clone(), toml::Value::String(name(c).into()))).collect();
             table.insert("font_classes".into(), toml::Value::Table(t));
         }
+        if self.print.is_empty() {
+            table.remove("print");
+        } else {
+            let one = |p: &PrintPref| {
+                let place = p.placing.map(|x| ("placing".to_string(), toml::Value::String(x.name().into())));
+                toml::Value::Table([("paper".to_string(), toml::Value::String(p.paper.clone()))].into_iter().chain(place).collect())
+            };
+            table.insert("print".into(), toml::Value::Table(self.print.iter().map(|(k, p)| (k.clone(), one(p))).collect()));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -127,6 +149,16 @@ fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
         "free" => Some((k.clone(), FontClass::Free)),
         "commercial" => Some((k.clone(), FontClass::Commercial)),
         _ => None,
+    })
+    .collect()
+}
+
+/// Paper and placement for printing.
+fn print_prefs(table: &toml::Table) -> BTreeMap<String, PrintPref> {
+    let all = table.get("print").and_then(|v| v.as_table()).into_iter().flatten();
+    all.filter_map(|(k, v)| {
+        let placing = v.get("placing").and_then(|p| p.as_str()).and_then(Placing::from_name);
+        Some((k.clone(), PrintPref { paper: v.get("paper")?.as_str()?.to_string(), placing }))
     })
     .collect()
 }
@@ -165,6 +197,10 @@ mod tests {
         assert_eq!(std::fs::read_to_string(&p).unwrap().trim(), "theme = \"kinari\"");
         let font_classes = BTreeMap::from([("Example Pro".to_string(), FontClass::Commercial)]);
         let with = Settings { font_classes, ..Settings::default() };
+        with.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), with);
+        let print = BTreeMap::from([("A5".to_string(), PrintPref { paper: "A4".into(), placing: Some(Placing::TwoUp) })]);
+        let with = Settings { print, ..Settings::default() };
         with.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), with);
         // Strange widths are not used

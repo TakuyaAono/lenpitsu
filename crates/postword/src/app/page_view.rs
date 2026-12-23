@@ -19,7 +19,7 @@ use super::App;
 use crate::settings::PagePrefs;
 
 /// Color around the paper.
-const DESK: Color32 = Color32::from_rgb(0xDE, 0xDB, 0xD3);
+pub(super) const DESK: Color32 = Color32::from_rgb(0xDE, 0xDB, 0xD3);
 /// Size of 1pt at 100% (logical pixels).
 const POINT: f32 = 96.0 / 72.0;
 /// Space above and below the paper, between sheets, and between the 2 pages of a spread.
@@ -36,13 +36,14 @@ const MAX_SIDE: f32 = 6000.0;
 const TOAST: f64 = 4.0;
 
 /// The laid-out pages.
-struct Book {
+#[derive(Clone)]
+pub(super) struct Book {
     /// Fonts and pictures (without the pages).
-    head: Arc<pw_page::Document>,
-    pages: Vec<Arc<pw_page::Page>>,
-    vertical: bool,
+    pub(super) head: Arc<pw_page::Document>,
+    pub(super) pages: Vec<Arc<pw_page::Page>>,
+    pub(super) vertical: bool,
     /// How many times layout had been run.
-    turn: u64,
+    pub(super) turn: u64,
     /// Number of pictures that cannot be shown, and the first page with one.
     holes: (usize, usize),
     /// All pages are ready.
@@ -79,27 +80,30 @@ enum Msg {
 }
 
 /// A layout in progress.
-struct Making {
+pub(super) struct Making {
     rx: Receiver<Msg>,
-    book: Option<Book>,
+    pub(super) book: Option<Book>,
     since: Instant,
-    progress: f32,
+    pub(super) progress: f32,
 }
 
 /// A rendering job.
-struct Job {
-    head: Arc<pw_page::Document>,
-    page: Arc<pw_page::Page>,
-    key: PicKey,
+pub(super) struct Job {
+    pub(super) head: Arc<pw_page::Document>,
+    pub(super) page: Arc<pw_page::Page>,
+    pub(super) key: PicKey,
 }
 
 /// Which image (page, layout run, resolution).
 #[derive(Clone, Copy, PartialEq)]
-struct PicKey {
-    page: usize,
-    turn: u64,
-    dpi: f32,
+pub(super) struct PicKey {
+    pub(super) page: usize,
+    pub(super) turn: u64,
+    pub(super) dpi: f32,
 }
+
+/// The rendered image (`None` if it cannot be made).
+pub(super) type Drawn = (PicKey, Option<egui::ColorImage>);
 
 /// How the zoom is decided.
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -145,7 +149,7 @@ pub(super) struct PageView {
     /// The image being rendered.
     drawing: Option<PicKey>,
     jobs: Sender<Job>,
-    drawn: Receiver<(PicKey, Option<egui::ColorImage>)>,
+    drawn: Receiver<Drawn>,
     /// Text of the page number box (only while typing).
     number: Option<String>,
     number_focus: bool,
@@ -225,7 +229,7 @@ fn row_start(i: usize, spread: bool) -> usize {
 
 impl Book {
     /// The page with the character at that position of paragraph `at`.
-    fn page_of(&self, at: &Position) -> Option<usize> {
+    pub(super) fn page_of(&self, at: &Position) -> Option<usize> {
         let mut found = None;
         for (i, p) in self.pages.iter().enumerate() {
             // In tables and so on, the same paragraph can appear twice, apart from each other
@@ -253,7 +257,7 @@ impl Book {
 }
 
 /// Starts the layout.
-fn make(doc: Document, title: String, ctx: egui::Context) -> Making {
+pub(super) fn make(doc: Document, title: String, ctx: egui::Context) -> Making {
     let (tx, rx) = channel();
     std::thread::spawn(move || {
         let total = doc.blocks().len().max(1);
@@ -280,8 +284,43 @@ fn make(doc: Document, title: String, ctx: egui::Context) -> Making {
     Making { rx, book: None, since: Instant::now(), progress: 0.0 }
 }
 
+impl Making {
+    /// Receives what arrived from the layout thread. When it is finished, returns the result.
+    pub(super) fn receive(&mut self, vertical: bool, turn: u64) -> Option<Result<(), String>> {
+        loop {
+            match self.rx.try_recv() {
+                Ok(Msg::Start(d)) => {
+                    self.book = Some(Book { head: Arc::new(d), pages: Vec::new(), vertical, turn, holes: (0, 0), done: false });
+                }
+                Ok(Msg::Page(p, part)) => {
+                    self.progress = part;
+                    if let Some(b) = &mut self.book {
+                        let bad = |i: &&pw_page::Item| matches!(i, pw_page::Item::Image { image, .. } if b.head.images[*image].data.size().is_none());
+                        let n = p.items.iter().filter(bad).count();
+                        if b.holes.0 == 0 {
+                            b.holes.1 = b.pages.len();
+                        }
+                        b.holes.0 += n;
+                        b.pages.push(Arc::new(p));
+                    }
+                }
+                Ok(Msg::Done) => {
+                    if let Some(b) = &mut self.book {
+                        b.done = true;
+                    }
+                    return Some(Ok(()));
+                }
+                Ok(Msg::Failed(e)) => return Some(Err(e)),
+                Err(TryRecvError::Empty) => return None,
+                // The layout thread ended partway
+                Err(TryRecvError::Disconnected) => return Some(Err(String::new())),
+            }
+        }
+    }
+}
+
 /// The thread that renders requested pages one at a time.
-fn painter(ctx: egui::Context) -> (Sender<Job>, Receiver<(PicKey, Option<egui::ColorImage>)>) {
+pub(super) fn painter(ctx: egui::Context) -> (Sender<Job>, Receiver<Drawn>) {
     let (jobs, todo) = channel::<Job>();
     let (out, drawn) = channel();
     std::thread::spawn(move || {
@@ -342,6 +381,13 @@ impl PageView {
         self.book.as_ref().or(self.making.as_ref().and_then(|m| m.book.as_ref()))
     }
 
+    /// The finished layout (only when it matches the current document). Printing uses it instead of laying
+    /// out again.
+    pub(super) fn finished(&self, doc: &Document) -> Option<Book> {
+        let same = self.source.as_ref().is_some_and(|s| s.same(&Source::of(doc)));
+        self.book.clone().filter(|b| same && self.making.is_none() && b.done)
+    }
+
     /// The current page and the total number of pages (`None` if no page is ready).
     pub(super) fn position(&self) -> Option<(usize, usize)> {
         let n = self.shown()?.pages.len();
@@ -376,50 +422,12 @@ impl PageView {
 
     /// Receives what arrived from the layout thread, and lays out again if the document changed.
     fn update(&mut self, ctx: &egui::Context, doc: &Document, title: &str) {
-        let mut end = false;
-        if let Some(m) = &mut self.making {
-            loop {
-                match m.rx.try_recv() {
-                    Ok(Msg::Start(d)) => {
-                        let vertical = self.source.as_ref().is_some_and(|s| s.mode == Mode::Genko);
-                        m.book = Some(Book { head: Arc::new(d), pages: Vec::new(), vertical, turn: self.turn, holes: (0, 0), done: false });
-                    }
-                    Ok(Msg::Page(p, part)) => {
-                        m.progress = part;
-                        if let Some(b) = &mut m.book {
-                            let bad = |i: &&pw_page::Item| matches!(i, pw_page::Item::Image { image, .. } if b.head.images[*image].data.size().is_none());
-                            let n = p.items.iter().filter(bad).count();
-                            if b.holes.0 == 0 {
-                                b.holes.1 = b.pages.len();
-                            }
-                            b.holes.0 += n;
-                            b.pages.push(Arc::new(p));
-                        }
-                    }
-                    Ok(Msg::Done) => {
-                        if let Some(b) = &mut m.book {
-                            b.done = true;
-                        }
-                        self.failed = None;
-                        end = true;
-                        break;
-                    }
-                    Ok(Msg::Failed(e)) => {
-                        self.failed = Some(e);
-                        end = true;
-                        break;
-                    }
-                    Err(TryRecvError::Empty) => break,
-                    Err(TryRecvError::Disconnected) => {
-                        // The layout thread ended partway
-                        self.failed = Some(String::new());
-                        end = true;
-                        break;
-                    }
-                }
-            }
+        let vertical = self.source.as_ref().is_some_and(|s| s.mode == Mode::Genko);
+        let end = self.making.as_mut().and_then(|m| m.receive(vertical, self.turn));
+        if let Some(r) = &end {
+            self.failed = r.as_ref().err().cloned();
         }
-        if end {
+        if end.is_some() {
             let made = self.making.take().and_then(|m| m.book).filter(|_| self.failed.is_none());
             if let (Some(old), Some(new)) = (&self.book, &made) {
                 // Stay on the page with the paragraph that was in view

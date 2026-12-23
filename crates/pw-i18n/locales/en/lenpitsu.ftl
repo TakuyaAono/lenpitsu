@@ -1066,3 +1066,59 @@ page-view-reflow-go = Document settings
 page-view-failed = The pages could not be made.
 page-view-save-failed = The page view choice could not be saved: { $error }
 only-in-writing = Available in the writing view.
+
+# Printing
+print-title = Print
+print-range = Pages
+print-all = { $count ->
+    [0] All
+    [one] All ({ $count } page)
+   *[other] All ({ $count } pages)
+}
+print-current = { $page ->
+    [0] This page
+   *[other] This page (page { $page })
+}
+print-choose = Choose
+print-choose-hint = e.g. 1-3, 5
+print-choose-name = Page numbers to print
+print-choose-bad = Enter pages from 1 to { $count }, like 1-3, 5.
+print-paper = Paper
+print-paper-name = Paper size to print on
+print-same = Same as document ({ $paper })
+print-actual-note = Prints at actual size.
+print-two = Two pages on one sheet
+print-two-note = Side by side at actual size on { $paper }
+print-larger = Enlarge to fit the paper
+print-smaller = Shrink to fit one sheet
+print-percent = { $percent }%
+print-centre = Actual size, centred
+print-too-big = Does not fit on this paper
+print-waiting = { $count ->
+    [one] { $count } waiting suggestion is not included in the printed pages.
+   *[other] { $count } waiting suggestions are not included in the printed pages.
+}
+print-next-note = Choose copies, two-sided and colour next.
+print-go = Choose printer…
+print-cancel = Cancel
+print-sheet-of = { $sheet } / { $count ->
+    [one] { $count } sheet
+   *[other] { $count } sheets
+}
+print-prev = Previous sheet
+print-next = Next sheet
+print-sent = Sent to the printer ({ $count ->
+    [one] { $count } page
+   *[other] { $count } pages
+})
+print-stopped = Printing stopped
+print-no-printer = No printer was found. Add a printer in Windows Settings, or export as PDF.
+print-pdf = Export as PDF…
+print-cut = This printer cannot print the outer { $mm } mm of the paper. Some of the text will be cut off.
+print-cut-smaller = Print smaller
+print-cut-anyway = Print anyway
+print-sending = Sending to the printer ({ $done } / { $count } pages)
+print-stop = Stop
+print-failed = Could not send to the printer.
+print-back = Back
+print-save-failed = Could not save the paper choice: { $error }

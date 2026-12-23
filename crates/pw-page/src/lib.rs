@@ -9,6 +9,7 @@
 mod pdf;
 mod raster;
 mod license;
+pub mod vector;
 pub mod system_fonts;
 mod xhtml;
 

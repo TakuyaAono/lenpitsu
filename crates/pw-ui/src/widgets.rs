@@ -396,16 +396,27 @@ pub fn notice(ui: &mut Ui, kind: NoticeKind, text: &str) {
 
 /// Radio button for choosing one. True if chosen.
 pub fn radio(ui: &mut Ui, selected: bool, text: &str) -> Response {
-    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::INK);
-    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, theme::CONTROL_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, text));
+    radio_enabled(ui, true, selected, text)
+}
+
+/// Radio button for choosing one. Cannot be chosen if `enabled` is false.
+pub fn radio_enabled(ui: &mut Ui, enabled: bool, selected: bool, text: &str) -> Response {
+    let ink = if enabled { theme::INK } else { theme::ICON_DISABLED };
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), ink);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(26.0 + galley.size().x, theme::CONTROL_HEIGHT), sense);
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, text));
     let c = pos2(rect.left() + 9.0, rect.center().y);
-    let edge = if selected || resp.hovered() { theme::AI_BLUE } else { theme::DISABLED };
+    let edge = match (enabled, selected || resp.hovered()) {
+        (false, _) => theme::RULE_STRONG,
+        (_, true) => theme::AI_BLUE,
+        _ => theme::DISABLED,
+    };
     ui.painter().circle(c, 8.0, theme::PAPER, Stroke::new(if selected { 2.0 } else { 1.2 }, edge));
     if selected {
         ui.painter().circle_filled(c, 5.0, theme::AI_BLUE);
     }
-    ui.painter().galley(pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, theme::INK);
+    ui.painter().galley(pos2(rect.left() + 26.0, rect.center().y - galley.size().y / 2.0), galley, ink);
     if resp.has_focus() {
         focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
     }

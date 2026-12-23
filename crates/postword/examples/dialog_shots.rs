@@ -450,12 +450,8 @@ fn picture_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 }
 
 /// "See as pages".
-fn page_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
-    use pw_core::ids;
-    use pw_i18n::tr;
-    use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mode, Picture};
-    let ja = lang == "ja";
-    let texts: [(u8, &str); 9] = if ja {
+fn library_texts(ja: bool) -> [(u8, &'static str); 9] {
+    if ja {
         [
             (1, "夏の図書室だより"),
             (0, "夏休みのあいだも、図書室は月曜と木曜に開いています。涼しい部屋で、ゆっくり本を選んでください。"),
@@ -479,7 +475,125 @@ fn page_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             (2, "When to return"),
             (0, "Please return books early for the next reader. The last day is the afternoon of August 31."),
         ]
-    };
+    }
+}
+
+/// The print window. The printer is a fake.
+fn print_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use postword::print::{Ask, Edges, Picked, Printer, Work, dmm};
+    use pw_core::ids;
+    use pw_i18n::{t, tr};
+    use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mode};
+    struct Slow((f32, f32), bool);
+    impl Printer for Slow {
+        fn paper(&self) -> Result<(f32, f32, Edges), String> {
+            let e = if self.1 { dmm(260.0) } else { 0.0 };
+            Ok((self.0.0, self.0.1, Edges { left: e, top: e, right: e, bottom: e }))
+        }
+        fn start(&mut self, _: &str) -> Result<bool, String> {
+            Ok(true)
+        }
+        fn print(&mut self, work: &Work, step: &mut dyn FnMut(usize) -> bool) -> Result<bool, String> {
+            for i in 0..work.sheets.len() * 100 {
+                if !step(i.min(work.sheets.len() / 3)) {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            Ok(true)
+        }
+    }
+    let texts = library_texts(lang == "ja");
+    for name in ["", "-two", "-fit", "-centre", "-genko", "-bad", "-waiting", "-none", "-cut", "-sending", "-small", "-small-two"] {
+        let genko = name == "-genko";
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let mut blocks = Vec::new();
+        for turn in 0..3 {
+            for (level, t) in &texts[if turn == 0 { 0 } else { 2 }..] {
+                let kind = if *level == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*level) };
+                blocks.push(m.new_block(BlockAttrs::new(kind), t));
+                if *level == 0 && !genko {
+                    blocks.push(m.new_block(BlockAttrs::new(kind), t));
+                }
+            }
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.title = texts[0].1.into();
+        if genko {
+            doc.mode = Mode::Genko;
+        }
+        let mut app = App::new(doc.clone(), None);
+        app.replace_document(doc, None);
+        app.set_autosave_root(None);
+        let cut = name == "-cut";
+        let none = name == "-none";
+        app.set_printer_picker(move |a: Ask| if none { Picked::NoPrinter } else { Picked::Printer(Box::new(Slow(a.sheet, cut))) });
+        if name == "-waiting" {
+            let (session, ai) = app.session_and_ai();
+            let ids: Vec<_> = session.doc().blocks().iter().take(3).map(|b| b.id.clone()).collect();
+            for id in ids {
+                let rev = session.doc().rev();
+                let edit = Edit::block(id, EditKind::InsertAfter, "提案の文。");
+                ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![edit], "", "", 0).expect("提案");
+            }
+        }
+        let mut h = harness(app, scale);
+        if name.starts_with("-small") {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::PRINT, &ctx);
+        let wait = |h: &mut Harness<'static, App>| {
+            for _ in 0..400 {
+                h.run_steps(2);
+                if h.state().print_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            h.run_steps(3);
+        };
+        wait(&mut h);
+        if matches!(name, "-two" | "-fit" | "-centre" | "-genko" | "-small-two") {
+            h.get_by_label(&tr("print-paper-name")).click();
+            h.run_steps(3);
+            h.get_by_label(&t!("page-paper-item", name = "A4", width = 210.0, height = 297.0)).click();
+            wait(&mut h);
+            let pick = match name {
+                "-fit" => Some("print-larger"),
+                "-centre" => Some("print-centre"),
+                _ => None,
+            };
+            if let Some(p) = pick {
+                h.get_by_label(&tr(p)).click();
+                wait(&mut h);
+            }
+        }
+        if name == "-bad" {
+            h.get_by_label(&tr("print-choose-name")).focus();
+            h.run_steps(2);
+            h.get_by_label(&tr("print-choose-name")).type_text("3-1, 9");
+            h.run_steps(3);
+        }
+        if matches!(name, "-none" | "-cut" | "-sending") {
+            h.get_by_label(&tr("print-go")).click();
+            let until = std::time::Instant::now() + std::time::Duration::from_millis(1300);
+            while std::time::Instant::now() < until {
+                h.run_steps(2);
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+        }
+        save(&mut h, dir, &format!("{lang}-print{name}{suffix}.png"));
+    }
+}
+
+fn page_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::ids;
+    use pw_i18n::tr;
+    use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mode, Picture};
+    let ja = lang == "ja";
+    let texts = library_texts(ja);
     for name in ["", "-spread", "-spread-genko", "-genko", "-waiting", "-reflow", "-holes", "-typed", "-small"] {
         let genko = name.ends_with("genko");
         if genko && !ja {
@@ -800,6 +914,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("pages") {
                 page_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("print") {
+                print_shots(&dir, lang, scale, suffix);
+            }
             if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
                 ribbon_shots(&dir, lang);
             }
@@ -808,7 +925,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

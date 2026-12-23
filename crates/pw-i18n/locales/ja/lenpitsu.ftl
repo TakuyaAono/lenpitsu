@@ -988,3 +988,49 @@ page-view-reflow-go = 文書の設定
 page-view-failed = ページを作れませんでした。
 page-view-save-failed = ページの見方を設定に残せない: { $error }
 only-in-writing = 書く画面で使えます。
+
+# Printing
+print-title = 印刷
+print-range = 刷るページ
+print-all = { $count ->
+    [0] すべて
+   *[other] すべて（{ $count } ページ）
+}
+print-current = { $page ->
+    [0] いまのページ
+   *[other] いまのページ（{ $page } ページ目）
+}
+print-choose = 選ぶ
+print-choose-hint = 例: 1-3, 5
+print-choose-name = 刷るページの番号
+print-choose-bad = 1 から { $count } までのページを、1-3, 5 のように書いてください。
+print-paper = 紙
+print-paper-name = 刷る紙の大きさ
+print-same = 文書と同じ（{ $paper }）
+print-actual-note = もとの大きさで刷ります。
+print-two = 2 ページを 1 枚に並べる
+print-two-note = { $paper }に、もとの大きさで 2 つ並ぶ
+print-larger = 紙に合わせて大きくする
+print-smaller = 縮めて 1 枚に収める
+print-percent = { $percent } %
+print-centre = もとの大きさのまま、中央に置く
+print-too-big = 紙からはみ出すので選べません
+print-waiting = 承認待ちの提案 { $count } 件は、刷るページに入りません。
+print-next-note = 部数、両面、色は、次の画面で選びます。
+print-go = プリンターを選ぶ…
+print-cancel = やめる
+print-sheet-of = { $sheet } / { $count } 枚
+print-prev = 前の紙
+print-next = 次の紙
+print-sent = 印刷に送りました（{ $count } ページ）
+print-stopped = 印刷を止めました
+print-no-printer = 使えるプリンターが見つかりません。Windows の設定でプリンターを足すか、PDF に書き出してください。
+print-pdf = PDF に書き出す…
+print-cut = このプリンターでは、紙の端の { $mm } mm が刷れません。文字の一部が切れます。
+print-cut-smaller = 縮めて刷る
+print-cut-anyway = このまま刷る
+print-sending = プリンターに送っています（{ $done } / { $count } ページ）
+print-stop = 止める
+print-failed = プリンターに送れませんでした。
+print-back = 戻る
+print-save-failed = 印刷の紙を設定に残せない: { $error }

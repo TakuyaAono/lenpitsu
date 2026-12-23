@@ -730,6 +730,12 @@ impl App {
         if !ctx.input(|i| i.viewport().close_requested()) || self.close_confirmed {
             return;
         }
+        // Closing while a print job is being sent would lose the remaining pages
+        if self.is_printing() {
+            ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            return;
+        }
+        self.print = None;
         // If something was changed in the settings window, have the user choose "OK" or "Cancel" first (never
         // discard silently)
         let math = self.math.as_ref().is_some_and(math::MathWindow::changed);

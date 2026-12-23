@@ -86,6 +86,7 @@ impl App {
         self.panels = s.panels;
         self.font_classes = s.font_classes;
         self.page_prefs = s.pages;
+        self.print_prefs = s.print;
         self.settings_path = path;
     }
 
@@ -120,6 +121,16 @@ impl App {
             && let Err(e) = self.update_settings(|s| s.panels = panels)
         {
             self.notify(t!("panel-width-save-failed", error = e.to_string()));
+        }
+    }
+
+    /// Keeps the paper and placement for printing.
+    pub(super) fn save_print_prefs(&mut self) {
+        let print = self.print_prefs.clone();
+        if self.settings_path.is_some()
+            && let Err(e) = self.update_settings(|s| s.print = print)
+        {
+            self.notify(t!("print-save-failed", error = e.to_string()));
         }
     }
 
