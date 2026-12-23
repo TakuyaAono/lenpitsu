@@ -27,6 +27,7 @@ mod font_use;
 pub mod fonts;
 mod math;
 mod recover;
+mod ruby;
 mod settings_window;
 mod table;
 mod trust;
@@ -66,6 +67,8 @@ pub struct App {
     overwrite: Option<files::Overwrite>,
     /// The small table size picker.
     table_picker: Option<table::TablePicker>,
+    /// The small "Add reading aid" window.
+    ruby: Option<ruby::RubyWindow>,
     /// The list of the font box on the "Home" tab.
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
@@ -198,6 +201,7 @@ impl App {
             losses: None,
             overwrite: None,
             table_picker: None,
+            ruby: None,
             font_picker: None,
             font_panel: None,
             font_get: Default::default(),
@@ -461,7 +465,7 @@ impl App {
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
     /// the text stays visible.
     fn popup_open(&self) -> bool {
-        self.table_picker.is_some() || self.font_picker.is_some()
+        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -698,6 +702,7 @@ impl App {
         }
 
         self.table_picker_window(ui.ctx());
+        self.ruby_window(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
@@ -832,19 +837,23 @@ impl App {
         let on = |checked: bool| CmdState {
             enabled: true,
             checked,
+            why: None,
         };
         match c {
             ids::UNDO => CmdState {
                 enabled: self.session.can_undo(),
                 checked: false,
+                why: None,
             },
             ids::REDO => CmdState {
                 enabled: self.session.can_redo(),
                 checked: false,
+                why: None,
             },
             ids::HOME_FONT => CmdState {
                 enabled: font_pick::picked(doc, &self.canvas) != font_pick::Picked::Math,
                 checked: self.font_picker.is_some(),
+                why: None,
             },
             ids::BOLD => on(self.canvas.mark_active(doc, &MarkKind::Bold)),
             ids::ITALIC => on(self.canvas.mark_active(doc, &MarkKind::Italic)),
@@ -862,6 +871,7 @@ impl App {
             ids::CUT | ids::COPY => CmdState {
                 enabled: !sel.is_caret(),
                 checked: false,
+                why: None,
             },
             ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT => on(false),
             ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
@@ -882,12 +892,14 @@ impl App {
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
                 checked: false,
+                why: None,
             },
             ids::ACCEPT_ALL_BUT_DELETE => CmdState {
                 enabled: self.ai.pending_edits().iter().any(|(p, i, _)| {
                     self.ai.queue.get(p).is_some_and(|p| p.edits[*i].edit.kind != pw_core::EditKind::Delete)
                 }),
                 checked: false,
+                why: None,
             },
             ids::AI_READ_ONLY => on(self.ai.policy == pw_core::AiPolicy::ReadOnly),
             ids::AI_APPROVAL => on(self.ai.policy == pw_core::AiPolicy::Approval),
@@ -900,6 +912,7 @@ impl App {
                     .iter()
                     .any(|p| p.edits.iter().any(|e| e.state == pw_core::EditState::Accepted)),
                 checked: false,
+                why: None,
             },
             ids::AI_PROTECT => on(doc
                 .block(&sel.focus.block)
@@ -910,13 +923,18 @@ impl App {
             ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS | ids::AI_CONNECT | ids::AI_LOG | ids::LANGUAGE => on(false),
             ids::ORIENTATION => on(doc.page_setup().is_landscape()),
             // Tables cannot be inserted on manuscript paper
-            ids::INSERT_TABLE => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: self.table_picker.is_some() },
+            ids::INSERT_TABLE => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: self.table_picker.is_some(), why: Some("table-not-in-genko") },
             // Math appears as plain characters on manuscript paper, so it cannot be inserted
-            ids::INSERT_MATH => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: false },
+            ids::INSERT_MATH => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: false, why: Some("math-not-in-genko") },
+            ids::INSERT_RUBY => {
+                let t = ruby::target(doc, sel);
+                CmdState { enabled: self.ruby.is_some() || t.is_ok(), checked: self.ruby.is_some(), why: t.err() }
+            }
             // Does not work yet
             _ => CmdState {
                 enabled: false,
                 checked: false,
+                why: None,
             },
         }
     }
@@ -1020,6 +1038,10 @@ impl App {
             }
             ids::INSERT_TABLE => {
                 self.toggle_table_picker(ctx);
+                return;
+            }
+            ids::INSERT_RUBY => {
+                self.toggle_ruby(ctx);
                 return;
             }
             ids::INSERT_MATH => {

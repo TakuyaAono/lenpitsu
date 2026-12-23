@@ -13,7 +13,7 @@ use pw_export::UNTITLED;
 use pw_model::{Document, Session};
 use pw_ui::theme;
 
-use super::{App, font_embed, math};
+use super::{App, font_embed, math, ruby};
 
 /// Autosave interval (seconds).
 pub const AUTOSAVE_SECS: f64 = 30.0;
@@ -710,12 +710,13 @@ impl App {
         // discard silently)
         let math = self.math.as_ref().is_some_and(math::MathWindow::changed);
         let fonts = self.font_embed.as_ref().is_some_and(font_embed::FontEmbed::changed);
-        if self.doc_settings_changed() || math || fonts {
+        if self.doc_settings_changed() || math || fonts || self.ruby.as_ref().is_some_and(ruby::RubyWindow::typed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
         self.doc_settings = None;
         self.math = None;
+        self.ruby = None;
         self.font_embed = None;
         self.settings = None;
         self.overwrite = None;

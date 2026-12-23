@@ -1328,6 +1328,11 @@ impl Canvas {
         c.grapheme_rects().iter().map(|r| r.translate(base)).collect()
     }
 
+    /// Rectangle of a range within a paragraph (screen coordinates). If it spans lines, surrounds the whole.
+    pub fn range_rect(&self, doc: &Document, id: &BlockId, r: std::ops::Range<usize>) -> Option<Rect> {
+        self.char_rects(doc, id).get(r)?.iter().copied().reduce(|a, b| a.union(b))
+    }
+
     /// The character of the text being composed that is under the screen point `p`, and which quarter of it,
     /// from the left.
     fn composition_hit(&self, doc: &Document, block: &BlockId, p: Pos2) -> Option<(usize, u32)> {

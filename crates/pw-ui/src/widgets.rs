@@ -441,6 +441,15 @@ fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
 /// One-line text box. `hint` is the text shown pale when empty, `name` the name for screen readers, and `bad`
 /// gives a frame in the error color.
 pub fn text_field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: &str, bad: bool) -> Response {
+    field(ui, width, text, hint, name, bad, egui::Align2::LEFT_CENTER)
+}
+
+/// A text box with centered text.
+pub fn center_field(ui: &mut Ui, width: f32, text: &mut String, name: &str) -> Response {
+    field(ui, width, text, "", name, false, egui::Align2::CENTER_CENTER)
+}
+
+fn field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: &str, bad: bool, align: egui::Align2) -> Response {
     ui.scope(|ui| {
         if bad {
             let v = &mut ui.visuals_mut().widgets;
@@ -455,7 +464,7 @@ pub fn text_field(ui: &mut Ui, width: f32, text: &mut String, hint: &str, name: 
                 .desired_width(width)
                 .min_size(vec2(width, theme::CONTROL_HEIGHT))
                 .margin(egui::Margin::symmetric(10, 4))
-                .align(egui::Align2::LEFT_CENTER)
+                .align(align)
                 .background_color(theme::PAPER)
                 .hint_text(egui::RichText::new(hint).color(theme::DISABLED)),
         );

@@ -73,6 +73,8 @@ pub struct CmdState {
     pub enabled: bool,
     /// Pressed state (such as when the caret is in bold text).
     pub checked: bool,
+    /// Key of the text for the reason it is unavailable (shown in the tooltip).
+    pub why: Option<&'static str>,
 }
 
 impl Default for CmdState {
@@ -80,6 +82,7 @@ impl Default for CmdState {
         Self {
             enabled: true,
             checked: false,
+            why: None,
         }
     }
 }
@@ -932,11 +935,8 @@ fn remember_click(ui: &Ui, resp: &egui::Response) {
 
 fn tooltip(info: &command::CommandInfo, st: CmdState) -> String {
     // Those with a reason for being unavailable
-    if !st.enabled && info.id == command::ids::INSERT_TABLE {
-        return t!("table-not-in-genko");
-    }
-    if !st.enabled && info.id == command::ids::INSERT_MATH {
-        return t!("math-not-in-genko");
+    if let Some(why) = st.why.filter(|_| !st.enabled) {
+        return pw_i18n::tr(why);
     }
     let name = match info.shortcut {
         Some(sc) => t!("command-with-shortcut", label = info.label(), shortcut = sc.to_string()),

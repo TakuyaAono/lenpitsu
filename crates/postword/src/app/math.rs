@@ -214,8 +214,17 @@ fn holes(src: &str, latex: bool) -> Vec<usize> {
 impl App {
     /// Opens math in the text (double-click or Enter).
     pub(super) fn open_object(&mut self, o: OpenObject) {
-        // There is no furigana window yet
-        let OpenObject::Math(block, at) = o else { return };
+        let (block, at) = match o {
+            OpenObject::Math(block, at) => (block, at),
+            OpenObject::Ruby(block, range) => {
+                // For readings attached one character at a time, edit the following ones together
+                let p = Selection::caret(Position::new(block, range.start));
+                if let Ok(t) = super::ruby::target(self.session.doc(), &p) {
+                    self.open_ruby(t);
+                }
+                return;
+            }
+        };
         let doc = self.session.doc();
         let Some((latex, display)) = doc.block(&block).and_then(|b| b.math_at(at)).map(|(l, d)| (l.to_string(), d)) else { return };
         let target = Selection { anchor: Position::new(block.clone(), at), focus: Position::new(block, at + 1) };

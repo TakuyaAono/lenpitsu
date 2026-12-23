@@ -321,6 +321,43 @@ fn overwrite_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 }
 
 /// The math window.
+/// The small furigana window: adding, one character at a time, editing, when the button is disabled, and when
+/// it does not fit below.
+fn ruby_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::command::ids;
+    let body = "借りる本は、図書館の入り口の台で受け付けます。貸し出しは<ruby>朝<rt>あさ</rt></ruby>の九時からです。";
+    let cases: &[(&str, (usize, usize), &str, bool)] = &[
+        ("", (6, 9), "としょかん", false),
+        ("-each", (23, 27), "か", false),
+        ("-edit", (28, 28), "", false),
+        ("-small", (6, 9), "としょかん", true),
+    ];
+    for (name, (a, z), typed, small) in cases {
+        let mut doc = pw_model::Document::new();
+        let id = doc.blocks()[0].id.clone();
+        let (t, marks) = pw_model::read_source(body);
+        doc.apply(pw_model::Transaction { ops: vec![pw_model::Op::InsertText { block: id.clone(), at: 0, text: t, marks }], ..pw_model::Transaction::user() }).unwrap();
+        let mut app = App::new(doc, None);
+        app.set_autosave_root(None);
+        let mut h = harness(app, scale);
+        if *small {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        let ctx = h.ctx.clone();
+        h.run_steps(3);
+        let doc = h.state().session().doc().clone();
+        let at = |i: usize| pw_model::Position::new(id.clone(), i);
+        h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection { anchor: at(*a), focus: at(*z) });
+        h.state_mut().run(ids::INSERT_RUBY, &ctx);
+        h.run_steps(5);
+        if !typed.is_empty() {
+            h.event(egui::Event::Text(typed.to_string()));
+        }
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-ruby{name}{suffix}.png"));
+    }
+}
+
 fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     let ja = lang == "ja";
@@ -552,6 +589,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("math") {
                 math_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("ruby") {
+                ruby_shots(&dir, lang, scale, suffix);
+            }
             if scale == 1.0 && (only.is_none() || only.as_deref() == Some("ribbon")) {
                 ribbon_shots(&dir, lang);
             }
@@ -560,7 +600,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

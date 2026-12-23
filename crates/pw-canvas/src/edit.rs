@@ -267,6 +267,46 @@ fn apart(b: &Block, at: usize, mut marks: Vec<Mark>) -> Vec<Mark> {
     marks
 }
 
+/// Replaces the furigana of `range` with `readings` (ranges within the paragraph, and readings). If empty,
+/// only removes them. Puts the cursor after the range.
+pub fn set_ruby(
+    session: &mut Session,
+    sel: &Selection,
+    id: &BlockId,
+    range: std::ops::Range<usize>,
+    readings: &[(std::ops::Range<usize>, String)],
+    now_ms: u64,
+) -> Result<Selection, ModelError> {
+    let b = session.doc().block(id).ok_or(ModelError::NoBlock(id.clone()))?;
+    let mut all: Vec<(std::ops::Range<usize>, String)> = readings.to_vec();
+    for m in b.marks().iter() {
+        match &m.kind {
+            MarkKind::Ruby { text, .. } if m.range.end <= range.start || range.end <= m.range.start => all.push((m.range.clone(), text.clone())),
+            _ => {}
+        }
+    }
+    all.sort_by_key(|x| x.0.start);
+    // Set the flags again so that equal adjacent readings do not merge
+    let mut rubies: Vec<Mark> = Vec::new();
+    for (r, t) in all {
+        rubies.push(pw_model::ruby_mark(&rubies, r, &t));
+    }
+    let after = MarkSet::from_marks(rubies);
+    let mut kinds: Vec<MarkKind> = b.marks().iter().chain(after.iter()).filter(|m| is_ruby(m)).map(|m| m.kind.clone()).collect();
+    kinds.sort();
+    kinds.dedup();
+    let op = |kind: MarkKind| {
+        let (before, after) = (b.marks().ranges_of(&kind), after.ranges_of(&kind));
+        (before != after).then(|| Op::SetMarks { block: id.clone(), kind, before, after })
+    };
+    let ops: Vec<Op> = kinds.into_iter().filter_map(op).collect();
+    let end = Selection::caret(Position::new(id.clone(), range.end));
+    if ops.is_empty() {
+        return Ok(end);
+    }
+    commit(session, sel, ops, end, Coalesce::Never, now_ms)
+}
+
 /// Marks from position `at` on (positions relative to `at`). When base characters are split partway, the
 /// reading stays only with the first part.
 fn without_cut_ruby(b: &Block, at: usize) -> Vec<Mark> {

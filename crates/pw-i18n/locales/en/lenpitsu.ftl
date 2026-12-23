@@ -980,3 +980,15 @@ font-class-unknown = Not checked
 font-class-hint = Choose Free or Commercial once you know you may share it
 font-class-save-failed = Could not save the font type in your settings: { $error }
 file-exported-fonts = { $fonts } may not be put in a PDF, so another font was used
+
+# The small reading aid window. $text is the base text
+ruby-title = Reading aid for “{ $text }”
+ruby-edit-title = Edit reading aid for “{ $text }”
+ruby-whole = Whole word
+ruby-each = Each character
+# Accessible name
+ruby-field = Reading of “{ $text }”
+ruby-ok = Done
+ruby-remove = Remove
+ruby-select-text = Select the text to add a reading aid to.
+ruby-select-shorter = Select up to 20 characters in one paragraph.

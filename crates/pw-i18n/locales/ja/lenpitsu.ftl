@@ -911,3 +911,15 @@ font-class-unknown = 要確認
 font-class-hint = 配ってよいと確かめたら、フリーか商用を選びます
 font-class-save-failed = フォントの分類を設定に残せませんでした: { $error }
 file-exported-fonts = { $fonts } は PDF に入れることが禁じられているので、別のフォントで書き出しました
+
+# The small furigana window. $text is the base characters
+ruby-title = 「{ $text }」のふりがな
+ruby-edit-title = 「{ $text }」のふりがなを直す
+ruby-whole = ひとまとまりに付ける
+ruby-each = 1 字ずつ付ける
+# Name for screen readers
+ruby-field = 「{ $text }」の読み
+ruby-ok = 決定
+ruby-remove = ふりがなを消す
+ruby-select-text = ふりがなを付ける文字を選んでください。
+ruby-select-shorter = 1 つの段落の中で、20 字までを選んでください。
