@@ -159,3 +159,22 @@ fn a_tab_is_a_wide_space() {
     let x = |t: &str| glyphs.iter().find(|g| g.text == t).unwrap().x;
     assert!((x("貸") - x("月") - 30.0).abs() < 0.01, "{glyphs:?}");
 }
+
+/// Reusing the results for characters already looked up gives the same as laying out with the font reloaded
+/// every time.
+#[test]
+fn shaped_text_is_reused_without_changes() {
+    let Some(shared) = font() else { return };
+    let words = ["吾輩は猫である。", "「AVATAR To fi」、がき\u{3099}", "１２ Lenpitsu 2026", "吾輩は、AVATAR To"];
+    for size in [10.0, 6.5, 24.0] {
+        for (i, w) in words.iter().chain(&words).enumerate() {
+            let mut st = style();
+            st.text.size = size;
+            let ruby = if i % 2 == 0 { vec![Ruby { base: 0..6, text: "わがはい".into() }] } else { vec![] };
+            let ruby = if w.starts_with("吾輩") { ruby } else { vec![] };
+            let para = Paragraph { id: None, text: w.repeat(3), spans: vec![], ruby, objects: vec![], marker: None, style: st };
+            let once = |f: &FontSet| layout_paragraph(f, &para, 120.0, &Options::default());
+            assert_eq!(once(&shared), once(&font().unwrap()), "{w} {size}");
+        }
+    }
+}

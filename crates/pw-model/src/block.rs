@@ -109,16 +109,20 @@ pub struct Block {
     pub id: BlockId,
     pub attrs: BlockAttrs,
     text: String,
+    /// Number of characters (counting is costly, so it is kept with the text).
+    len: usize,
     marks: MarkSet,
 }
 
 impl Block {
     /// Creates one. Line breaks in the text are removed (blocks express the separation of paragraphs).
     pub fn new(id: BlockId, attrs: BlockAttrs, text: &str) -> Self {
+        let text = strip_newlines(text);
         Self {
             id,
             attrs,
-            text: strip_newlines(text),
+            len: text::grapheme_len(&text),
+            text,
             marks: MarkSet::new(),
         }
     }
@@ -203,7 +207,7 @@ impl Block {
 
     /// Number of characters (grapheme clusters).
     pub fn len(&self) -> usize {
-        text::grapheme_len(&self.text)
+        self.len
     }
 
     pub fn is_empty(&self) -> bool {
@@ -216,12 +220,12 @@ impl Block {
     pub(crate) fn insert(&mut self, at: usize, s: &str, marks: &[Mark]) -> Option<()> {
         let b = text::byte_offset(&self.text, at)?;
         let n = text::grapheme_len(s);
-        let before = self.len();
         self.text.insert_str(b, s);
-        if self.len() != before + n {
+        if text::grapheme_len(&self.text) != self.len + n {
             self.text.replace_range(b..b + s.len(), "");
             return None;
         }
+        self.len += n;
         self.marks.open_gap(at, n);
         self.marks.add_relative(at, marks);
         Some(())
@@ -231,12 +235,13 @@ impl Block {
     /// would join the neighboring characters into one, nothing is done and `None` is returned.
     pub(crate) fn remove(&mut self, r: Range<usize>) -> Option<(String, Vec<Mark>)> {
         let br = text::byte_range(&self.text, r.clone())?;
-        let before = self.len();
         let removed: String = self.text.drain(br.clone()).collect();
-        if self.len() + (r.end - r.start) != before {
+        let len = text::grapheme_len(&self.text);
+        if len + (r.end - r.start) != self.len {
             self.text.insert_str(br.start, &removed);
             return None;
         }
+        self.len = len;
         let marks = self.marks.remove(r);
         Some((removed, marks))
     }
@@ -262,5 +267,21 @@ mod tests {
         assert!(BlockId::new("1abc").is_none());
         assert!(BlockId::new("a b").is_none());
         assert!(BlockId::new("").is_none());
+    }
+
+    /// The remembered number of characters matches the text after inserting, deleting and being refused.
+    #[test]
+    fn length_follows_the_text() {
+        let mut b = Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), "か\nき👨‍👩‍👧");
+        let same = |b: &Block, n| assert_eq!((b.len(), text::grapheme_len(b.text())), (n, n));
+        same(&b, 3);
+        assert!(b.insert(1, "がぎ", &[]).is_some());
+        same(&b, 5);
+        assert!(b.insert(1, "\u{3099}", &[]).is_none());
+        same(&b, 5);
+        assert!(b.remove(1..4).is_some());
+        same(&b, 2);
+        assert!(b.remove(0..9).is_none());
+        same(&b, 2);
     }
 }

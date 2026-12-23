@@ -718,30 +718,33 @@ impl Canvas {
         let comp = self.composition.clone();
         let mut alive = std::collections::HashSet::new();
         for b in doc.blocks() {
-            alive.insert(b.id.clone());
-            let (txt, marks): (Cow<str>, Vec<Mark>) = if comp.block.as_ref() == Some(&b.id) {
-                (Cow::Owned(comp.text.clone()), shift_marks(b, &comp))
-            } else {
-                (Cow::Borrowed(b.text()), b.marks().iter().cloned().collect())
-            };
+            alive.insert(&b.id);
             let width = match b.kind().cell() {
                 Some(c) => (width / cell_w[&c.table] * f32::from(c.cols) - CELL_PAD.x * 2.0 * z).max(16.0 * z),
                 None => width,
             };
-            let key = LayoutKey {
-                text: txt.to_string(),
-                marks,
-                kind: b.kind(),
-                width: quant(width - block_style(b.kind()).indent * z),
-                zoom: quant(z),
+            let (kind, quant_w, zoom) = (b.kind(), quant(width - block_style(b.kind()).indent * z), quant(z));
+            let key = |text: String, marks| LayoutKey { text, marks, kind, width: quant_w, zoom };
+            let now = self.cache.get(&b.id).map(|c| &c.key);
+            let key = if comp.block.as_ref() == Some(&b.id) {
+                let key = key(comp.text.clone(), shift_marks(b, &comp));
+                if now == Some(&key) {
+                    continue;
+                }
+                key
+            } else {
+                // Most paragraphs are unchanged, so compare without making copies
+                if now.is_some_and(|k| (k.kind, k.width, k.zoom) == (kind, quant_w, zoom) && k.text == b.text() && k.marks.iter().eq(b.marks().iter())) {
+                    continue;
+                }
+                key(b.text().to_string(), b.marks().iter().cloned().collect())
             };
-            if self.cache.get(&b.id).is_some_and(|c| c.key == key) {
-                continue;
-            }
             let made = self.build_layout(&key, width);
             self.cache.insert(b.id.clone(), Cached::new(key, made));
         }
-        self.cache.retain(|k, _| alive.contains(k));
+        if self.cache.len() != alive.len() {
+            self.cache.retain(|k, _| alive.contains(k));
+        }
     }
 
     fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Built {

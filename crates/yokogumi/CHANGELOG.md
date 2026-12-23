@@ -3,6 +3,7 @@
 ## 0.3.1 (unreleased)
 
 - Tabs are laid out as a space of 2 characters (box symbols for a character missing from the font used to appear)
+- Glyphs of the same characters and words are not looked up again (the result is the same, and long documents are laid out about 3 times faster)
 
 ## 0.3.0 (unreleased)
 

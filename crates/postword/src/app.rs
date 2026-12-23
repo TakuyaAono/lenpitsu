@@ -909,15 +909,9 @@ impl App {
     pub fn cmd_state(&self, c: CommandId) -> CmdState {
         let doc = self.session.doc();
         let sel = self.canvas.selection();
-        let kind_is = |k: BlockKind| {
-            edit::selected_blocks(doc, sel)
-                .iter()
-                .all(|id| doc.block(id).map(|b| b.kind()) == Some(k))
-        };
+        let kind_is = |k: BlockKind| edit::selected(doc, sel).iter().all(|b| b.kind() == k);
         let list_is = |ordered: bool| {
-            edit::selected_blocks(doc, sel).iter().all(|id| {
-                matches!(doc.block(id).map(|b| b.kind()), Some(BlockKind::ListItem { ordered: o, .. }) if o == ordered)
-            })
+            edit::selected(doc, sel).iter().all(|b| matches!(b.kind(), BlockKind::ListItem { ordered: o, .. } if o == ordered))
         };
         let on = |checked: bool| CmdState {
             enabled: true,

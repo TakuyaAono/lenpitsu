@@ -939,11 +939,16 @@ pub fn delete_forward(
 
 /// IDs of the blocks in the selection (from start to end).
 pub fn selected_blocks(doc: &Document, sel: &Selection) -> Vec<BlockId> {
+    selected(doc, sel).iter().map(|b| b.id.clone()).collect()
+}
+
+/// Blocks of the selection.
+pub fn selected<'a>(doc: &'a Document, sel: &Selection) -> &'a [Block] {
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
-        return Vec::new();
+        return &[];
     };
-    doc.blocks()[i0..=i1].iter().map(|b| b.id.clone()).collect()
+    &doc.blocks()[i0..=i1]
 }
 
 /// Whether mark `kind` is on every character of the selection (on the preceding character if there is only a
@@ -954,10 +959,9 @@ pub fn has_mark(doc: &Document, sel: &Selection, kind: &MarkKind) -> bool {
     }
     let (s, e) = ordered(doc, sel);
     let mut any = false;
-    for id in selected_blocks(doc, sel) {
-        let b = doc.block(&id).expect("選択範囲のブロック");
-        let from = if id == s.block { s.offset } else { 0 };
-        let to = if id == e.block { e.offset } else { b.len() };
+    for b in selected(doc, sel) {
+        let from = if b.id == s.block { s.offset } else { 0 };
+        let to = if b.id == e.block { e.offset } else { b.len() };
         if from < to {
             any = true;
             if !b.marks().covers(kind, from..to) {

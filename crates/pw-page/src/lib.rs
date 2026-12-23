@@ -13,6 +13,7 @@ pub mod vector;
 pub mod system_fonts;
 mod xhtml;
 
+use std::collections::HashMap;
 use std::sync::Arc;
 
 use skrifa::instance::{LocationRef, Size};
@@ -292,42 +293,86 @@ pub(crate) fn glyph_advance(face: &Face<'_>, id: u16, size: f32) -> f32 {
     face.advance(id) / face.units_per_em() * size
 }
 
-/// Makes the glyphs placed in a cell of vertical writing.
-///
-/// A single character is replaced with its vertical glyph through OpenType `vert` and centered in the cell
-/// (half-width alphanumerics stay upright too; `vrt2` lays half-width characters on their side, so it is not
-/// used). Tate-chu-yoko is laid out horizontally and narrowed if it does not fit the width of the cell.
-///
-/// `square` is x and y of the top left of the cell, and its side length.
-pub fn cell(font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32, text: &str, tcy: bool) -> Cell {
+/// A tool that makes the glyphs placed in cells of vertical writing. Remembers the shaping setup and the
+/// results for characters already looked up (repeating this for every cell is slow). Use it only while laying
+/// out one [`Document`] (fonts are told apart by number).
+#[derive(Default)]
+pub struct CellShaper {
+    fonts: HashMap<usize, CellFont>,
+}
+
+/// Glyph number, horizontal offset and advance width (font units).
+type Shaped = (u16, i32, i32);
+
+struct CellFont {
+    shaper: harfrust::Font,
+    upem: f32,
+    /// Ratio of the top of the em box.
+    ascent: f32,
+    /// Characters already looked up: those turned into vertical glyphs, and tate-chu-yoko.
+    shaped: [HashMap<String, Vec<Shaped>>; 2],
+}
+
+impl CellFont {
+    fn new(font: &Font) -> Self {
+        let face = font.face().expect("フォントを読めない");
+        // For Japanese fonts, typo ascender + |descender| = 1em
+        let (asc, desc) = face.body();
+        let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = font.data.clone();
+        Self {
+            shaper: harfrust::Font::new(shared, font.index).expect("フォントを読めない"),
+            upem: face.units_per_em(),
+            ascent: if asc - desc > 0.0 { asc / (asc - desc) } else { 0.88 },
+            shaped: Default::default(),
+        }
+    }
+
+    fn shape(&mut self, text: &str, tcy: bool) -> &[Shaped] {
+        let map = &mut self.shaped[usize::from(tcy)];
+        if !map.contains_key(text) {
+            let mut buf = harfrust::Buffer::new();
+            buf.push_str(text);
+            buf.guess_segment_properties();
+            let features: Vec<harfrust::Feature> =
+                if tcy { Vec::new() } else { ["vert"].iter().filter_map(|f| f.parse().ok()).collect() };
+            harfrust::shape(&harfrust::ShaperFont::new(&self.shaper), &mut buf, harfrust::ShapeOptions::new().features(&features))
+                .expect("向きは guess_segment_properties で決めた");
+            let glyphs = buf.glyph_infos().iter().zip(buf.glyph_positions()).map(|(i, p)| (i.glyph_id as u16, p.x_offset, p.x_advance));
+            map.insert(text.to_string(), glyphs.collect());
+        }
+        &map[text]
+    }
+}
+
+impl CellShaper {
+    /// A single character is replaced with its vertical glyph through OpenType `vert` and centered in the
+    /// cell (half-width alphanumerics stay upright too; `vrt2` lays half-width characters on their side, so
+    /// it is not used). Tate-chu-yoko is laid out horizontally and narrowed if it does not fit the width of
+    /// the cell.
+    ///
+    /// `square` is x and y of the top left of the cell, and its side length. If `font_id` is the same, `font`
+    /// must be the same too.
+    pub fn cell(&mut self, font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32, text: &str, tcy: bool) -> Cell {
+        let f = self.fonts.entry(font_id).or_insert_with(|| CellFont::new(font));
+        let (scale, ascent) = (font_size / f.upem, f.ascent);
+        place_cell(font_id, square, font_size, (text, tcy), (scale, ascent), f.shape(text, tcy))
+    }
+}
+
+fn place_cell(font_id: usize, square: (f32, f32, f32), font_size: f32, (text, tcy): (&str, bool), (scale, ascent): (f32, f32), shaped: &[Shaped]) -> Cell {
     let (x, y, size) = square;
-    let face = font.face().expect("フォントを読めない");
-    let upem = face.units_per_em();
-    let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = font.data.clone();
-    let shaper = harfrust::Font::new(shared, font.index).expect("フォントを読めない");
-    let mut buf = harfrust::Buffer::new();
-    buf.push_str(text);
-    buf.guess_segment_properties();
-    let features: Vec<harfrust::Feature> =
-        if tcy { Vec::new() } else { ["vert"].iter().filter_map(|f| f.parse().ok()).collect() };
-    harfrust::shape(&harfrust::ShaperFont::new(&shaper), &mut buf, harfrust::ShapeOptions::new().features(&features))
-        .expect("向きは guess_segment_properties で決めた");
-    let scale = font_size / upem;
-    let width: f32 = buf.glyph_positions().iter().map(|p| p.x_advance as f32 * scale).sum();
+    let width: f32 = shaped.iter().map(|g| g.2 as f32 * scale).sum();
     let hscale = if tcy && width > font_size { font_size / width } else { 1.0 };
-    // Top of the em box (for Japanese fonts, typo ascender + |descender| = 1em)
-    let (asc, desc) = face.body();
-    let ascent = if asc - desc > 0.0 { asc / (asc - desc) } else { 0.88 };
     let baseline = y + (size - font_size) / 2.0 + ascent * font_size;
     let mut gx = x + (size - width * hscale) / 2.0;
-    let mut glyphs = Vec::new();
-    for (i, (info, pos)) in buf.glyph_infos().iter().zip(buf.glyph_positions()).enumerate() {
+    let mut glyphs = Vec::with_capacity(shaped.len());
+    for (i, (id, x_offset, advance)) in shaped.iter().enumerate() {
         glyphs.push(Glyph {
-            id: info.glyph_id as u16,
-            x: gx + pos.x_offset as f32 * scale * hscale,
+            id: *id,
+            x: gx + *x_offset as f32 * scale * hscale,
             text: if i == 0 { text.to_string() } else { String::new() },
         });
-        gx += pos.x_advance as f32 * scale * hscale;
+        gx += *advance as f32 * scale * hscale;
     }
     Cell {
         x,
@@ -336,5 +381,26 @@ pub fn cell(font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32
         text: text.to_string(),
         tcy,
         run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, bold: false, italic: false, glyphs },
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Reusing the results for characters already looked up gives the same as looking them up every time
+    /// (vertical characters and tate-chu-yoko are not mixed up).
+    #[test]
+    fn cells_are_reused_without_changes() {
+        let Ok(data) = std::fs::read("C:/Windows/Fonts/BIZ-UDMinchoM.ttc") else { return };
+        let font = Font { data: Arc::new(data), index: 0, family: "x".into(), weight: 400, generic: None, outline_in_xhtml: false };
+        let mut shared = CellShaper::default();
+        for size in [12.0, 18.5] {
+            for (text, tcy) in [("永", false), ("、", false), ("12", true), ("12", false), ("ー", false), ("ー", true), ("永", false), ("、", false)] {
+                let square = (30.0, 40.0, 20.0);
+                let made = shared.cell(0, &font, square, size, text, tcy);
+                assert_eq!(made, CellShaper::default().cell(0, &font, square, size, text, tcy), "{text} {tcy}");
+            }
+        }
     }
 }

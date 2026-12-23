@@ -23,8 +23,9 @@
 mod class;
 mod table;
 
+use std::collections::HashMap;
 use std::ops::Range;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 
 use harfrust::{Buffer, Feature, ShapeOptions, ShaperFont};
 use skrifa::raw::TableProvider;
@@ -47,7 +48,22 @@ pub struct Font {
     upem: f32,
     /// Ratio from the baseline to the top of the em box (em). Normally 0.88 for Japanese fonts.
     ascent: f32,
+    /// Results of looking up glyphs (the same characters and words appear many times; shared with copies).
+    shaped: Arc<Mutex<HashMap<String, Arc<[RawGlyph]>>>>,
 }
+
+/// Result of shaping (in font units).
+#[derive(Debug)]
+struct RawGlyph {
+    id: u16,
+    x_offset: i32,
+    advance: i32,
+    text: String,
+}
+
+/// Limits on the number of characters and words to remember, and on the length of each (bytes).
+const SHAPED_MAX: usize = 20_000;
+const SHAPED_LEN: usize = 64;
 
 impl std::fmt::Debug for Font {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -73,7 +89,7 @@ impl Font {
         let ascent = if body > 0.0 { asc / body } else { 0.88 };
         let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = data.clone();
         let shaper = harfrust::Font::new(shared, index)?;
-        Some(Self { data, index, shaper, upem, ascent })
+        Some(Self { data, index, shaper, upem, ascent, shaped: Arc::default() })
     }
 
     pub fn data(&self) -> &Arc<Vec<u8>> {
@@ -371,6 +387,32 @@ struct RubyUnit {
 }
 
 fn shape(font: &Font, text: &str, size: f32) -> Vec<ShapedGlyph> {
+    let lock = || font.shaped.lock().unwrap_or_else(|e| e.into_inner());
+    let known = lock().get(text).cloned();
+    let raw = known.unwrap_or_else(|| {
+        let raw: Arc<[RawGlyph]> = shape_raw(font, text).into();
+        if text.len() <= SHAPED_LEN {
+            let mut map = lock();
+            if map.len() >= SHAPED_MAX {
+                map.clear();
+            }
+            map.insert(text.to_string(), raw.clone());
+        }
+        raw
+    });
+    let scale = size / font.upem;
+    let mut x = 0.0f32;
+    raw.iter()
+        .map(|g| {
+            let advance = g.advance as f32 * scale;
+            let placed = ShapedGlyph { id: g.id, x: x + g.x_offset as f32 * scale, advance, text: g.text.clone() };
+            x += advance;
+            placed
+        })
+        .collect()
+}
+
+fn shape_raw(font: &Font, text: &str) -> Vec<RawGlyph> {
     let face = ShaperFont::new(&font.shaper);
     let mut buf = Buffer::new();
     buf.push_str(text);
@@ -381,11 +423,9 @@ fn shape(font: &Font, text: &str, size: f32) -> Vec<ShapedGlyph> {
     // No ligatures, to keep the correspondence between characters and glyphs simple (kerning is used)
     let features: Vec<Feature> = ["-liga", "-clig"].iter().filter_map(|f| f.parse().ok()).collect();
     harfrust::shape(&face, &mut buf, ShapeOptions::new().features(&features)).expect("向きは guess_segment_properties で決めた");
-    let scale = size / font.upem;
     let infos = buf.glyph_infos();
     let poss = buf.glyph_positions();
     let mut glyphs = Vec::with_capacity(infos.len());
-    let mut x = 0.0f32;
     for (i, (info, pos)) in infos.iter().zip(poss).enumerate() {
         let start = info.cluster as usize;
         let end = infos[i + 1..]
@@ -395,13 +435,7 @@ fn shape(font: &Font, text: &str, size: f32) -> Vec<ShapedGlyph> {
             .unwrap_or(text.len());
         let first_of_cluster = i == 0 || infos[i - 1].cluster != info.cluster;
         let t = if first_of_cluster && end > start { text[start.min(end)..end.max(start)].to_string() } else { String::new() };
-        glyphs.push(ShapedGlyph {
-            id: info.glyph_id as u16,
-            x: x + pos.x_offset as f32 * scale,
-            advance: pos.x_advance as f32 * scale,
-            text: t,
-        });
-        x += pos.x_advance as f32 * scale;
+        glyphs.push(RawGlyph { id: info.glyph_id as u16, x_offset: pos.x_offset, advance: pos.x_advance, text: t });
     }
     glyphs
 }

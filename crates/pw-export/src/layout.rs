@@ -67,13 +67,15 @@ struct Registry {
     set: yk::FontSet,
     page: Vec<pw_page::Font>,
     ids: HashMap<(PathBuf, u32), usize>,
+    /// Results of checking whether a character exists (per font number and character).
+    has: HashMap<(usize, char), bool>,
     /// Characters found in no font.
     missing: String,
 }
 
 impl Registry {
     fn new(book: Arc<FontBook>) -> Self {
-        Self { book, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), missing: String::new() }
+        Self { book, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), has: HashMap::new(), missing: String::new() }
     }
 
     fn add(&mut self, l: &Loaded, generic: &str) -> usize {
@@ -87,8 +89,9 @@ impl Registry {
         id
     }
 
-    fn has(&self, id: usize, c: char) -> bool {
-        self.page[id].face().is_some_and(|f| f.has_char(c))
+    fn has(&mut self, id: usize, c: char) -> bool {
+        let page = &self.page;
+        *self.has.entry((id, c)).or_insert_with(|| page[id].face().is_some_and(|f| f.has_char(c)))
     }
 
     /// Applies the font set on characters. If the font has no Japanese characters, Japanese text stays as it
@@ -856,6 +859,7 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
     }
     let grid = pw_page::Color(0xc8, 0x55, 0x3d);
     let c = pt(geo.cell_mm);
+    let mut shaper = pw_page::CellShaper::default();
     // Paragraphs with furigana, and their runs of characters (the characters are in paragraph order)
     let ruby: Vec<(usize, &[genko_grid::Placement])> = sources
         .iter()
@@ -904,12 +908,12 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
                 let tcy = p.kind == UnitKind::Tcy;
                 let fs = if tcy { font_pt * 0.9 } else { font_pt };
                 let font = fonts[at][i];
-                pg.items.push(pw_page::Item::Cell(pw_page::cell(font, &out.fonts[font], (pt(x), pt(y), c), fs, &text, tcy)));
+                pg.items.push(pw_page::Item::Cell(shaper.cell(font, &out.fonts[font], (pt(x), pt(y), c), fs, &text, tcy)));
             }
         }
         for (i, chars) in ruby.iter().filter(|(_, c)| c.iter().any(|p| p.page == page)) {
             for (range, rt) in &sources[*i].ruby {
-                genko_ruby(&laid, chars, &geo, page, range, rt, &out.fonts[fid], fid, &mut pg.items);
+                genko_ruby(&laid, chars, &geo, page, range, rt, &out.fonts[fid], fid, &mut shaper, &mut pg.items);
             }
         }
         if !emit(Step::Page(pg)) {
@@ -931,6 +935,7 @@ fn genko_ruby(
     reading: &str,
     font: &pw_page::Font,
     font_id: usize,
+    shaper: &mut pw_page::CellShaper,
     out: &mut Vec<pw_page::Item>,
 ) {
     let base: Vec<_> = chars.iter().filter(|p| p.bytes.start < range.end && range.start < p.bytes.end).collect();
@@ -961,7 +966,7 @@ fn genko_ruby(
         let left = x + w + (geo.gap_mm - size) / 2.0;
         for (k, t) in text.iter().enumerate() {
             let square = (pt(left), pt(start + step * k as f64), pt(size));
-            out.push(pw_page::Item::Cell(pw_page::cell(font_id, font, square, pt(size), t, false)));
+            out.push(pw_page::Item::Cell(shaper.cell(font_id, font, square, pt(size), t, false)));
         }
     }
 }

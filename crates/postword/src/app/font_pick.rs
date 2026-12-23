@@ -34,10 +34,9 @@ pub(super) fn picked(doc: &Document, canvas: &Canvas) -> Picked {
     let (s, e) = edit::ordered(doc, sel);
     let mut all: Vec<Picked> = Vec::new();
     let mut math = false;
-    for id in edit::selected_blocks(doc, sel) {
-        let Some(b) = doc.block(&id) else { continue };
-        let from = if id == s.block { s.offset } else { 0 };
-        let to = if id == e.block { e.offset } else { b.len() };
+    for b in edit::selected(doc, sel) {
+        let from = if b.id == s.block { s.offset } else { 0 };
+        let to = if b.id == e.block { e.offset } else { b.len() };
         // Math does not count as text
         let objects: Vec<usize> = b.marks().iter().filter(|m| m.kind.is_object()).map(|m| m.range.start).collect();
         let count = |r: std::ops::Range<usize>| r.len() - objects.iter().filter(|o| r.contains(o)).count();
