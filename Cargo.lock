@@ -5798,7 +5798,7 @@ dependencies = [
 
 [[package]]
 name = "yokogumi"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "harfrust 0.16.2",
  "skrifa 0.50.0",

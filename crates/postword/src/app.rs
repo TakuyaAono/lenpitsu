@@ -639,37 +639,40 @@ impl App {
             let resized = panel.show(ui, &mut width, |ui| {
                     ui.label(RichText::new(t!("outline-title")).strong().size(13.0));
                     ui.add_space(4.0);
-                    let mut any = false;
-                    for b in self.session.doc().blocks() {
-                        if let BlockKind::Heading(l) = b.kind() {
-                            any = true;
-                            let indent = (l.saturating_sub(1)) as f32 * 12.0;
-                            ui.horizontal(|ui| {
-                                ui.add_space(indent);
-                                let empty = t!("outline-empty-heading");
-                                let label = b.label();
-                                let t = if label.is_empty() { empty.as_str() } else { label.as_ref() };
-                                let size = if l == 1 { 13.5 } else { 12.5 };
-                                let back = ui.painter().add(egui::Shape::Noop);
-                                let r = ui.add(egui::Button::new(RichText::new(t).size(size)).frame(false));
-                                if here.as_ref() == Some(&b.id) {
-                                    // Heading of the page being viewed
-                                    let area = r.rect.expand2(egui::vec2(6.0, 1.0));
-                                    ui.painter().set(back, egui::Shape::rect_filled(area, theme::RADIUS, theme::AI_TINT));
-                                }
-                                if r.clicked() {
-                                    jump = Some(b.id.clone());
-                                }
-                            });
+                    // Allow scrolling when there are many headings (the title row does not move)
+                    egui::ScrollArea::vertical().id_salt("pw-outline-scroll").auto_shrink(false).show(ui, |ui| {
+                        let mut any = false;
+                        for b in self.session.doc().blocks() {
+                            if let BlockKind::Heading(l) = b.kind() {
+                                any = true;
+                                let indent = (l.saturating_sub(1)) as f32 * 12.0;
+                                ui.horizontal(|ui| {
+                                    ui.add_space(indent);
+                                    let empty = t!("outline-empty-heading");
+                                    let label = b.label();
+                                    let t = if label.is_empty() { empty.as_str() } else { label.as_ref() };
+                                    let size = if l == 1 { 13.5 } else { 12.5 };
+                                    let back = ui.painter().add(egui::Shape::Noop);
+                                    let r = ui.add(egui::Button::new(RichText::new(t).size(size)).frame(false));
+                                    if here.as_ref() == Some(&b.id) {
+                                        // Heading of the page being viewed
+                                        let area = r.rect.expand2(egui::vec2(6.0, 1.0));
+                                        ui.painter().set(back, egui::Shape::rect_filled(area, theme::RADIUS, theme::AI_TINT));
+                                    }
+                                    if r.clicked() {
+                                        jump = Some(b.id.clone());
+                                    }
+                                });
+                            }
                         }
-                    }
-                    if !any {
-                        ui.label(
-                            RichText::new(t!("outline-none"))
-                                .size(12.0)
-                                .color(theme::INK_SOFT),
-                        );
-                    }
+                        if !any {
+                            ui.label(
+                                RichText::new(t!("outline-none"))
+                                    .size(12.0)
+                                    .color(theme::INK_SOFT),
+                            );
+                        }
+                    });
                 });
             self.panels.outline = width;
             if resized {

@@ -148,3 +148,14 @@ fn pages_can_be_taken_one_by_one() {
     });
     assert_eq!(some, all[..3]);
 }
+
+/// Tabs become a space of 2 characters, not box symbols.
+#[test]
+fn a_tab_is_a_wide_space() {
+    let Some(fonts) = font() else { return };
+    let lines = layout_paragraph(&fonts, &plain("月\t貸出"), 200.0, &Options::default());
+    let glyphs: Vec<_> = lines[0].runs.iter().flat_map(|r| &r.glyphs).collect();
+    assert!(glyphs.iter().all(|g| g.id != 0), "{glyphs:?}");
+    let x = |t: &str| glyphs.iter().find(|g| g.text == t).unwrap().x;
+    assert!((x("貸") - x("月") - 30.0).abs() < 0.01, "{glyphs:?}");
+}

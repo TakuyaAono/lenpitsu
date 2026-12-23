@@ -1085,3 +1085,67 @@ fn no_tables_on_manuscript_paper() {
     let app = App::new(d, None);
     assert!(!app.cmd_state(pw_core::command::ids::INSERT_TABLE).enabled);
 }
+
+fn button(h: &mut Harness<'static, App>, pos: egui::Pos2, pressed: bool) {
+    h.event(Event::PointerButton { pos, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+}
+
+/// A dragged range is selected from where the button was pressed to where it was released, not from where the
+/// drag was recognized.
+#[test]
+fn dragging_selects_from_where_it_was_pressed() {
+    let mut h = harness();
+    text(&mut h, "あいうえおかきくけこさしすせそ");
+    h.run_steps(2);
+    // Character boundary (slightly right of the left edge of character at)
+    let at = |h: &Harness<'static, App>, i: usize| {
+        let doc = h.state().session().doc();
+        let r = h.state().canvas().range_rect(doc, &doc.blocks()[0].id, i..i + 1).unwrap();
+        egui::pos2(r.left() + 1.0, r.center().y)
+    };
+    let picked = |h: &Harness<'static, App>| {
+        let s = h.state().canvas().selection();
+        (s.anchor.offset, s.focus.offset)
+    };
+    // Fast: moves 6 characters in 1 frame
+    let (a, b) = (at(&h, 1), at(&h, 7));
+    h.event(Event::PointerMoved(a));
+    h.run_steps(1);
+    button(&mut h, a, true);
+    h.run_steps(1);
+    h.event(Event::PointerMoved(b));
+    h.run_steps(1);
+    assert_eq!(picked(&h), (1, 7));
+    // Even when the last move and the release come in the same frame, up to where it was released
+    let c = at(&h, 9);
+    h.event(Event::PointerMoved(c));
+    button(&mut h, c, false);
+    h.run_steps(2);
+    assert_eq!(picked(&h), (1, 9));
+    // Slow: moves left by 1 at a time
+    let (a, b) = (at(&h, 12), at(&h, 3));
+    h.event(Event::PointerMoved(a));
+    h.run_steps(40);
+    button(&mut h, a, true);
+    h.run_steps(1);
+    let mut p = a;
+    while p.x > b.x {
+        p.x = (p.x - 1.0).max(b.x);
+        h.event(Event::PointerMoved(p));
+        h.run_steps(1);
+    }
+    button(&mut h, b, false);
+    h.run_steps(2);
+    assert_eq!(picked(&h), (12, 3));
+}
+
+/// A tab after "Paste as text" looks like a blank about 2 characters wide.
+#[test]
+fn a_tab_is_shown_as_a_gap() {
+    let mut h = harness();
+    text(&mut h, "月\t貸出");
+    h.run_steps(2);
+    let doc = h.state().session().doc();
+    let width = |i: usize| h.state().canvas().range_rect(doc, &doc.blocks()[0].id, i..i + 1).unwrap().width();
+    assert!(width(1) > width(0) * 1.5 && width(1) < width(0) * 2.5, "{} {}", width(1), width(0));
+}

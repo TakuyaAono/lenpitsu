@@ -922,6 +922,30 @@ mod tests {
         assert_eq!(names(&again), files);
     }
 
+    /// For fonts not on this PC, take over what was in the opened file, for the reflowable version. Not
+    /// included when exporting only the author's layout version (it is laid out with substitute fonts, so
+    /// they would not be used).
+    #[test]
+    fn fonts_missing_from_this_pc_are_carried_over() {
+        let family = "Lenpitsu No Such Font";
+        let mut d = doc();
+        d.fonts.body = Some(family.into());
+        d.embed_fonts = vec![family.into()];
+        let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: None };
+        let mut cache = LayoutCache { carried: vec![font.clone()], ..LayoutCache::default() };
+        let both = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        let mut r = EpubReader::new(Cursor::new(both)).unwrap();
+        let files: Vec<String> = r.file_names().into_iter().filter(|n| n.starts_with("shared/fonts/")).collect();
+        assert_eq!(files.len(), 1, "{files:?}");
+        assert_eq!(r.read_file(&files[0]).unwrap(), font.data);
+        let css = |r: &mut EpubReader<Cursor<Vec<u8>>>, f: &str| String::from_utf8(r.read_file(f).unwrap()).unwrap();
+        assert!(css(&mut r, "flow/css/theme.css").contains(&files[0]));
+        let fixed = save_fixed_with(&mut d, &SaveOptions::default(), &cache).unwrap();
+        let mut r = EpubReader::new(Cursor::new(fixed)).unwrap();
+        assert!(!r.file_names().iter().any(|n| n.starts_with("shared/fonts/")));
+        assert!(!css(&mut r, "layout/css/page.css").contains("shared/fonts/"), "ないファイルを指さない");
+    }
+
     /// Even if the record by Lenpitsu remains, what other software added is reported as something that would
     /// be lost. What Lenpitsu wrote is not counted.
     #[test]
@@ -1153,7 +1177,7 @@ mod tests {
         assert!(page.contains("守られた段落") || page.contains("守"), "本文が文字のまま入る");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.3.0");
+        assert_eq!(m.layout_engine, "yokogumi 0.3.1");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)

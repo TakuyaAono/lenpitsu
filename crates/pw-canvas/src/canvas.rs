@@ -785,7 +785,13 @@ impl Canvas {
                 MarkKind::Ruby { .. } | MarkKind::Math { .. } => {}
             }
         }
-        for (&i, &w) in &spacing {
+        let mut gaps = spacing.clone();
+        for (i, g) in text::graphemes(text).iter().enumerate() {
+            if *g == "\t" {
+                *gaps.entry(i).or_default() += st.size * z * inline::TAB;
+            }
+        }
+        for (&i, &w) in &gaps {
             if let Some(r) = text::byte_range(text, i..i + 1) {
                 b.push(StyleProperty::LetterSpacing(w), r);
             }
@@ -793,7 +799,7 @@ impl Canvas {
         for (i, (at, o)) in objects.iter().enumerate() {
             b.push_inline_box(inline::inline_box(i, *at, o));
         }
-        let mut layout = b.build(text);
+        let mut layout = b.build(inline::shown(text));
         // Display math is centered horizontally
         if text.chars().eq([pw_model::OBJECT]) && key.marks.iter().any(|m| matches!(m.kind, MarkKind::Math { display: true, .. })) {
             layout.set_alignment(parley::Alignment::Center, Default::default());
@@ -896,8 +902,11 @@ impl Canvas {
         let to_content = |p: Pos2| p - self.origin.to_vec2();
         let shift = ui.input(|i| i.modifiers.shift);
         if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
-            if let Some(p) = resp
-                .interact_pointer_pos()
+            // A drag is recognized only after some movement, so start the selection from where the button was
+            // pressed, not from the current position
+            let at = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { None };
+            if let Some(p) = at
+                .or(resp.interact_pointer_pos())
                 .and_then(|p| self.hit(doc, to_content(p)))
             {
                 if shift {
@@ -928,7 +937,8 @@ impl Canvas {
             };
             self.open = object;
         }
-        if resp.dragged()
+        // In the frame of the release too, select up to the last movement
+        if (resp.dragged() || resp.drag_stopped())
             && let (Some(a), Some(p)) = (
                 self.drag_anchor.clone(),
                 resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p))),

@@ -26,8 +26,8 @@ use crate::fonts::{FontBook, Loaded};
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.3.0",
-        Mode::Genko => "genko-grid 0.1.0+ruby",
+        Mode::Yokogaki => "yokogumi 0.3.1",
+        Mode::Genko => "genko-grid 0.1.0+ruby+tab",
     }
 }
 
@@ -899,6 +899,8 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
                 h: c,
             }));
             for (i, (text, y)) in cells.into_iter().enumerate() {
+                // No font has a glyph for tabs (a box symbol would appear), so make it an empty cell
+                let text = text.replace('\t', " ");
                 let tcy = p.kind == UnitKind::Tcy;
                 let fs = if tcy { font_pt * 0.9 } else { font_pt };
                 let font = fonts[at][i];
@@ -1082,6 +1084,27 @@ mod tests {
             _ => None,
         });
         assert!(right.unwrap() > p.pages[0].width * 0.8, "{right:?}");
+    }
+
+    /// A tab is placed as a space (no box symbol for characters missing from the font).
+    #[cfg(windows)]
+    #[test]
+    fn tabs_leave_a_gap() {
+        let mut d = doc(&[(BlockKind::Paragraph, "月\t貸出")]);
+        for mode in [Mode::Yokogaki, Mode::Genko] {
+            d.mode = mode;
+            let p = layout(&d, "T").unwrap();
+            let glyphs: Vec<&pw_page::Glyph> = p.pages[0]
+                .items
+                .iter()
+                .flat_map(|i| match i {
+                    pw_page::Item::Glyphs(r) => r.glyphs.iter().collect::<Vec<_>>(),
+                    pw_page::Item::Cell(c) => c.run.glyphs.iter().collect(),
+                    _ => Vec::new(),
+                })
+                .collect();
+            assert!(glyphs.iter().all(|g| g.id != 0 && g.text != "\t"), "{mode:?}");
+        }
     }
 
     #[cfg(windows)]

@@ -181,7 +181,7 @@ impl Canvas {
         b.push_default(StyleProperty::FontSize(size));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.0)));
         b.push_default(StyleProperty::Brush(color));
-        let mut l = b.build(t);
+        let mut l = b.build(shown(t));
         l.break_all_lines(None);
         l
     }
@@ -287,6 +287,15 @@ impl Canvas {
         }
         None
     }
+}
+
+/// When a tab is laid out as a space, the space added after it (relative to the character size).
+pub(super) const TAB: f32 = 1.5;
+
+/// Text for laying out. No font has a glyph for tabs (a box symbol would appear), so replace them with a
+/// space of the same length.
+pub(super) fn shown(t: &str) -> Cow<'_, str> {
+    if t.contains('\t') { Cow::Owned(t.replace('\t', " ")) } else { Cow::Borrowed(t) }
 }
 
 /// Puts a font name in quotes, in CSS notation.
@@ -432,5 +441,28 @@ impl MathView {
             Pen { atlas: &mut self.atlas, mesh: &mut mesh, painter: &painter, ppp }.math(&b, &f, origin, color);
         }
         painter.add(egui::Shape::mesh(mesh));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A tab does not become a box symbol (a character missing from the font).
+    #[test]
+    fn a_tab_has_a_glyph() {
+        let mut c = Canvas::new(&pw_model::Document::new());
+        let family = c.family(pw_model::BlockKind::Paragraph);
+        let l = c.small_layout("a\tb", &family, 16.0, INK);
+        let ids: Vec<u32> = l
+            .lines()
+            .flat_map(|x| x.items().collect::<Vec<_>>())
+            .filter_map(|i| match i {
+                PositionedLayoutItem::GlyphRun(r) => Some(r.positioned_glyphs().map(|g| g.id).collect::<Vec<_>>()),
+                _ => None,
+            })
+            .flatten()
+            .collect();
+        assert!(ids.len() == 3 && !ids.contains(&0), "{ids:?}");
     }
 }

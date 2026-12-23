@@ -548,7 +548,12 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
         let end = graphemes.get(end_i).map(|g| g.0).unwrap_or(text.len());
         let s = &text[start..end];
         let font = pick_font(fonts, style, c, class == Class::Space);
-        let glyphs = shape(&fonts.fonts[font], s, size);
+        // No font has a glyph for tabs (a box symbol would appear), so lay it out as a space of 2 characters
+        let tab = s == "\t";
+        let mut glyphs = shape(&fonts.fonts[font], if tab { " " } else { s }, size);
+        if let Some(g) = glyphs.last_mut().filter(|_| tab) {
+            g.advance = size * 2.0;
+        }
         let adv = glyphs_width(&glyphs);
         units.push(Unit { shift, tag, ..simple_unit(start..end, class, font, adv, size, glyphs) });
         i = end_i;

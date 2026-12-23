@@ -314,3 +314,34 @@ fn a_hundred_thousand_characters_show_the_first_page_soon() {
     wait(&mut h);
     assert!(h.state().page_position().unwrap().1 > first);
 }
+
+/// The wheel with Ctrl held changes only the zoom and does not move the page.
+#[test]
+fn ctrl_wheel_zooms_without_scrolling() {
+    let mut h = harness(doc());
+    open(&mut h);
+    let wheel = |h: &mut Harness<'_, App>, y: f32, modifiers: Modifiers| {
+        h.event(Event::ModifiersChanged(modifiers));
+        h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: Vec2::new(0.0, y), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers });
+        h.run_steps(20);
+        h.event(Event::ModifiersChanged(Modifiers::NONE));
+        wait(h);
+    };
+    let sheet = |h: &Harness<'_, App>| h.get_by_label(&t!("page-view-page", page = 1)).rect();
+    h.event(Event::PointerMoved(Pos2::new(700.0, 500.0)));
+    h.run_steps(2);
+    let before = sheet(&h);
+    wheel(&mut h, -100.0, Modifiers::COMMAND);
+    let small = sheet(&h);
+    assert!(small.width() < before.width() * 0.95, "{before:?} {small:?}");
+    assert_eq!(page(&h), 1);
+    wheel(&mut h, 200.0, Modifiers::COMMAND);
+    let large = sheet(&h);
+    assert!(large.width() > small.width() * 1.05, "{small:?} {large:?}");
+    assert_eq!(page(&h), 1);
+    // Without Ctrl, it moves and the zoom does not change
+    wheel(&mut h, -150.0, Modifiers::NONE);
+    let moved = sheet(&h);
+    assert!((moved.width() - large.width()).abs() < 0.5, "{large:?} {moved:?}");
+    assert!(moved.top() < large.top() - 50.0, "{large:?} {moved:?}");
+}

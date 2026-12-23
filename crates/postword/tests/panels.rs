@@ -114,6 +114,40 @@ fn outline_width_follows_the_headings() {
     assert_eq!(edge(&h).x, long);
 }
 
+/// Even with many headings, the list can be scrolled to press the lower ones.
+#[test]
+fn a_long_outline_scrolls() {
+    let kind = pw_model::BlockKind::Heading(1);
+    let mut ids = pw_model::IdGen::new();
+    let blocks: Vec<_> = (0..80)
+        .map(|i| {
+            let id = ids.next(kind, |_| false);
+            pw_model::Block::new(id, pw_model::BlockAttrs::new(kind), &format!("見出し {i}"))
+        })
+        .collect();
+    let mut h = harness(App::new(pw_model::Document::from_blocks(blocks, ids).unwrap(), None), 1280.0);
+    let shown = |h: &Harness<'_, App>, i: usize| h.get_by_label(&format!("見出し {i}")).rect();
+    let top = shown(&h, 0).top();
+    assert!(shown(&h, 79).top() > 800.0, "初めは画面の外");
+    h.hover_at(pos2(40.0, 500.0));
+    h.run_steps(2);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, -5000.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: egui::Modifiers::NONE,
+    });
+    h.run_steps(60);
+    let last = shown(&h, 79);
+    assert!(last.bottom() < 790.0, "{last:?}");
+    assert!(shown(&h, 0).top() < top - 500.0);
+    h.get_by_label("見出し 79").click();
+    h.run_steps(4);
+    let doc = h.state().session().doc();
+    assert_eq!(doc.index_of(&h.state().canvas().selection().focus.block), Some(79));
+}
+
 /// A file with things Lenpitsu cannot handle is overwritten only after asking.
 #[test]
 fn overwriting_a_file_with_unreadable_parts_asks_first() {

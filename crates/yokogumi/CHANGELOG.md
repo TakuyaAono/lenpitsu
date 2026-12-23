@@ -1,5 +1,9 @@
 # Changelog
 
+## 0.3.1 (unreleased)
+
+- Tabs are laid out as a space of 2 characters (box symbols for a character missing from the font used to appear)
+
 ## 0.3.0 (unreleased)
 
 - Added a `tag` to things placed in lines (`InlineObject`), and their places are given in `Page::objects` (in table cells too)

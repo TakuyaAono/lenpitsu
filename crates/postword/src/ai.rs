@@ -1064,6 +1064,17 @@ mod tests {
     use super::*;
     use pw_i18n::{Catalog, override_for_thread};
 
+    /// If "edit and accept" is refused, keep the edited text in the box.
+    #[test]
+    fn a_refused_amendment_keeps_the_text() {
+        let mut ai = Ai::new();
+        let mut session = Session::new(Document::new());
+        let typed = ("pr_9".to_string(), 0, "直した文".to_string());
+        ai.editing = Some(typed.clone());
+        assert!(ai.apply(&PanelAction::AcceptAmended("pr_9".into(), 0, "直した文".into()), &mut session, 0).is_err());
+        assert_eq!(ai.editing, Some(typed));
+    }
+
     /// The result column of the activity log uses the UI language, not the English text returned to the AI.
     #[test]
     fn log_result_follows_screen_language() {

@@ -13,7 +13,7 @@ rust-version = "1.96"
 genko-grid = { path = "crates/genko-grid", version = "0.1.0" }
 epub-multi = { path = "crates/epub-multi", version = "0.1.0" }
 frame-xhtml = { path = "crates/frame-xhtml", version = "0.1.0" }
-yokogumi = { path = "crates/yokogumi", version = "0.3.0" }
+yokogumi = { path = "crates/yokogumi", version = "0.3.1" }
 suushiki = { path = "crates/suushiki", version = "0.1.0" }
 pw-page = { path = "crates/pw-page" }
 pw-model = { path = "crates/pw-model" }
