@@ -723,6 +723,7 @@ impl Canvas {
     }
 
     /// Rectangle of the canvas (text coordinates).
+    #[cfg(windows)]
     pub(super) fn genko_area(&self) -> Rect {
         let s = &self.sheets;
         s.sheet(0).union(s.sheet(s.count() - 1))

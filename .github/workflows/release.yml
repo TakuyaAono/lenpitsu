@@ -1,0 +1,144 @@
+# A version tag (such as v0.1.0) builds the packages and attaches them to a draft release.
+# Nothing is published automatically: a person checks the draft and presses "Publish release".
+# Tags of single crates (such as genko-grid-v0.1.0) do not start it.
+# Started by hand from the Actions page, it only builds and makes no release.
+name: release
+
+on:
+  push:
+    tags: ["v[0-9]*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  # Keep this in step with ci.yml
+  RUST_VERSION: 1.97.0
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  ci:
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    name: build (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        # attach: whether the package goes into the release. If false, it is only built and stays on the Actions page.
+        # Set Linux and macOS to true once Japanese input and the AI connection work there.
+        # Linux is built on the oldest available Ubuntu so that it also runs on older systems
+        include:
+          - { name: windows-x64, os: windows-2025, attach: true }
+          - { name: linux-x64, os: ubuntu-22.04, attach: false }
+          - { name: macos-arm64, os: macos-26, attach: false }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+
+      - name: Install build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends libfontconfig-dev pkg-config
+
+      - name: Check that the tag matches the version
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[] | select(.name == "postword") | .version')
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::The tag is $GITHUB_REF_NAME but the version is $version. Update crates/postword/Cargo.toml and tag again."
+            exit 1
+          fi
+
+      # make-dist fails if folder or user names of the build machine are left in any file
+      - name: Build the package
+        run: cargo run --locked -p make-dist
+
+      - name: Check that the relay answers
+        if: runner.os == 'Windows'
+        run: |
+          relay=$(echo out/dist/Lenpitsu-*/lenpitsu-mcp.exe)
+          request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          { echo "$request"; sleep 3; } | "$relay" | tee answer.txt
+          grep -q '"serverInfo"' answer.txt
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ${{ matrix.attach && 'attach' || 'only-build' }}-${{ matrix.name }}
+          path: |
+            out/dist/Lenpitsu-*.zip
+            out/dist/Lenpitsu-*.zip.sha256
+          if-no-files-found: error
+          retention-days: 14
+
+  draft:
+    name: draft release
+    if: github.ref_type == 'tag'
+    needs: [ci, build]
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    # The only job that can write releases. It neither checks out nor builds the source
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: ${{ github.ref_name }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: attach-*
+          path: dist
+          merge-multiple: true
+
+      - name: Verify the checksums and merge them into one file
+        working-directory: dist
+        run: |
+          sha256sum --check --strict ./*.zip.sha256
+          cat ./*.zip.sha256 > SHA256SUMS.txt
+          rm ./*.zip.sha256
+          cat SHA256SUMS.txt
+
+      - name: Attach to the draft release
+        run: |
+          # A draft may not be found by its tag name, so look it up in the list
+          state=$(gh release list --limit 100 --json tagName,isDraft --jq '.[] | select(.tagName == env.TAG) | .isDraft')
+          case "$state" in
+            "")
+              {
+                echo '(Replace this line with the release notes before publishing.)'
+                echo
+                echo '```'
+                cat dist/SHA256SUMS.txt
+                echo '```'
+              } > notes.md
+              gh release create "$TAG" dist/* --draft --prerelease --verify-tag --title "Lenpitsu ${TAG#v}" --notes-file notes.md
+              ;;
+            true)
+              # Run again for the same tag: replace the files and keep the text
+              gh release upload "$TAG" dist/* --clobber
+              ;;
+            *)
+              echo "::error::$TAG is already published, and published files are not replaced. Raise the version and use a new tag."
+              exit 1
+              ;;
+          esac

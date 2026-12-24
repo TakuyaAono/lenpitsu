@@ -1,4 +1,4 @@
-//! Makes the distribution (zip for Windows).
+//! Makes the zip for distribution, for the OS it runs on (Windows x64, Linux x64, Mac with Apple silicon).
 //!
 //! `cargo run -p make-dist` (also makes the release build)
 //! `cargo run -p make-dist -- --licenses` (makes only the bundled license texts, without building)
@@ -14,7 +14,15 @@ use std::process::Command;
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-const TARGET: &str = "x86_64-pc-windows-msvc";
+/// Build target, and the name of the OS used in the name of the zip.
+#[cfg(all(windows, target_arch = "x86_64"))]
+const TARGET: (&str, &str) = ("x86_64-pc-windows-msvc", "windows-x64");
+#[cfg(all(target_os = "linux", target_arch = "x86_64"))]
+const TARGET: (&str, &str) = ("x86_64-unknown-linux-gnu", "linux-x64");
+#[cfg(all(target_os = "macos", target_arch = "aarch64"))]
+const TARGET: (&str, &str) = ("aarch64-apple-darwin", "macos-arm64");
+const APP: &str = if cfg!(windows) { "lenpitsu.exe" } else { "lenpitsu" };
+const RELAY: &str = if cfg!(windows) { "lenpitsu-mcp.exe" } else { "lenpitsu-mcp" };
 /// The standard text of MIT (for crates without a license file).
 const MIT: &str = "\
 Permission is hereby granted, free of charge, to any person obtaining a copy
@@ -65,13 +73,13 @@ fn main() -> Res<()> {
     }
     let built = target.join("release");
     let version = package(&meta, "postword").and_then(|p| p["version"].as_str()).ok_or("postword がない")?;
-    let name = format!("Lenpitsu-{version}-windows-x64");
+    let name = format!("Lenpitsu-{version}-{}", TARGET.1);
     let dir = dist.join(&name);
     if dir.exists() {
         std::fs::remove_dir_all(&dir)?;
     }
     std::fs::create_dir_all(dir.join("languages").join("en"))?;
-    for f in ["lenpitsu.exe", "lenpitsu-mcp.exe"] {
+    for f in [APP, RELAY] {
         std::fs::copy(built.join(f), dir.join(f)).map_err(|e| format!("{f}: {e}"))?;
     }
     let copies = [
@@ -85,9 +93,11 @@ fn main() -> Res<()> {
         std::fs::copy(root.join(from), dir.join(to)).map_err(|e| format!("{from}: {e}"))?;
     }
     std::fs::write(dir.join("THIRD-PARTY-LICENSES.txt"), licenses)?;
-    // The Claude Desktop extension, containing the relay just built
-    let (relay, mcpb) = (dir.join("lenpitsu-mcp.exe"), dir.join("lenpitsu.mcpb"));
-    run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy()])?;
+    // The extension for Claude Desktop, with the relay just built (the relay works only on Windows for now)
+    let (relay, mcpb) = (dir.join(RELAY), dir.join("lenpitsu.mcpb"));
+    if cfg!(windows) {
+        run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy()])?;
+    }
 
     let left = leaks(&dir, &private)?;
     if !left.is_empty() {
@@ -114,8 +124,13 @@ fn private_folders(root: &Path) -> Res<Vec<(PathBuf, &'static str)>> {
 /// Flags that replace folder names in the build (in the form of `CARGO_ENCODED_RUSTFLAGS`).
 fn rust_flags(private: &[(PathBuf, &str)]) -> String {
     let mut flags: Vec<String> = private.iter().map(|(p, to)| format!("--remap-path-prefix={}={to}", p.display())).collect();
-    // The location of the debug information (.pdb) written in the exe is reduced to the file name too
-    flags.push("-Clink-arg=/PDBALTPATH:%_PDB%".into());
+    if cfg!(windows) {
+        // The location of the debug information (.pdb) written in the exe is reduced to the file name too
+        flags.push("-Clink-arg=/PDBALTPATH:%_PDB%".into());
+    } else {
+        // The table of debug names goes into the executable, so it is removed
+        flags.push("-Cstrip=symbols".into());
+    }
     flags.join("\x1f")
 }
 
@@ -208,7 +223,7 @@ fn package<'a>(meta: &'a Value, name: &str) -> Option<&'a Value> {
 /// 2nd value is the crates without a license file.
 fn third_party(root: &Path, meta: &Value) -> Res<(String, Vec<String>)> {
     // Leave out what is used only for building and testing, since it does not go into the exe
-    let tree = cargo(root, &["tree", "--locked", "-p", "postword", "-p", "postword-mcp", "-e", "normal", "--target", TARGET, "--prefix", "none", "-f", "{p}"])?;
+    let tree = cargo(root, &["tree", "--locked", "-p", "postword", "-p", "postword-mcp", "-e", "normal", "--target", TARGET.0, "--prefix", "none", "-f", "{p}"])?;
     let used: BTreeSet<(String, String)> = String::from_utf8(tree)?
         .lines()
         .filter_map(|l| {
@@ -282,7 +297,9 @@ fn pack(dir: &Path, top: &str, to: &Path) -> Res<()> {
     let opt = zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
     for f in files(dir)? {
         let rel = f.strip_prefix(dir)?.to_string_lossy().replace('\\', "/");
-        zip.start_file(format!("{top}/{rel}"), opt)?;
+        // On Mac and Linux, marks the files as executable so that they run right after extracting
+        let mode = if [APP, RELAY].contains(&rel.as_str()) { 0o755 } else { 0o644 };
+        zip.start_file(format!("{top}/{rel}"), opt.unix_permissions(mode))?;
         zip.write_all(&std::fs::read(&f)?)?;
     }
     zip.finish()?;

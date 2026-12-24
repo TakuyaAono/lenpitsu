@@ -1,0 +1,84 @@
+# Runs clippy and the tests on three operating systems for every change. release.yml also calls it.
+name: ci
+
+on:
+  push:
+    branches: [master, main]
+  pull_request:
+  workflow_call:
+
+# Read only: no job here can change the repository or a release
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+env:
+  # Keep this in step with release.yml
+  RUST_VERSION: 1.97.0
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: always
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  test:
+    name: test (${{ matrix.name }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: windows, os: windows-2025 }
+          - { name: linux, os: ubuntu-24.04 }
+          - { name: macos, os: macos-26 }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Install Rust
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal --component clippy
+          rustup default "$RUST_VERSION"
+
+      # The UI tests need a Japanese font (Lenpitsu does not ship fonts)
+      - name: Install Japanese fonts and build dependencies (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends fonts-noto-cjk libfontconfig-dev pkg-config
+
+      - name: Install Japanese fonts (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Add-WindowsCapability -Online -Name 'Language.Fonts.Jpan~~~und-JPAN~0.0.1.0'
+
+      - name: clippy
+        run: cargo clippy --locked --workspace --all-targets -- -D warnings
+
+      # Some tests read fonts that come with Windows. Elsewhere only those are skipped; on Windows a missing font is a failure
+      - name: Tests
+        env:
+          LENPITSU_SKIP_FONT_TESTS: ${{ runner.os != 'Windows' && '1' || '0' }}
+        run: cargo test --locked --workspace --no-fail-fast
+
+  # Licenses, vulnerabilities and unmaintained notices of the dependencies (deny.toml)
+  deny:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install cargo-deny
+        run: |
+          rustup toolchain install "$RUST_VERSION" --profile minimal
+          rustup default "$RUST_VERSION"
+          cargo install cargo-deny --version 0.22.3 --locked
+      - run: cargo deny check

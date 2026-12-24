@@ -336,7 +336,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("a.epub"), b"x").unwrap();
         }
-        std::fs::write(root.join("4000000001").join("a.path"), "C:\\文書\\原稿.epub").unwrap();
+        std::fs::write(root.join("4000000001").join("a.path"), Path::new("文書").join("原稿.epub").to_str().unwrap()).unwrap();
         let found = find(&root, own);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name(), "原稿.epub");

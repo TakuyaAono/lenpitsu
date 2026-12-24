@@ -43,7 +43,7 @@ const CELL_PAD: Vec2 = vec2(10.0, 6.0);
 const TABLE_GAP: f32 = 10.0;
 const DESK: Color32 = Color32::from_rgb(0xEE, 0xEC, 0xE7);
 
-const SERIF: &str = "\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", \"MS Mincho\", serif";
+const SERIF: &str = "\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", \"MS Mincho\", \"Hiragino Mincho ProN\", \"Noto Serif CJK JP\", serif";
 const SANS: &str = "\"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", \"Meiryo\", sans-serif";
 
 /// Look of a paragraph (for the writing view; separate from the theme of the page view).
@@ -1733,6 +1733,7 @@ impl Canvas {
     }
 
     /// The rectangle of the canvas (screen coordinates).
+    #[cfg(windows)]
     pub(crate) fn editor_rect(&self) -> Rect {
         if self.sheets.on {
             return self.genko_area().translate(self.origin.to_vec2());
@@ -1741,6 +1742,7 @@ impl Canvas {
         Rect::from_min_size(self.origin, vec2(2000.0, h))
     }
 
+    #[cfg(windows)]
     pub(crate) fn after_external_edit(&mut self, s: Selection) {
         self.after_edit(s);
     }

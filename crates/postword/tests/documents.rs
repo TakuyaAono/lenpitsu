@@ -112,6 +112,7 @@ fn recovery_keeps_the_only_copy_and_the_permission() {
 
 /// A recovered document also keeps embedded fonts that are not on this PC when saved again.
 #[test]
+#[cfg(windows)] // Uses Yu Mincho
 fn recovery_keeps_fonts_missing_from_this_pc() {
     use std::io::{Cursor, Read, Write};
     let t = Tmp::new("recover-fonts");

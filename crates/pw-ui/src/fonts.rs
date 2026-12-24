@@ -17,6 +17,11 @@ pub const UI_FONT_CANDIDATES: &[&str] = &[
     "Noto Sans JP",
     "Noto Sans CJK JP",
     "MS UI Gothic",
+    // Mac and Linux
+    "Hiragino Sans",
+    "IPAexGothic",
+    "IPAPGothic",
+    "IPAGothic",
 ];
 
 /// Candidate fonts put first in a UI other than Japanese. When adding Chinese and so on, add candidates per
@@ -37,7 +42,7 @@ pub fn serif_family() -> egui::FontFamily {
 }
 
 /// Candidates for Mincho (in the same order as the editing canvas).
-const SERIF_CANDIDATES: &[&str] = &["Yu Mincho", "Noto Serif JP", "MS Mincho"];
+const SERIF_CANDIDATES: &[&str] = &["Yu Mincho", "Noto Serif JP", "MS Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"];
 
 /// How far Mincho characters are lowered (relative to the character size). To align baselines with other
 /// text, raise them by this amount.

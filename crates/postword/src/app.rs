@@ -565,6 +565,7 @@ impl App {
 
     /// The screen of one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
+        #[cfg(windows)]
         let now = self.now_ms();
         #[cfg(windows)]
         if let Some(ime) = &mut self.ime {
@@ -1354,6 +1355,7 @@ fn edits_text(c: CommandId) -> bool {
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).
 #[derive(Clone, Debug)]
+#[cfg_attr(not(windows), allow(dead_code))]
 enum ImeStatus {
     Tsf,
     TsfFailed(String),

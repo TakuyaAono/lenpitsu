@@ -38,6 +38,11 @@ sha2.workspace = true
 [target.'cfg(windows)'.dependencies]
 windows.workspace = true
 
+# On Linux, the window (X11 and Wayland) and the file chooser (XDG portal) have to be chosen by feature name
+[target.'cfg(target_os = "linux")'.dependencies]
+eframe = { workspace = true, features = ["wayland", "x11"] }
+rfd = { workspace = true, features = ["xdg-portal"] }
+
 [build-dependencies]
 winresource.workspace = true
 

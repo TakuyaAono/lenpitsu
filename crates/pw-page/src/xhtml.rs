@@ -313,7 +313,7 @@ fn without_bitmaps(d: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 
-#[cfg(test)]
+#[cfg(all(test, windows))]
 mod tests {
     use std::sync::Arc;
 
@@ -335,7 +335,6 @@ mod tests {
         Some(doc)
     }
 
-    #[cfg(windows)]
     #[test]
     fn faces_point_to_the_reader_or_to_the_file() {
         let Some(doc) = doc_with(r"C:\Windows\Fonts\cambria.ttc", 0) else { return crate::may_skip("cambria.ttc") };
@@ -347,7 +346,6 @@ mod tests {
     }
 
     /// Only the characters in use remain, and so does the glyph substitution for vertical writing.
-    #[cfg(windows)]
     #[test]
     fn a_subset_keeps_the_letters_and_vertical_forms() {
         use skrifa::raw::TableProvider;

@@ -11,11 +11,11 @@ use pw_model::BaseFonts;
 use pw_page::system_fonts::{SystemFont, SystemFonts};
 
 /// Candidates for Mincho (body), tried from the first.
-const MINCHO: &[&str] = &["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho"];
+const MINCHO: &[&str] = &["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"];
 /// Candidates for Latin text with Mincho (proportional). Without one, the Mincho body font is used.
 const MINCHO_P: &[&str] = &["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho"];
 /// Candidates for Gothic (headings).
-const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic"];
+const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic", "Hiragino Sans", "Noto Sans CJK JP"];
 const GOTHIC_P: &[&str] = &["BIZ UDPGothic", "MS PGothic"];
 /// Words that tell Mincho from Gothic by name, for fonts not in the candidates above.
 const SERIF_WORDS: &[&str] = &["明朝", "Mincho", "Serif"];

@@ -256,6 +256,7 @@ fn user_definitions_cannot_run_or_register_other_programs() {
 }
 
 #[test]
+#[cfg(windows)]
 fn paths_expand_variables_and_home() {
     let env = |k: &str| match k {
         "USERPROFILE" => Some(r"C:\Users\a".to_string()),

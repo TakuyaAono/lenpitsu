@@ -1,4 +1,5 @@
 //! How the ribbon shrinks, and the font box of the "Home" tab.
+#![cfg_attr(not(windows), allow(dead_code, unused_imports))] // The only test that uses it is for Windows
 
 mod common;
 

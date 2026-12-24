@@ -1,7 +1,7 @@
 [package]
 name = "make-dist"
 version = "0.0.0"
-description = "Builds the Windows package (zip) of Lenpitsu with third-party license texts"
+description = "Builds the package (zip) of Lenpitsu with third-party license texts"
 publish = false
 edition.workspace = true
 license.workspace = true

@@ -1116,6 +1116,7 @@ mod tests {
         assert_eq!((gk::margin(e.page_setup()), gk::max_margin(e.page_setup())), (120, 856));
     }
 
+    #[cfg(windows)]
     fn glyph_text(p: &pw_page::Document) -> String {
         let runs = p.pages.iter().flat_map(|p| &p.items);
         runs.filter_map(|i| match i {
@@ -1126,6 +1127,7 @@ mod tests {
         .collect()
     }
 
+    #[cfg(windows)]
     fn marked(items: &[(&str, Vec<pw_model::Mark>)]) -> Document {
         let mut m = Document::with_id_gen(IdGen::fixed(1));
         let blocks = items
