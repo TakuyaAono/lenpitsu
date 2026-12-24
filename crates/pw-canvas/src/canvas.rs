@@ -227,6 +227,8 @@ pub struct Canvas {
     sel: Selection,
     /// When a mark is toggled with only a caret, the marks of the next typed characters are held here.
     pending_marks: Option<Vec<MarkKind>>,
+    /// Overwrite (typed characters replace the ones after).
+    overwrite: bool,
     /// Places shown with a light background, and the one of them being viewed.
     spots: (Vec<(BlockId, std::ops::Range<usize>)>, Option<usize>),
     preferred_x: Option<f32>,
@@ -302,6 +304,8 @@ pub struct CanvasOutput {
     pub pasted: Option<Pasted>,
     /// The object whose edit window opens (by double-click, or Enter with math selected).
     pub open: Option<OpenObject>,
+    /// Insert and overwrite were switched with the Insert key.
+    pub overwrite_key: bool,
     /// An image was pasted (the pixels of the copied image).
     pub image: Option<std::sync::Arc<egui::ColorImage>>,
 }
@@ -336,6 +340,7 @@ impl Canvas {
             zoom: 1.0,
             sel: Selection::caret(Position::new(first, 0)),
             pending_marks: None,
+            overwrite: false,
             spots: Default::default(),
             preferred_x: None,
             drag_anchor: None,
@@ -486,6 +491,46 @@ impl Canvas {
         self.pending_marks
             .clone()
             .unwrap_or_else(|| edit::marks_at(doc, &self.sel.focus))
+    }
+
+    /// Whether it is overwrite (insert if false).
+    pub fn overwrite(&self) -> bool {
+        self.overwrite
+    }
+
+    pub fn set_overwrite(&mut self, on: bool) {
+        self.overwrite = on;
+    }
+
+    /// Puts typed characters at `sel` (insert or overwrite).
+    pub(crate) fn type_text(&self, session: &mut Session, sel: &Selection, s: &str, marks: &[MarkKind], now_ms: u64) -> Result<Selection, pw_model::ModelError> {
+        if self.overwrite {
+            edit::overwrite_text(session, sel, s, marks, now_ms)
+        } else {
+            edit::insert_text(session, sel, s, marks, now_ms)
+        }
+    }
+
+    /// Position of the character that overwrite will replace next (`None` in insert, with a selection, during
+    /// conversion, at the end of a paragraph and so on).
+    fn next_overwritten(&self, doc: &Document) -> Option<usize> {
+        let at = &self.sel.focus;
+        (self.overwrite && self.sel.is_caret() && self.composition.block.is_none() && edit::overwrites_at(doc, at)).then_some(at.offset)
+    }
+
+    /// Rectangle (screen coordinates) and line width of the overwrite caret (a frame around the character to
+    /// be replaced next).
+    pub fn overwrite_box(&self, doc: &Document) -> Option<(Rect, f32)> {
+        let i = self.next_overwritten(doc)?;
+        let r = *self.char_rects(doc, &self.sel.focus.block).get(i)?;
+        if self.sheets.on {
+            return Some((r, 2.0));
+        }
+        // Surrounds the size of the character, not the height of the line. Characters without width (tabs and
+        // so on) are made visible too
+        let size = block_style(doc.block(&self.sel.focus.block)?.kind()).size * self.zoom * 1.2;
+        let h = size.min(r.height());
+        Some((Rect::from_min_size(pos2(r.left(), r.center().y - h / 2.0), vec2(r.width().max(4.0), h)), 1.5))
     }
 
     /// Marks toggled with only a caret (they apply to the next typed characters).
@@ -1106,10 +1151,14 @@ impl Canvas {
                         continue;
                     }
                     let marks = self.typing_marks(session.doc());
-                    if let Ok(s) = edit::insert_text(session, &self.sel, &t, &marks, now_ms) {
+                    if let Ok(s) = self.type_text(session, &self.sel, &t, &marks, now_ms) {
                         self.after_edit(s);
                         changed = true;
                     }
+                }
+                egui::Event::Key { key: egui::Key::Insert, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none() => {
+                    self.overwrite = !self.overwrite;
+                    out.overwrite_key = true;
                 }
                 egui::Event::Paste(t) => {
                     // If it was copied in Lenpitsu, insert marks, math and furigana too
@@ -1603,7 +1652,7 @@ impl Canvas {
             self.caret_rect = Some(r);
             let t = ui.input(|i| i.time);
             let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(|b| b.picture().is_some());
-            if self.focused && !on_picture && (t * 2.0) as i64 % 2 == 0 {
+            if self.focused && !on_picture && (t * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(&painter, doc) {
                 painter.rect_filled(
                     Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
                     0.0,
@@ -1611,6 +1660,13 @@ impl Canvas {
                 );
             }
         }
+    }
+
+    /// Draws the overwrite caret. False if there is nowhere to draw it.
+    fn paint_overwrite(&self, painter: &egui::Painter, doc: &Document) -> bool {
+        let Some((r, w)) = self.overwrite_box(doc) else { return false };
+        painter.rect_stroke(r, 2.0, Stroke::new(w, INK), egui::StrokeKind::Outside);
+        true
     }
 
     fn paint_composition(&self, painter: &egui::Painter, c: &Cached, txt: &str, base: Pos2) {

@@ -988,7 +988,7 @@ fn size(h: &Harness<'static, App>) -> (u16, u16) {
 fn insert_table_with_the_keyboard() {
     let mut h = harness();
     text(&mut h, "前");
-    h.get_by_label("挿入").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "挿入").click();
     h.run_steps(2);
     h.get_by_label("表を入れる").click();
     h.run_steps(3);

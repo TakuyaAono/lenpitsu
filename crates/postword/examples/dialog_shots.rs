@@ -1103,7 +1103,7 @@ fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 fn table_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let mut h = harness(App::new(sample_document(), None), scale);
     h.run_steps(2);
-    h.get_by_label(&pw_i18n::tr("tab-insert")).click();
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, &pw_i18n::tr("tab-insert")).click();
     h.run_steps(2);
     h.get_by_label(&pw_i18n::tr("cmd-insert-table")).click();
     h.run_steps(4);
@@ -1118,6 +1118,85 @@ fn table_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     h.get_by_label(&pw_i18n::tr("table-rows-cols")).click();
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-table-menu{suffix}.png"));
+}
+
+/// Stands in for an AI app: connects under the name `name` and stays connected.
+fn stay_connected(app: &App, name: &str) {
+    use rmcp::ServiceExt;
+    use rmcp::model::{ClientCapabilities, ClientConfig, Implementation};
+    let server = app.ai().server();
+    let info = ClientConfig::new(ClientCapabilities::default(), Implementation::new(name.to_string(), "1"));
+    std::thread::spawn(move || {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().expect("tokio");
+        rt.block_on(async move {
+            let (a, b) = tokio::io::duplex(1 << 16);
+            tokio::spawn(async move {
+                let _ = server.serve_io(a).await;
+            });
+            let c = info.serve(b).await.expect("接続");
+            let _ = c.waiting().await;
+        });
+    });
+    let started = std::time::Instant::now();
+    while app.ai().apps(started).iter().all(|a| a.1.is_some()) && started.elapsed().as_secs() < 5 {
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+}
+
+/// The bar at the bottom. The overwrite caret, manuscript paper, a narrow window, and the text shown on
+/// hover.
+fn status_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let ja = lang == "ja";
+    let title = if ja { "夏の図書室だより" } else { "Library news" };
+    let caret = |h: &mut Harness<'static, App>, block: usize, offset: usize| {
+        let doc = h.state().session().doc().clone();
+        let p = pw_model::Position::new(doc.blocks()[block].id.clone(), offset);
+        h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection::caret(p));
+        h.run_steps(3);
+        // While the blinking caret is visible
+        while (h.ctx.input(|i| i.time) * 2.0) as i64 % 2 != 0 {
+            h.run_steps(1);
+        }
+    };
+    let mut a = app(title, true, 3);
+    stay_connected(&a, "claude-ai");
+    a.set_caps_lock(true);
+    let mut h = harness(a, scale);
+    h.run_steps(3);
+    caret(&mut h, 1, 4);
+    h.key_press(egui::Key::Insert);
+    h.run_steps(3);
+    save(&mut h, dir, &format!("{lang}-status-overwrite{suffix}.png"));
+    // Manuscript paper
+    let mut doc = h.state().session().doc().clone();
+    doc.set_mode(pw_model::Mode::Genko);
+    h.state_mut().replace_document(doc, None);
+    // After the notice is gone
+    h.state_mut().set_overwrite(false);
+    h.state_mut().set_overwrite(true);
+    h.run_steps(4);
+    caret(&mut h, 1, 4);
+    save(&mut h, dir, &format!("{lang}-status-genko{suffix}.png"));
+    // Text shown on hover
+    h.get_by_label(&pw_i18n::tr("status-caps")).hover();
+    h.run_steps(30);
+    save(&mut h, dir, &format!("{lang}-status-tip{suffix}.png"));
+    // A narrow window
+    let mut a = app(title, true, 3);
+    stay_connected(&a, "claude-ai");
+    a.set_caps_lock(true);
+    a.set_overwrite(true);
+    let mut h = harness(a, scale);
+    h.set_size(Vec2::new(640.0, 400.0));
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-status-narrow{suffix}.png"));
+    h.state_mut().notify(pw_i18n::tr("status-overwrite-on"));
+    h.run_steps(2);
+    save(&mut h, dir, &format!("{lang}-status-narrow-message{suffix}.png"));
+    // Not connected, not saved yet
+    let mut h = harness(App::new(pw_model::Document::new(), None), scale);
+    h.run_steps(3);
+    save(&mut h, dir, &format!("{lang}-status-new{suffix}.png"));
 }
 
 /// How the ribbon shrinks, and the font box of the "Home" tab.
@@ -1308,6 +1387,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("sheets") {
                 sheet_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("status") {
+                status_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("find") {
                 find_shots(&dir, lang, scale, suffix);
             }
@@ -1322,7 +1404,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

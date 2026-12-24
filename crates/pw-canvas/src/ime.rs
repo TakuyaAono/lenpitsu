@@ -58,6 +58,9 @@ pub struct ImeBridge {
     /// The text last put into the TSF document.
     pushed: String,
     target: Target,
+    /// Converting existing characters again (the range being converted contains characters that were already
+    /// there).
+    again: bool,
     /// Notifications from the IME in this frame (for investigation).
     recent: Vec<tsf_ime::ImeEvent>,
     /// Mouse operations passed to the IME in this frame (character position in UTF-16, quarter of the
@@ -74,6 +77,7 @@ impl ImeBridge {
             block: None,
             pushed: String::new(),
             target: Target::Other,
+            again: false,
             recent: Vec::new(),
             recent_mouse: Vec::new(),
         })
@@ -143,6 +147,7 @@ impl ImeBridge {
         let t = self.tsf.text();
         if let Some(c) = self.tsf.composition() {
             let sel = self.tsf.selection();
+            self.again = t.encode_utf16().count() < self.pushed.encode_utf16().count() + c.len();
             canvas.composition = Composition {
                 block: Some(block),
                 range: g_range(&t, c),
@@ -158,6 +163,7 @@ impl ImeBridge {
             return false;
         }
         canvas.composition = Composition::default();
+        let again = std::mem::take(&mut self.again);
         if t == self.pushed {
             return false;
         }
@@ -180,7 +186,27 @@ impl ImeBridge {
             if typed.is_empty() {
                 return false;
             }
-            return match edit::insert_text(session, &sel, &typed, &marks, now_ms) {
+            let r = if again {
+                edit::insert_text(session, &sel, &typed, &marks, now_ms)
+            } else {
+                canvas.type_text(session, &sel, &typed, &marks, now_ms)
+            };
+            return match r {
+                Ok(s) => {
+                    canvas.after_external_edit(s);
+                    true
+                }
+                Err(_) => false,
+            };
+        }
+        // Overwrite replaces as many characters after as were committed. Characters chosen again
+        // (reconversion) and selected characters are only replaced themselves
+        if canvas.overwrite() && !again && before.is_caret()
+            && let Some(typed) = typed_at(&self.pushed, &t, before.focus.offset)
+        {
+            // The text of TSF is matched to the document in the next `after`
+            self.block = None;
+            return match canvas.type_text(session, &before, &typed, &marks, now_ms) {
                 Ok(s) => {
                     canvas.after_external_edit(s);
                     true
@@ -341,9 +367,25 @@ fn typed_part(old: &str, new: &str) -> (usize, String) {
     (pre, b[pre..b.len() - suf].concat())
 }
 
+/// If `new` is just `old` with characters added at position `at`, the added characters.
+fn typed_at(old: &str, new: &str, at: usize) -> Option<String> {
+    let at = text::byte_offset(old, at)?;
+    let typed = new.strip_prefix(&old[..at])?.strip_suffix(&old[at..])?;
+    (!typed.is_empty()).then(|| typed.to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn typed_letters_are_taken_at_the_caret() {
+        // The position of the caret decides, even in a run of the same character
+        assert_eq!(typed_at("ああい", "あああい", 0).as_deref(), Some("あ"));
+        assert_eq!(typed_at("図鑑", "図書館鑑", 1).as_deref(), Some("書館"));
+        assert_eq!(typed_at("図鑑", "図巻", 1), None, "元の字が減っている");
+        assert_eq!(typed_at("図鑑", "図鑑", 1), None);
+    }
 
     #[test]
     fn utf16_conversion() {

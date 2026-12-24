@@ -93,10 +93,10 @@ fn proposal_is_shown_and_accepted_in_panel() {
     });
     let out = pump(&mut h, t);
     assert!(out.contains("status: pending"), "{out}");
-    // The text does not change until accepted. The proposal panel opens, and the title bar shows the number
-    // waiting
+    // The text does not change until accepted. The proposal panel opens, and the bar at the bottom shows the
+    // number waiting for approval
     assert_eq!(h.state().session().doc().plain_text(), before);
-    assert!(h.state().ai().status_text().contains("承認待ち 1"));
+    h.get_by_label("承認待ち 1 件");
     h.get_by_label("見出しを短く");
     // The rejection reason box has a name for screen readers (it was missing when checked on a real PC)
     assert!(h.query_all_by_label("却下の理由").any(|n| n.accesskit_node().role() == egui::Role::TextInput));

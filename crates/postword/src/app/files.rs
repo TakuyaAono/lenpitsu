@@ -289,7 +289,10 @@ impl App {
         doc.meta.title_from_file = doc.meta.title.is_empty();
         // Keep what was copied, so that it can be pasted after switching documents
         let copied = self.canvas.take_copied();
+        let overwrite = self.canvas.overwrite();
         self.canvas = Canvas::new(&doc);
+        self.canvas.set_overwrite(overwrite);
+        self.save_secs = None;
         self.canvas.set_copied(copied);
         self.canvas_fonts = None;
         // Always start in the writing view when opening
@@ -461,10 +464,37 @@ impl App {
     fn save_over(&mut self, path: PathBuf, reflow_only: bool, then: Option<Pending>) {
         if self.losses.as_ref().is_some_and(|l| same_file(&l.file, &path)) {
             self.overwrite = Some(Overwrite { path, reflow_only, changed: false, then });
-        } else if self.save_as(&path, reflow_only)
-            && let Some(p) = then
-        {
-            self.do_pending(p);
+        } else {
+            self.start_save(super::status::Saving { path, reflow_only, then, drop_losses: false, shown: false });
+        }
+    }
+
+    /// Saves. If it is likely to take time, draws "Saving" once before starting (because the screen stops
+    /// while saving).
+    fn start_save(&mut self, s: super::status::Saving) {
+        if self.saves_slowly() {
+            self.saving = Some(s);
+        } else {
+            self.finish_save(s);
+        }
+    }
+
+    /// If "Saving" has been drawn, saves.
+    pub(super) fn finish_shown_save(&mut self) {
+        if let Some(s) = self.saving.take_if(|s| s.shown) {
+            self.finish_save(s);
+        }
+    }
+
+    fn finish_save(&mut self, s: super::status::Saving) {
+        if self.save_as(&s.path, s.reflow_only) {
+            if s.drop_losses {
+                // The original contents are gone
+                self.losses = None;
+            }
+            if let Some(p) = s.then {
+                self.do_pending(p);
+            }
         }
     }
 
@@ -511,12 +541,8 @@ impl App {
                 if o.changed {
                     // If there are also things Lenpitsu cannot handle, ask about those next
                     self.save_over(o.path, o.reflow_only, o.then);
-                } else if self.save_as(&o.path, o.reflow_only) {
-                    // The original contents are gone
-                    self.losses = None;
-                    if let Some(p) = o.then {
-                        self.do_pending(p);
-                    }
+                } else {
+                    self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, shown: false });
                 }
             }
             _ if out.cancelled || out.button.is_some() => self.overwrite = None,
@@ -528,7 +554,10 @@ impl App {
     /// document format settings (unchanged if saving fails).
     pub fn save_as(&mut self, path: &Path, reflow_only: bool) -> bool {
         let before = std::mem::replace(&mut self.reflow_only, reflow_only);
-        match self.save_to(path) {
+        let started = std::time::Instant::now();
+        let saved = self.save_to(path);
+        self.save_secs = Some(started.elapsed().as_secs_f32());
+        match saved {
             Ok(()) => {
                 self.path = Some(path.to_path_buf());
                 self.title = path

@@ -42,6 +42,22 @@ pub enum Status {
     Unreadable(String),
 }
 
+/// Turns the name an AI app gave into the name used in the list. If it is not in the list, the name it gave
+/// stays.
+pub fn display_name(reported: &str) -> String {
+    static DEFS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
+    let defs = DEFS.get_or_init(|| def::load(def::user_dir().as_deref()).0);
+    name_in(defs, reported)
+}
+
+fn name_in(defs: &[Definition], reported: &str) -> String {
+    let same = |pattern: &String| match pattern.strip_suffix('*') {
+        Some(head) => reported.starts_with(head),
+        None => pattern == reported,
+    };
+    defs.iter().find(|d| d.client_names.iter().any(same)).map_or(reported, |d| &d.name).to_string()
+}
+
 fn file_status(path: &Path, d: &Definition, relay: &Path) -> Status {
     match edit::entry(path, &d.config) {
         Err(e) => Status::Unreadable(e),

@@ -322,9 +322,39 @@ status-mode-yokogaki = 横書き（書く画面）
 status-mode-genko = 原稿用紙（書く画面）
 status-mode-pages = 横書き（ページで見る）
 status-mode-pages-genko = 原稿用紙（ページで見る）
-status-saved = 保存済み: { $file }
-status-unsaved-changes = 未保存の変更あり: { $file }
+# The bar at the bottom: whether there are changes, and the text shown on hover
+status-saved = 保存済み
+status-saved-tip = { $file } に保存してあります。
+status-changed = 変更あり
+status-changed-tip = { $file } に保存していない変更があります。押すと保存します。
+status-changed-new-tip = まだファイルにしていません。押すと保存する場所を選びます。
 status-never-saved = まだ保存していない
+status-never-saved-tip = 新しい文書です。まだ何も書いていません。
+status-saving = 保存しています
+# Insert and overwrite (the Insert key), CapsLock
+status-insert = 挿入
+status-insert-tip = 打った字を間に入れます。Insert キーで切り替わります。
+status-overwrite = 上書き
+status-overwrite-tip = 打った字で後ろの字を置き換えます。Insert キーで切り替わります。
+status-overwrite-on = 上書きにしました。Insert キーで戻せます
+status-caps = CapsLock
+status-caps-tip = 英字が大文字で入ります。CapsLock キーで切れます。日本語のキーボードでは、Shift を押しながら押します。
+status-no-ime = 日本語入力を使えません
+# AI apps that are connected. $policy is the permission of the AI
+status-ai-none = AI: つながっていません
+status-ai-none-tip = AI アプリから連筆を使うとつながります。押すと「AI のつなぎ方」を開きます。
+status-ai-one = AI: { $app }（{ $policy }）
+status-ai-one-tip = { $app } がつながっています。
+status-ai-one-used-tip = { $app } がつながっています。最後に使ったのは { $when } です。
+status-ai-many = AI: { $count } つ（{ $policy }）
+status-ai-many-tip = { $apps } がつながっています。
+status-ai-many-used-tip = { $apps } がつながっています。最後に使ったのは { $app }、{ $when } です。
+# What goes between names in a list, and the last two
+status-ai-list = 、
+status-ai-and = { $a } と { $b }
+status-ai-failed = AI をつなげません
+status-ai-failed-tip = 連筆がもう 1 つ開いていないか確かめてください。押すと「AI のつなぎ方」を開きます。
+status-pending = 承認待ち { $count } 件
 outline-title = 見出しの一覧
 outline-empty-heading = （空の見出し）
 outline-none = 見出しを付けると、ここに並びます
@@ -361,10 +391,6 @@ policy-read-only = 読み取りのみ
 policy-approval = 承認制
 policy-auto = 自動承認
 connect-token-failed = トークンを用意できません: { $error }
-ai-status-listening = AI 待ち受け中
-ai-status-failed = AI 待ち受けできない
-ai-status-none = AI 未接続
-ai-status-pending = 承認待ち { $count }
 # Puts text in brackets (full-width brackets in Japanese)
 in-parens = （{ $text }）
 ai-proposal = AI の提案

@@ -331,9 +331,39 @@ status-mode-yokogaki = Horizontal (writing view)
 status-mode-genko = Manuscript paper (writing view)
 status-mode-pages = Horizontal (page view)
 status-mode-pages-genko = Manuscript paper (page view)
-status-saved = Saved: { $file }
-status-unsaved-changes = Unsaved changes: { $file }
+# The bar at the bottom: whether there are changes, and the hover text
+status-saved = Saved
+status-saved-tip = Saved in { $file }.
+status-changed = Unsaved changes
+status-changed-tip = { $file } has changes that are not saved. Click to save.
+status-changed-new-tip = This document has no file yet. Click to choose where to save it.
 status-never-saved = Not saved yet
+status-never-saved-tip = A new document with nothing in it yet.
+status-saving = Saving
+# Insert and overwrite (the Insert key), CapsLock
+status-insert = Insert
+status-insert-tip = Typing pushes text along. Press Insert to switch.
+status-overwrite = Overwrite
+status-overwrite-tip = Typing replaces the text ahead. Press Insert to switch.
+status-overwrite-on = Now overwriting. Press Insert to go back
+status-caps = CapsLock
+status-caps-tip = Letters are typed as capitals. Press CapsLock to turn it off. On a Japanese keyboard, hold Shift as well.
+status-no-ime = Japanese input is not available
+# AI apps that are connected. $policy is the AI permission
+status-ai-none = AI: not connected
+status-ai-none-tip = An AI app connects when it uses Lenpitsu. Click to open the connection settings.
+status-ai-one = AI: { $app } ({ $policy })
+status-ai-one-tip = { $app } is connected.
+status-ai-one-used-tip = { $app } is connected. Last used { $when }.
+status-ai-many = AI: { $count } apps ({ $policy })
+status-ai-many-tip = { $apps } are connected.
+status-ai-many-used-tip = { $apps } are connected. Last used by { $app }, { $when }.
+# Between the names in a list, and the last two
+status-ai-list = {", "}
+status-ai-and = { $a } and { $b }
+status-ai-failed = AI cannot connect
+status-ai-failed-tip = Check whether Lenpitsu is already open in another window. Click to open the connection settings.
+status-pending = { $count } waiting
 outline-title = Headings
 outline-empty-heading = (empty heading)
 outline-none = Headings you add will be listed here
@@ -370,10 +400,6 @@ policy-read-only = Read only
 policy-approval = Approval
 policy-auto = Auto-approve
 connect-token-failed = Cannot prepare the token: { $error }
-ai-status-listening = AI listening
-ai-status-failed = AI cannot listen
-ai-status-none = AI not connected
-ai-status-pending = { $count } awaiting approval
 # Wrap text in parentheses
 in-parens = { " " }({ $text })
 ai-proposal = AI proposal

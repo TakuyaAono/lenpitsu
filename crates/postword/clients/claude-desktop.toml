@@ -1,6 +1,7 @@
 # Claude Desktop (Anthropic)
 name = "Claude Desktop"
 order = 10
+client_names = ["claude-ai", "local-agent-mode-*"]
 
 [config]
 format = "json"

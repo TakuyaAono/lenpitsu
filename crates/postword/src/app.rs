@@ -35,6 +35,7 @@ mod picture;
 mod popup;
 mod ruby;
 mod settings_window;
+mod status;
 mod table;
 mod trust;
 pub use settings_window::Tab as SettingsTab;
@@ -63,6 +64,12 @@ pub struct App {
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
     ime_status: ImeStatus,
+    /// CapsLock is on.
+    caps: bool,
+    /// A save that takes time, about to start.
+    saving: Option<status::Saving>,
+    /// Seconds the previous save took.
+    save_secs: Option<f32>,
     title: String,
     show_outline: bool,
     show_proposals: bool,
@@ -237,6 +244,9 @@ impl App {
             #[cfg(windows)]
             ime,
             ime_status,
+            caps: false,
+            saving: None,
+            save_secs: None,
             title: pw_export::UNTITLED.into(),
             show_outline: true,
             show_proposals: false,
@@ -563,6 +573,8 @@ impl App {
         if self.ctx.is_none() {
             self.ctx = Some(ui.ctx().clone());
         }
+        self.finish_shown_save();
+        self.watch_caps_lock(ui.ctx());
         self.on_close_request(ui.ctx());
         self.shortcuts(ui.ctx());
         self.watch_paste_key(ui.ctx());
@@ -577,8 +589,6 @@ impl App {
             .collect();
         let state = |c: CommandId| states.get(&c).copied().unwrap_or_default();
         // Top: title bar and ribbon
-        let status = self.ai.status_text();
-        let status = status.as_str();
         self.ribbon.set_font_field(self.font_field());
         let (a, b) = {
             let ribbon = &mut self.ribbon;
@@ -587,7 +597,7 @@ impl App {
             egui::Panel::top("pw-ribbon")
                 .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::symmetric(8, 4)))
                 .show(ui, |ui| {
-                    a = ribbon.show_title_bar(ui, &self.title, status, &state);
+                    a = ribbon.show_title_bar(ui, &self.title, &state);
                     b = ribbon.show(ui, &state);
                 });
             (a, b)
@@ -595,73 +605,7 @@ impl App {
         clicked = clicked.or(a).or(b);
 
         // Bottom: status bar
-        let path_label = self
-            .path
-            .as_ref()
-            .and_then(|p| p.file_name())
-            .map(|n| n.to_string_lossy().to_string());
-        let dirty = self.is_dirty();
-        let doc = self.session.doc();
-        let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
-        let zoom = self.page_view.as_ref().map_or(self.canvas.zoom(), |v| v.zoom());
-        let mode = match (&self.page_view, doc.mode) {
-            (None, pw_model::Mode::Yokogaki) => t!("status-mode-yokogaki"),
-            (None, pw_model::Mode::Genko) => t!("status-mode-genko"),
-            (Some(_), pw_model::Mode::Yokogaki) => t!("status-mode-pages"),
-            (Some(_), pw_model::Mode::Genko) => t!("status-mode-pages-genko"),
-        };
-        let msg = self.message.as_ref().and_then(|(m, t, warn)| {
-            (self.start.elapsed().as_secs_f64() - t < 6.0).then(|| (m.clone(), *warn))
-        });
-        egui::Panel::bottom("pw-status")
-            .frame(egui::Frame::new().fill(theme::KINARI).inner_margin(egui::Margin::symmetric(10, 3)))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    let small = |s: String| RichText::new(s).size(12.0).color(theme::INK_SOFT);
-                    let sheets = self.canvas.sheet_counts(doc).filter(|_| self.page_view.is_none());
-                    let selected = sheets.map_or(0, |_| pw_canvas::edit::selected_len(doc, self.canvas.selection()));
-                    ui.label(small(if selected > 0 { t!("status-selected", selected = selected, count = chars) } else { t!("status-chars", count = chars) }));
-                    ui.separator();
-                    match sheets {
-                        Some((lines, total, page)) => {
-                            ui.label(small(t!("status-lines", count = lines)));
-                            ui.separator();
-                            ui.label(small(t!("status-sheet", total = total, page = page)));
-                        }
-                        None => {
-                            ui.label(small(t!("status-paragraphs", count = doc.blocks().len())));
-                        }
-                    }
-                    ui.separator();
-                    ui.label(small(mode));
-                    ui.separator();
-                    ui.label(small(self.ime_status.text()));
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        ui.label(small(format!("{:.0}%", zoom * 100.0)));
-                        ui.separator();
-                        let saved = match (&path_label, dirty) {
-                            (Some(p), false) => t!("status-saved", file = p.as_str()),
-                            (Some(p), true) => t!("status-unsaved-changes", file = p.as_str()),
-                            (None, _) => t!("status-never-saved"),
-                        };
-                        ui.label(small(saved));
-                        // Show the message in the remaining width (if long, end it with "…" and do not cover
-                        // what is on the right)
-                        if let Some((m, warn)) = msg {
-                            ui.with_layout(egui::Layout::left_to_right(egui::Align::Center), |ui| {
-                                ui.separator();
-                                if warn {
-                                    let i = pw_ui::widgets::Icon::Warn;
-                                    let (r, _) = ui.allocate_exact_size(i.size(), egui::Sense::hover());
-                                    i.paint(ui.painter(), r.min, theme::WARN);
-                                }
-                                let ink = if warn { theme::WARN_INK } else { theme::AI_BLUE };
-                                ui.add(egui::Label::new(RichText::new(m).size(12.0).color(ink)).truncate());
-                            });
-                        }
-                    });
-                });
-            });
+        clicked = clicked.or(self.status_bar(ui));
 
         // Left: outline (moves the caret to the clicked heading; unrelated to switching ribbon tabs)
         if self.show_outline {
@@ -785,6 +729,9 @@ impl App {
                 let rev = self.session.doc().rev();
                 self.canvas.set_suspended(self.dialog_open() || self.popup_open());
                 let out = self.canvas.show(ui, &mut self.session, now);
+                if out.overwrite_key {
+                    self.overwrite_key();
+                }
                 if let Some(o) = out.open {
                     self.open_object(o);
                 }
@@ -1404,8 +1351,8 @@ fn edits_text(c: CommandId) -> bool {
     )
 }
 
-/// State of Japanese input (shown in the status bar. Held as a kind, not as text, so that it can be shown
-/// again after a language change).
+/// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
+/// text, so that it can be shown again after the language changes).
 #[derive(Clone, Debug)]
 enum ImeStatus {
     Tsf,

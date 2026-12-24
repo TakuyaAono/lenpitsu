@@ -133,6 +133,7 @@ impl Ai {
         if !on {
             self.http = None;
             self.http_state = None;
+            self.bridge.forget_http();
             return;
         }
         if self.http.is_some() {
@@ -211,19 +212,31 @@ impl Ai {
         self.bridge.server()
     }
 
-    /// The state shown in the title bar.
-    pub fn status_text(&self) -> String {
-        let conn = match self.listen_state() {
-            Some(ListenState::Listening(_)) => t!("ai-status-listening"),
-            Some(ListenState::Failed(_)) => t!("ai-status-failed"),
-            None => t!("ai-status-none"),
-        };
-        let pending = self.queue.pending_count();
-        if pending > 0 {
-            format!("{conn} · {} · {}", self.policy.label(), t!("ai-status-pending", count = pending))
-        } else {
-            format!("{conn} · {}", self.policy.label())
+    /// Sets the listening state (for tests and screenshots).
+    pub fn set_listen_state(&self, s: ListenState) {
+        if let Ok(mut g) = self.listen.lock() {
+            *g = Some(s);
         }
+    }
+
+    /// Names of the AI apps connected now (the same names as in the "Connecting AI" list), and when each last
+    /// used a tool. Several connections from the same app count as one.
+    pub fn apps(&self, now: std::time::Instant) -> Vec<(String, Option<std::time::Instant>)> {
+        let mut out: Vec<(String, Option<std::time::Instant>)> = Vec::new();
+        for c in self.bridge.clients(now) {
+            let name = crate::clients::display_name(&c.name);
+            match out.iter_mut().find(|a| a.0 == name) {
+                Some(a) => a.1 = a.1.max(c.used),
+                None => out.push((name, c.used)),
+            }
+        }
+        out
+    }
+
+    /// The earliest of the times at which a connection is taken to be cut (HTTP only. The screen is redrawn
+    /// at that time).
+    pub fn next_expiry(&self, now: std::time::Instant) -> Option<std::time::Duration> {
+        self.bridge.clients(now).iter().filter_map(|c| c.until).min().map(|t| t.saturating_duration_since(now))
     }
 
     /// Handles the tool calls that have arrived. True if the document or the proposals changed. `busy` is the
@@ -596,7 +609,7 @@ fn app_name(client: &str) -> &str {
 const LOG_SHOWN: usize = 200;
 
 /// How long ago.
-fn ago(secs: u64) -> String {
+pub(crate) fn ago(secs: u64) -> String {
     match secs {
         0..60 => t!("seconds-ago", count = secs),
         60..3600 => t!("minutes-ago", count = secs / 60),

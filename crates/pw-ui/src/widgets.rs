@@ -40,14 +40,23 @@ pub enum Icon {
     FixedPages,
     /// Text that flows to fit the screen (a narrow and a wide screen).
     FlowingText,
+    /// The bar at the bottom: saved.
+    Saved,
+    /// The bar at the bottom: has changes.
+    Pencil,
+    /// The bar at the bottom: no file yet.
+    NoFile,
+    /// The bar at the bottom: connected, not connected.
+    DotOn,
+    DotOff,
 }
 
 impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
             Icon::Check | Icon::Warn | Icon::Error | Icon::Info => vec2(14.0, 14.0),
-            Icon::Close | Icon::Up | Icon::Down | Icon::Left | Icon::Right => vec2(12.0, 12.0),
-            Icon::Folded | Icon::Unfolded => vec2(10.0, 10.0),
+            Icon::Close | Icon::Up | Icon::Down | Icon::Left | Icon::Right | Icon::Saved | Icon::Pencil | Icon::NoFile => vec2(12.0, 12.0),
+            Icon::Folded | Icon::Unfolded | Icon::DotOn | Icon::DotOff => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
             Icon::File => vec2(20.0, 24.0),
             Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
@@ -112,6 +121,23 @@ impl Icon {
                 for y in [13.0, 17.0] {
                     p.line_segment([pt(6.0, y), pt(14.0, y)], Stroke::new(1.6, theme::AI_BLUE));
                 }
+            }
+            Icon::Saved => {
+                p.line(vec![pt(2.0, 6.5), pt(5.0, 9.5), pt(10.0, 3.0)], Stroke::new(1.6, color));
+            }
+            Icon::Pencil => {
+                let edge = vec![pt(1.5, 10.5), pt(2.1, 7.9), pt(8.4, 1.6), pt(10.4, 3.6), pt(4.1, 9.9)];
+                p.add(egui::Shape::convex_polygon(edge, color, Stroke::new(1.0, color)));
+            }
+            Icon::NoFile => {
+                let edge = [pt(2.5, 1.0), pt(7.5, 1.0), pt(10.0, 3.5), pt(10.0, 11.0), pt(2.5, 11.0), pt(2.5, 1.0)];
+                p.extend(egui::Shape::dashed_line(&edge, Stroke::new(1.2, color), 2.0, 1.4));
+            }
+            Icon::DotOn => {
+                p.circle_filled(pt(5.0, 5.0), 4.8, color);
+            }
+            Icon::DotOff => {
+                p.circle_stroke(pt(5.0, 5.0), 3.6, Stroke::new(1.3, color));
             }
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
@@ -547,6 +573,73 @@ pub fn number_width(ui: &Ui, label: &str, unit: &str) -> f32 {
 
 fn text_width(ui: &Ui, text: &str, size: f32) -> f32 {
     ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(size), theme::INK).size().x.ceil()
+}
+
+/// Height of the bar at the bottom.
+pub const STATUS_HEIGHT: f32 = 22.0;
+/// Space between the items of the bar at the bottom (including the thin line).
+pub const STATUS_GAP: f32 = 9.0;
+
+/// Look of an item in the bar at the bottom.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum StatusLook {
+    Plain,
+    /// Blue characters (counts and so on).
+    Blue,
+    /// Indigo frame, light background, bold. A state other than the usual one.
+    On,
+    /// Light background, bold.
+    Tinted,
+    /// Warning.
+    Warn,
+}
+
+fn status_font(look: StatusLook) -> egui::FontId {
+    match look {
+        StatusLook::On | StatusLook::Tinted => theme::bold(12.0),
+        _ => egui::FontId::proportional(12.0),
+    }
+}
+
+/// Width of [`status_item`].
+pub fn status_item_width(ui: &Ui, icon: Option<Icon>, text: &str, look: StatusLook) -> f32 {
+    let w = ui.painter().layout_no_wrap(text.to_string(), status_font(look), theme::INK).size().x.ceil();
+    w + 12.0 + icon.map_or(0.0, |i| i.size().x + 5.0)
+}
+
+/// An item of the bar at the bottom. If `button`, it can be pressed (light background on hover).
+pub fn status_item(ui: &mut Ui, icon: Option<Icon>, text: &str, look: StatusLook, button: bool) -> Response {
+    let size = vec2(status_item_width(ui, icon, text, look), STATUS_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(size, if button { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::labeled(if button { Role::Button } else { Role::Label }, true, text));
+    let (mark, ink) = match look {
+        StatusLook::Plain => (if icon == Some(Icon::DotOn) { theme::AI_BLUE } else { theme::INK_SOFT }, theme::INK_SOFT),
+        StatusLook::Blue => (theme::AI_BLUE, theme::AI_BLUE),
+        StatusLook::On | StatusLook::Tinted => (theme::AI_DEEP, theme::AI_DEEP),
+        StatusLook::Warn => (theme::WARN, theme::WARN_INK),
+    };
+    let tinted = matches!(look, StatusLook::On | StatusLook::Tinted) || button && resp.hovered();
+    let line = if look == StatusLook::On { theme::AI_BLUE } else { Color32::TRANSPARENT };
+    let p = ui.painter();
+    if tinted {
+        p.rect(rect, CornerRadius::same(4), theme::AI_TINT, Stroke::new(1.0, line), StrokeKind::Inside);
+    }
+    let mut x = rect.left() + 6.0;
+    if let Some(i) = icon {
+        i.paint(p, pos2(x, rect.center().y - i.size().y / 2.0), mark);
+        x += i.size().x + 5.0;
+    }
+    p.text(pos2(x, rect.center().y), Align2::LEFT_CENTER, text, status_font(look), ink);
+    if resp.has_focus() {
+        p.rect_stroke(rect, CornerRadius::same(4), Stroke::new(2.0, theme::AI_BLUE), StrokeKind::Inside);
+    }
+    resp
+}
+
+/// The line between items of the bar at the bottom.
+pub fn status_rule(ui: &mut Ui) {
+    let (r, _) = ui.allocate_exact_size(vec2(STATUS_GAP, STATUS_HEIGHT), Sense::hover());
+    ui.painter().vline(r.center().x, r.center().y - 6.0..=r.center().y + 6.0, Stroke::new(1.0, theme::RULE_STRONG));
 }
 
 /// One-line text box. `hint` is the text shown pale when empty, `name` the name for screen readers, and `bad`

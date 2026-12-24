@@ -6,13 +6,16 @@
 //! tool (if it is not running, the connecting side starts it). If Lenpitsu exits, the next call connects
 //! again.
 //!
+//! If Lenpitsu is already running, it is connected before a tool is used ([`Forwarder::keep_attached`]), so
+//! that the screen of Lenpitsu can show "connected". Lenpitsu is never started for this.
+//!
 //! When a log ([`crate::calllog`]) is passed with [`Forwarder::with_log`], the names of called tools and
 //! their success are recorded (never the document text).
 
 use std::future::Future;
 use std::pin::Pin;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use rmcp::model::{
     CallToolRequestParams, CallToolResponse, CallToolResult, ClientCapabilities, ClientConfig,
@@ -22,7 +25,7 @@ use rmcp::model::{
 use rmcp::service::{Peer, RequestContext, RunningService, ServiceError};
 use rmcp::{ClientHandler, ErrorData, RoleClient, RoleServer, ServerHandler, ServiceExt};
 use tokio::io::{AsyncRead, AsyncWrite};
-use tokio::sync::Mutex;
+use tokio::sync::{Mutex, Notify};
 
 use crate::DocServer;
 use crate::calllog::{CallLog, Outcome};
@@ -35,6 +38,16 @@ impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
 pub type Connect = Arc<
     dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Box<dyn Io>>> + Send>> + Send + Sync,
 >;
+
+/// Connects if Lenpitsu is already running. Otherwise `None` (does not start it).
+pub type Attach = Arc<
+    dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Option<Box<dyn Io>>>> + Send>> + Send + Sync,
+>;
+
+/// Interval for checking whether Lenpitsu is running.
+const ATTACH_EVERY: Duration = Duration::from_secs(5);
+/// How long to wait for the greeting when connecting in advance (tool calls wait during this time).
+const ATTACH_WAIT: Duration = Duration::from_secs(3);
 
 /// The client used to connect to Lenpitsu. It takes the name of the original client (shown in the activity
 /// log of Lenpitsu).
@@ -57,12 +70,22 @@ struct Conn {
     number: u64,
 }
 
+impl Conn {
+    /// The connected pipe. `is_closed` becomes true only when this side closed it, so whether the other end
+    /// cut it is seen from the transport.
+    fn alive(&self) -> Option<&RunningService<RoleClient, Upstream>> {
+        self.running.as_ref().filter(|c| !c.is_closed() && !c.peer().is_transport_closed())
+    }
+}
+
 /// Server of the relay.
 #[derive(Clone)]
 pub struct Forwarder {
     local: DocServer,
     connect: Connect,
     conn: Arc<Mutex<Conn>>,
+    /// Name of the original client (tells when it is known).
+    client: Arc<(std::sync::Mutex<Option<String>>, Notify)>,
     log: Option<Arc<CallLog>>,
 }
 
@@ -94,6 +117,7 @@ impl Forwarder {
             local: DocServer::detached(),
             connect,
             conn: Arc::default(),
+            client: Arc::default(),
             log: None,
         }
     }
@@ -106,24 +130,24 @@ impl Forwarder {
 
     /// Whether it is connected to Lenpitsu (for tests).
     pub async fn is_connected(&self) -> bool {
-        self.conn
-            .lock()
-            .await
-            .running
-            .as_ref()
-            .is_some_and(|c| !c.is_closed())
+        self.conn.lock().await.alive().is_some()
     }
 
     /// The connection to Lenpitsu and its serial number. Connects if not connected.
     /// The lock is held only while connecting (other calls can be sent while waiting for an answer).
     async fn peer(&self, client_name: &str) -> Result<(Peer<RoleClient>, u64), Failure> {
         let mut conn = self.conn.lock().await;
-        if let Some(c) = conn.running.as_ref().filter(|c| !c.is_closed()) {
+        if let Some(c) = conn.alive() {
             return Ok((c.peer().clone(), conn.number));
         }
         let io = (self.connect)()
             .await
             .map_err(|e| Failure::Connect(format!("cannot connect to Lenpitsu: {e}")))?;
+        Self::greet(&mut conn, io, client_name).await
+    }
+
+    /// Exchanges greetings on the connected pipe.
+    async fn greet(conn: &mut Conn, io: Box<dyn Io>, client_name: &str) -> Result<(Peer<RoleClient>, u64), Failure> {
         let info = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new(client_name.to_string(), "relay"),
@@ -136,6 +160,44 @@ impl Forwarder {
         conn.running = Some(c);
         conn.number += 1;
         Ok((peer, conn.number))
+    }
+
+    /// Remembers the name of the original client.
+    fn remember(&self, name: Option<String>) {
+        let Some(name) = name else { return };
+        let mut g = self.client.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+        if g.is_none() {
+            *g = Some(name);
+            self.client.1.notify_one();
+        }
+    }
+
+    /// Stays connected while Lenpitsu is running (checks every `every` once the name of the client is known).
+    /// Never ends.
+    pub async fn keep_attached(&self, attach: Attach) {
+        self.keep_attached_every(attach, ATTACH_EVERY).await;
+    }
+
+    async fn keep_attached_every(&self, attach: Attach, every: Duration) {
+        let name = loop {
+            let known = self.client.0.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone();
+            match known {
+                Some(n) => break n,
+                None => self.client.1.notified().await,
+            }
+        };
+        loop {
+            {
+                let mut conn = self.conn.lock().await;
+                if conn.alive().is_none()
+                    && let Ok(Some(io)) = attach().await
+                {
+                    // Even if it cannot connect, it connects when a tool is used
+                    let _ = tokio::time::timeout(ATTACH_WAIT, Self::greet(&mut conn, io, &name)).await;
+                }
+            }
+            tokio::time::sleep(every).await;
+        }
     }
 
     /// Drops a lost connection. Does nothing if another call has already connected again.
@@ -191,11 +253,16 @@ impl ServerHandler for Forwarder {
         self.local.get_info()
     }
 
+    async fn on_initialized(&self, ctx: rmcp::service::NotificationContext<RoleServer>) {
+        self.remember(ctx.peer.peer_info().map(|i| i.client_info.name.clone()));
+    }
+
     async fn list_tools(
         &self,
         request: Option<PaginatedRequestParams>,
         context: RequestContext<RoleServer>,
     ) -> Result<ListToolsResult, ErrorData> {
+        self.remember(context.client_info().map(|i| i.name));
         self.local.list_tools(request, context).await
     }
 
@@ -225,6 +292,7 @@ impl ServerHandler for Forwarder {
             .client_info()
             .map(|i| i.name)
             .unwrap_or_else(|| "unknown client".into());
+        self.remember(context.client_info().map(|i| i.name));
         let mut req = request;
         req.meta = None;
         let tool = req.name.to_string();
@@ -301,6 +369,80 @@ mod tests {
             assert!(matches!(&e, ServiceError::McpError(d) if d.message == "edits is missing"), "{e:?}");
         }
         assert_eq!(count.load(Ordering::SeqCst), 1, "つなぎ直した");
+    }
+
+    /// Waits if Lenpitsu is not running, connects when it starts, and connects again after it exits. Never
+    /// calls the side that starts it (`connect`).
+    #[tokio::test]
+    async fn attaches_without_launching() {
+        use std::sync::atomic::AtomicBool;
+        let launched = Arc::new(AtomicUsize::new(0));
+        let l = launched.clone();
+        let connect: Connect = Arc::new(move || {
+            l.fetch_add(1, Ordering::SeqCst);
+            Box::pin(async { Err(std::io::Error::other("launched")) })
+        });
+        let running = Arc::new(AtomicBool::new(false));
+        let tasks: Arc<std::sync::Mutex<Vec<rmcp::service::RunningServiceCancellationToken>>> = Arc::default();
+        let seen: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+        let (r, t, s) = (running.clone(), tasks.clone(), seen.clone());
+        let attach: Attach = Arc::new(move || {
+            let (on, t, s) = (r.load(Ordering::SeqCst), t.clone(), s.clone());
+            Box::pin(async move {
+                if !on {
+                    return Ok(None);
+                }
+                let (a, b) = tokio::io::duplex(1 << 16);
+                tokio::spawn(async move {
+                    if let Ok(run) = Refusing.serve(a).await {
+                        t.lock().unwrap().push(run.cancellation_token());
+                        s.lock().unwrap().extend(run.peer().peer_info().map(|i| i.client_info.name.clone()));
+                        let _ = run.waiting().await;
+                    }
+                });
+                Ok(Some(Box::new(b) as Box<dyn Io>))
+            })
+        });
+        let f = Forwarder::new(connect);
+        let every = Duration::from_millis(5);
+        let (keep, at) = (f.clone(), attach.clone());
+        tokio::spawn(async move { keep.keep_attached_every(at, every).await });
+        let wait = |want: bool| {
+            let f = f.clone();
+            async move {
+                for _ in 0..400 {
+                    if f.is_connected().await == want {
+                        return true;
+                    }
+                    tokio::time::sleep(every).await;
+                }
+                false
+            }
+        };
+        running.store(true, Ordering::SeqCst);
+        tokio::time::sleep(every * 10).await;
+        assert!(!f.is_connected().await, "クライアントの名前が分かるまではつながない");
+        running.store(false, Ordering::SeqCst);
+        let (a, b) = tokio::io::duplex(1 << 16);
+        let served = f.clone();
+        tokio::spawn(async move {
+            if let Ok(s) = served.serve(a).await {
+                let _ = s.waiting().await;
+            }
+        });
+        let _client = ().serve(b).await.unwrap();
+        tokio::time::sleep(every * 10).await;
+        assert!(!f.is_connected().await, "連筆がなければつながない");
+        running.store(true, Ordering::SeqCst);
+        assert!(wait(true).await);
+        // Lenpitsu exited
+        running.store(false, Ordering::SeqCst);
+        tasks.lock().unwrap().drain(..).for_each(|t| t.cancel());
+        assert!(wait(false).await);
+        running.store(true, Ordering::SeqCst);
+        assert!(wait(true).await);
+        assert_eq!(*seen.lock().unwrap(), ["rmcp", "rmcp"], "元のクライアントの名前でつなぐ");
+        assert_eq!(launched.load(Ordering::SeqCst), 0, "連筆を起動しない");
     }
 
     /// A peer that does not answer writes at once, and does not run them if canceled meanwhile (the same as

@@ -30,6 +30,10 @@ pub struct Definition {
     /// Sort order (smaller is higher).
     #[serde(default = "default_order")]
     pub order: i32,
+    /// Names the app gives when it connects (`clientInfo.name` of MCP). A `*` at the end matches anything.
+    /// Used for the name in the bar at the bottom.
+    #[serde(default)]
+    pub client_names: Vec<String>,
     /// If any one of these exists, the client counts as installed. If empty, judged by the location of the
     /// settings file.
     #[serde(default)]

@@ -72,7 +72,7 @@ fn reply(status: StatusCode, msg: &str) -> Response<BoxBody<Bytes, Infallible>> 
 
 /// Starts listening over HTTP (a free port if `port` is 0). Once listening, returns the URL.
 pub fn start(bridge: &Bridge, port: u16, token: String) -> std::io::Result<HttpServer> {
-    let maker = bridge.server_maker();
+    let maker = bridge.http_server_maker();
     let cancel = CancellationToken::new();
     let std_listener = std::net::TcpListener::bind(SocketAddr::from((Ipv4Addr::LOCALHOST, port)))?;
     std_listener.set_nonblocking(true)?;

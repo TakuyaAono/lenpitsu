@@ -17,6 +17,8 @@ pub enum Coalesce {
     Never,
     /// Character input (grouped with the previous input if the conditions are met).
     Typing,
+    /// Typing in overwrite (deletes the characters after and inserts. Continued typing is grouped).
+    Overwrite,
     /// Deleting characters backward (groups repeated Backspace).
     Backspace,
 }
@@ -312,13 +314,13 @@ fn can_coalesce(last: &Entry, tx: &Transaction, c: Coalesce, now_ms: u64) -> boo
         || last.origin != Origin::User
         || tx.origin != Origin::User
         || now_ms.saturating_sub(last.at_ms) > COALESCE_MS
-        || tx.ops.len() != 1
+        || tx.ops.len() != 1 && c != Coalesce::Overwrite
     {
         return false;
     }
-    match (c, last.ops.last(), &tx.ops[0]) {
+    match (c, last.ops.last(), &tx.ops[tx.ops.len() - 1]) {
         (
-            Coalesce::Typing,
+            Coalesce::Typing | Coalesce::Overwrite,
             Some(Op::InsertText {
                 block: b0,
                 at: a0,

@@ -299,3 +299,25 @@ fn an_installed_extension_is_noticed() {
     t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{");
     assert_eq!(status_in(&d, relay, &env), Status::Extension);
 }
+
+/// Turns the name a connected AI app gives into the name used in the list (the names given were checked in
+/// the log of the relay).
+#[test]
+fn reported_names_become_names_in_the_list() {
+    let defs = def::load(None).0;
+    for (reported, name) in [
+        ("claude-ai", "Claude Desktop"),
+        ("local-agent-mode-Lenpitsu", "Claude Desktop"),
+        ("claude-code", "Claude Code"),
+        ("codex-mcp-client", "Codex"),
+        ("lmstudio-mcp-server-session", "LM Studio"),
+        ("vscode-agent-host", "VS Code (Copilot)"),
+        ("cursor-vscode", "Cursor"),
+        ("antigravity-client", "Antigravity CLI"),
+        ("opencode", "opencode"),
+        ("claude-ai-2", "claude-ai-2"),
+        ("知らない AI", "知らない AI"),
+    ] {
+        assert_eq!(name_in(&defs, reported), name);
+    }
+}

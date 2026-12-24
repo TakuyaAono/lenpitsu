@@ -2,6 +2,7 @@
 # https://lmstudio.ai/docs/app/mcp (checked 2026-12-21)
 name = "LM Studio"
 order = 40
+client_names = ["lmstudio-*"]
 installed = ["~/.lmstudio"]
 
 [config]

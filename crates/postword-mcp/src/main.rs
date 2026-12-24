@@ -3,11 +3,11 @@
 //! Speaks MCP on standard input and output, and answers the list of tools, the prompts and the server
 //! information itself. Only when the AI calls a tool does it connect to the named pipe of the running
 //! Lenpitsu (`\\.\pipe\postword-<SID of the user>`) and send the call (`pw_mcp::forward`), so that a client
-//! merely starting up does not open a Lenpitsu window. If Lenpitsu is not running when a tool is called, it
-//! starts `lenpitsu.exe` in the same folder (or, failing that, at the location Lenpitsu recorded;
-//! `pw_mcp::location`) and then connects.
-//! It does not connect if the other end is not a process of the same user (a guard against someone taking
-//! over the name).
+//! merely starting up does not open a Lenpitsu window. If Lenpitsu is already running, it connects before a
+//! tool is used (to show the connected AI apps on the screen of Lenpitsu. Checked every 5 seconds). If
+//! Lenpitsu is not running when a tool is called, it starts `lenpitsu.exe` in the same folder (or, failing
+//! that, at the location Lenpitsu recorded; `pw_mcp::location`) and then connects. It does not connect if the
+//! other end is not a process of the same user (a guard against someone taking over the name).
 //!
 //! Standard output carries the MCP traffic, so notices go to standard error.
 //!
@@ -65,32 +65,49 @@ mod relay {
         }
         let name = pw_mcp::pipe::pipe_name()?;
         let launch_log = log.clone();
+        let attach_name = name.clone();
+        let attach: pw_mcp::forward::Attach = Arc::new(move || {
+            let r = match ClientOptions::new().open(&attach_name) {
+                Ok(p) => same_user(p).map(Some),
+                // Not running, or the pipe is busy. Looks again next time
+                Err(e) if matches!(e.raw_os_error(), Some(NOT_FOUND | BUSY)) => Ok(None),
+                Err(e) => Err(e),
+            };
+            Box::pin(async move { r })
+        });
         let connect: pw_mcp::forward::Connect = Arc::new(move || {
             let name = name.clone();
             let log = launch_log.clone();
             Box::pin(async move {
-                let pipe = connect(&name, log.as_deref()).await?;
-                let handle = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle());
-                if !pw_mcp::pipe::server_is_same_user(handle)? {
-                    return Err(io::Error::new(
-                        io::ErrorKind::PermissionDenied,
-                        "the other end of the pipe is not Lenpitsu run by the same user; not connecting",
-                    ));
-                }
-                Ok(Box::new(pipe) as Box<dyn pw_mcp::forward::Io>)
+                same_user(connect(&name, log.as_deref()).await?)
             })
         });
         let mut forwarder = pw_mcp::forward::Forwarder::new(connect);
         if let Some(log) = log {
             forwarder = forwarder.with_log(log);
         }
+        let keep = forwarder.clone();
         let server = forwarder
             .serve((tokio::io::stdin(), tokio::io::stdout()))
             .await
             .map_err(|e| io::Error::other(e.to_string()))?;
         // Runs until the client closes
-        server.waiting().await.map_err(|e| io::Error::other(e.to_string()))?;
-        Ok(())
+        tokio::select! {
+            r = server.waiting() => r.map(|_| ()).map_err(|e| io::Error::other(e.to_string())),
+            _ = keep.keep_attached(attach) => Ok(()),
+        }
+    }
+
+    /// If the other end is a Lenpitsu of the same user, returns that pipe.
+    fn same_user(pipe: NamedPipeClient) -> io::Result<Box<dyn pw_mcp::forward::Io>> {
+        let handle = windows::Win32::Foundation::HANDLE(pipe.as_raw_handle());
+        if !pw_mcp::pipe::server_is_same_user(handle)? {
+            return Err(io::Error::new(
+                io::ErrorKind::PermissionDenied,
+                "the other end of the pipe is not Lenpitsu run by the same user; not connecting",
+            ));
+        }
+        Ok(Box::new(pipe))
     }
 
     async fn connect(name: &str, log: Option<&pw_mcp::calllog::CallLog>) -> io::Result<NamedPipeClient> {

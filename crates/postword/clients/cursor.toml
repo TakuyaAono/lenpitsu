@@ -2,6 +2,7 @@
 # https://cursor.com/docs/mcp (checked 2026-12-21)
 name = "Cursor"
 order = 60
+client_names = ["cursor-vscode"]
 installed = ["{LOCALAPPDATA}/Programs/cursor/Cursor.exe", "~/.cursor"]
 
 [config]

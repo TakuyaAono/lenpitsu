@@ -231,3 +231,47 @@ fn text_converted_on_a_picture_goes_below() {
     assert_eq!(kinds, [(false, "前"), (true, ""), (false, "はな")]);
     std::fs::remove_file(file).unwrap();
 }
+
+/// In overwrite, characters are pushed along during conversion, and as many as were committed are replaced
+/// after it.
+#[test]
+fn overwriting_replaces_when_committed() {
+    let mut h = harness();
+    text(&mut h, "空と青い海");
+    let put = |h: &mut Harness<'static, App>, at: usize| {
+        let doc = h.state().session().doc().clone();
+        let p = pw_model::Position::new(doc.blocks()[0].id.clone(), at);
+        h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection::caret(p));
+        h.run_steps(2);
+    };
+    put(&mut h, 2);
+    h.key_press_modifiers(Modifiers::NONE, Key::Insert);
+    h.run_steps(2);
+    let c = h.state().ime().unwrap().tsf().compose_for_test("赤い").unwrap();
+    h.run_steps(2);
+    assert_eq!(plain(&h), "空と青い海");
+    assert_eq!(h.state().ime().unwrap().tsf().text(), "空と赤い青い海", "変換中は押し出して見せる");
+    let end = |h: &mut Harness<'static, App>, c| {
+        h.key_press_modifiers(Modifiers::ALT, Key::Q);
+        h.run_steps(4);
+        drop(c);
+        h.key_press_modifiers(Modifiers::NONE, Key::Escape);
+        h.state_mut().canvas_mut().focus();
+        h.run_steps(3);
+    };
+    end(&mut h, c);
+    assert_eq!(plain(&h), "空と赤い海");
+    assert_eq!(h.state().ime().unwrap().tsf().text(), "空と赤い海", "IME の側も合わせる");
+    // The caret is after the committed characters
+    text(&mut h, "山");
+    assert_eq!(plain(&h), "空と赤い山");
+    // Reconversion (converting existing characters again) replaces only those characters, and deletes nothing
+    // after them
+    put(&mut h, 4);
+    let tsf = h.state().ime().unwrap().tsf();
+    tsf.set_selection(2..4).unwrap();
+    let c = tsf.compose_for_test("赤い花").unwrap();
+    h.run_steps(2);
+    end(&mut h, c);
+    assert_eq!(plain(&h), "空と赤い花山");
+}

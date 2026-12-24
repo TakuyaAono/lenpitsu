@@ -3,6 +3,7 @@
 # the previous location, servers in mcp.json of the profile, is now considered old)
 name = "VS Code (Copilot)"
 order = 50
+client_names = ["Visual Studio Code*", "vscode-*"]
 installed = [
   "{LOCALAPPDATA}/Programs/Microsoft VS Code/Code.exe",
   "{ProgramFiles}/Microsoft VS Code/Code.exe",

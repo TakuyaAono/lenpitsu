@@ -99,6 +99,11 @@ fn folded(s: &str, o: Options) -> String {
     out
 }
 
+/// Whether they are the same character (ignoring case and width).
+pub(crate) fn same_letter(a: &str, b: &str) -> bool {
+    a == b || folded(a, Options::default()) == folded(b, Options::default())
+}
+
 /// Matches in `s`, returned as ranges of grapheme clusters. Those that start or end in the middle of a
 /// character are left out.
 fn matches(s: &str, word: &str, o: Options, buf: &mut String) -> Vec<Range<usize>> {

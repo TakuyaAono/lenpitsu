@@ -57,8 +57,8 @@ fn relay_carries_mcp_over_stdio() {
     let log_dir = std::env::temp_dir().join(format!("pw-relay-log-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&log_dir);
     let child_log_dir = log_dir.clone();
-    // Signal when the lists have been fetched (listed), check the number of connections on the Lenpitsu side
-    // (ack), then call a tool
+    // Tells when the lists have been received (listed), and calls a tool after the connection on the Lenpitsu
+    // side was checked (ack)
     let (listed_tx, listed_rx) = mpsc::channel::<()>();
     let (ack_tx, ack_rx) = mpsc::channel::<()>();
     let client = std::thread::spawn(move || {
@@ -74,7 +74,7 @@ fn relay_carries_mcp_over_stdio() {
             let out = child.stdout.take().unwrap();
             let inp = child.stdin.take().unwrap();
             let c = ().serve((out, inp)).await.unwrap();
-            // The relay answers the lists of tools and prompts (no connection to Lenpitsu yet)
+            // The relay answers the lists of tools and prompts
             let tools = c.list_all_tools().await.unwrap();
             // Read-only tools are marked as such (without the mark, some clients ask for approval on every
             // read, for example Codex)
@@ -105,7 +105,12 @@ fn relay_carries_mcp_over_stdio() {
     while !client.is_finished() {
         assert!(Instant::now() < deadline, "時間切れ");
         if listed_rx.try_recv().is_ok() {
-            before_call = Some(bridge.connections());
+            // The relay connects before a tool is used (to show it on the screen of Lenpitsu)
+            let name = |b: &Bridge| b.clients(Instant::now()).first().map(|c| (c.name.clone(), c.used.is_some()));
+            while name(&bridge).is_none() && Instant::now() < deadline {
+                std::thread::sleep(Duration::from_millis(5));
+            }
+            before_call = name(&bridge);
             ack_tx.send(()).unwrap();
         }
         bridge.process(&mut h);
@@ -114,8 +119,13 @@ fn relay_carries_mcp_over_stdio() {
     let (text, exited, tools, prompts) = client.join().unwrap();
     assert_eq!(tools, 8);
     assert_eq!(prompts, 4);
-    assert_eq!(before_call, Some(0), "一覧を答えるだけなら連筆につながない");
-    assert_eq!(bridge.connections(), 1, "ツールを呼んだときにつなぐ");
+    assert_eq!(before_call, Some(("rmcp".to_string(), false)), "起動している連筆には、使う前につないでおく");
+    assert_eq!(bridge.connections(), 1, "道具を呼んだときも、同じ接続を使う");
+    let gone = Instant::now() + Duration::from_secs(5);
+    while !bridge.clients(Instant::now()).is_empty() {
+        assert!(Instant::now() < gone, "中継が終わっても、つながったまま");
+        std::thread::sleep(Duration::from_millis(5));
+    }
     assert!(text.contains("中継の確認"), "{text}");
     assert!(matches!(exited, Ok(Ok(true))), "中継が終わらない: {exited:?}");
 

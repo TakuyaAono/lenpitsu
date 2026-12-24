@@ -19,7 +19,7 @@ pub mod prompts;
 pub mod server;
 pub mod tools;
 
-pub use server::{Bridge, Call, DocServer, Wake};
+pub use server::{Bridge, Call, Client, DocServer, HTTP_IDLE, Wake};
 pub use tools::{DocEntry, FailReason, Host, LogEntry, LogResult, Proposed, Request};
 
 /// State of listening (shown on screen).

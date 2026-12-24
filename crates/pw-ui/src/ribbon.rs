@@ -390,12 +390,11 @@ impl Ribbon {
         }
     }
 
-    /// The strip at the top: logo, document name, command search, and the status at the right end.
+    /// The bar at the top: logo, document name, command search.
     pub fn show_title_bar(
         &mut self,
         ui: &mut Ui,
         doc_title: &str,
-        status: &str,
         state: &dyn Fn(CommandId) -> CmdState,
     ) -> Option<CommandId> {
         let mut out = None;
@@ -407,9 +406,6 @@ impl Ribbon {
             let w = ui.available_width();
             ui.add_space(((w - 360.0) / 2.0 - 120.0).max(8.0));
             out = self.search_box(ui, state);
-            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                ui.label(egui::RichText::new(status).color(theme::INK_SOFT).size(12.0));
-            });
         });
         out
     }

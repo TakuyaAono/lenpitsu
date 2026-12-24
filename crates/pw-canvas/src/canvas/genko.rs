@@ -890,7 +890,7 @@ impl Canvas {
         let Some(r) = self.genko_caret(doc, &focus) else { return };
         let r = r.translate(o);
         self.caret_rect = Some(r);
-        if self.focused && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 {
+        if self.focused && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(painter, doc) {
             painter.rect_filled(r, 0.0, INK);
         }
     }

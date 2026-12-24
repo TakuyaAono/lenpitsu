@@ -644,6 +644,79 @@ pub fn insert_text(
     insert_lines(session, sel, lines, coalesce, now_ms)
 }
 
+/// Whether typing one character at `at` in overwrite replaces a character (at the end of a paragraph or
+/// before math or a picture, it is added instead).
+pub fn overwrites_at(doc: &Document, at: &Position) -> bool {
+    doc.block(&at.block).is_some_and(|b| replaceable(b, at.offset, 1) > 0)
+}
+
+/// Number of characters after `at` that overwrite can replace (up to `n`. Stops before objects and line
+/// breaks).
+fn replaceable(b: &Block, at: usize, n: usize) -> usize {
+    if b.picture().is_some() {
+        return 0;
+    }
+    let rest = text::slice(b.text(), at..b.len()).unwrap_or("");
+    text::graphemes(rest).iter().take(n).take_while(|g| !g.starts_with(pw_model::OBJECT) && !g.starts_with('\n')).count()
+}
+
+/// Types characters in overwrite. Replaces as many characters after it as were typed (does not go past the
+/// end of the paragraph). With a selection or with line breaks, it is the same as [`insert_text`]. Deleting
+/// and inserting are one transaction.
+pub fn overwrite_text(session: &mut Session, sel: &Selection, s: &str, marks: &[MarkKind], now_ms: u64) -> Result<Selection, ModelError> {
+    if !sel.is_caret() || s.contains(['\n', '\r']) {
+        return insert_text(session, sel, s, marks, now_ms);
+    }
+    let s: String = s.chars().filter(|c| *c != pw_model::OBJECT && (*c == '\t' || !c.is_ascii_control())).collect();
+    let at = sel.focus.offset;
+    let b = session.doc().block(&sel.focus.block).ok_or_else(|| ModelError::NoBlock(sel.focus.block.clone()))?;
+    let new = text::graphemes(&s);
+    let k = replaceable(b, at, new.len());
+    if k == 0 {
+        // How it goes in is the same as in insert, for example into the paragraph below for a picture
+        // paragraph. Continued typing is undone together
+        let line = Line { marks: marks.iter().map(|m| Mark::new(m.clone(), 0..new.len())).collect(), text: s.clone(), kind: None, picture: None };
+        return insert_lines(session, sel, vec![line], Coalesce::Overwrite, now_ms);
+    }
+    let gone = at..at + k;
+    let old = text::graphemes(text::slice(b.text(), gone.clone()).unwrap_or(""));
+    // Keeps the furigana of ranges whose characters do not change (including those that differ only in case
+    // or in width).
+    let same = |r: &std::ops::Range<usize>| (r.start.max(gone.start)..r.end.min(gone.end)).all(|i| crate::find::same_letter(old[i - at], new[i - at]));
+    let mut put: Vec<Mark> = marks.iter().filter(|m| !m.is_object()).map(|m| Mark::new(m.clone(), 0..new.len())).collect();
+    let mut ops = Vec::new();
+    let mut scratch = b.marks().clone();
+    for m in b.marks().iter().filter(|m| m.range.start < gone.end && gone.start < m.range.end) {
+        let keep = match m.kind {
+            MarkKind::Ruby { .. } if same(&m.range) => {
+                put.push(Mark::new(m.kind.clone(), m.range.start.max(at) - at..m.range.end.min(gone.end) - at));
+                continue;
+            }
+            MarkKind::Ruby { .. } => false,
+            // Characters set side by side in vertical text stay so only if 2 or more remain
+            MarkKind::Tcy(_) => {
+                let left = at.saturating_sub(m.range.start).max(m.range.end.saturating_sub(gone.end));
+                left >= 2
+            }
+            _ => continue,
+        };
+        if !keep {
+            let before = scratch.ranges_of(&m.kind);
+            let after: Vec<_> = before.iter().filter(|r| **r != m.range).cloned().collect();
+            ops.push(Op::SetMarks { block: b.id.clone(), kind: m.kind.clone(), before, after });
+            scratch = pw_model::MarkSet::from_marks(scratch.iter().filter(|x| *x != m).cloned().collect::<Vec<_>>());
+        }
+    }
+    ops.push(Op::DeleteText { block: b.id.clone(), range: gone.clone(), text: old.concat(), marks: scratch.slice(gone) });
+    ops.push(Op::InsertText { block: b.id.clone(), at, text: s.clone(), marks: put });
+    let after = Selection::caret(Position::new(b.id.clone(), at + new.len()));
+    match commit(session, sel, ops, after, Coalesce::Overwrite, now_ms) {
+        // If deleting would join the characters on both sides into one, adds instead of replacing
+        Err(ModelError::GraphemeMerge(_)) => insert_text(session, sel, &s, marks, now_ms),
+        r => r,
+    }
+}
+
 /// The paragraphs after `ops` are applied.
 fn after_ops(doc: &Document, ops: &[Op], id: &BlockId) -> Result<Block, ModelError> {
     let missing = || ModelError::NoBlock(id.clone());
@@ -1253,6 +1326,120 @@ pub fn sync_block_text(
 mod tests {
     use super::*;
     use pw_model::IdGen;
+
+    /// Check of overwrite. Types `keys` one by one from `at` in one paragraph with `marks`, and returns the
+    /// text.
+    fn over(text: &str, marks: Vec<Mark>, at: usize, keys: &[&str]) -> (Session, String) {
+        let mut d = Document::with_id_gen(IdGen::fixed(1));
+        let first = d.blocks()[0].id.clone();
+        let b = d.new_block(BlockAttrs::new(BlockKind::Paragraph), text).with_marks(marks);
+        let next = d.new_block(BlockAttrs::new(BlockKind::Paragraph), "次");
+        let (id, del) = (b.id.clone(), d.delete_block_op(&first).unwrap());
+        let ops = vec![Op::InsertBlock { after: Some(b.id.clone()), block: next }];
+        d.apply(Transaction { ops: vec![del, Op::InsertBlock { after: None, block: b }], ..Transaction::user() }).unwrap();
+        d.apply(Transaction { ops, ..Transaction::user() }).unwrap();
+        let mut s = Session::new(d);
+        let mut sel = Selection::caret(Position::new(id.clone(), at));
+        for (i, k) in keys.iter().enumerate() {
+            sel = overwrite_text(&mut s, &sel, k, &[], i as u64 * 10).unwrap();
+        }
+        let n: usize = keys.iter().map(|k| text::grapheme_len(k)).sum();
+        assert_eq!(sel, Selection::caret(Position::new(id.clone(), at + n)));
+        let t = s.doc().block(&id).unwrap().text().to_string();
+        assert_eq!(s.doc().blocks()[1].text(), "次", "次の段落は減らない");
+        (s, t)
+    }
+
+    fn yomi(t: &str, r: std::ops::Range<usize>) -> Mark {
+        Mark::new(MarkKind::Ruby { text: t.into(), alt: false }, r)
+    }
+
+    #[test]
+    fn overwrite_replaces_as_many_as_typed_and_undoes_together() {
+        let (mut s, t) = over("図鑑と冒険の本", vec![], 3, &["探", "検"]);
+        assert_eq!(t, "図鑑と探検の本");
+        assert!(s.undo().is_some());
+        assert_eq!(s.doc().blocks()[0].text(), "図鑑と冒険の本");
+        assert!(!s.can_undo(), "続けて打った分は 1 回で戻る");
+        s.redo();
+        assert_eq!(s.doc().blocks()[0].text(), "図鑑と探検の本");
+        // Full width, half width, emoji and combining characters each count as one character
+        assert_eq!(over("あいう", vec![], 0, &["a"]).1, "aいう");
+        assert_eq!(over("👨‍👩‍👧か\u{3099}う", vec![], 0, &["あ", "い"]).1, "あいう");
+        assert_eq!(over("あいう", vec![], 0, &["👨‍👩‍👧か\u{3099}"]).1, "👨‍👩‍👧か\u{3099}う");
+        // What goes past the end of the paragraph is added
+        let (mut s, t) = over("あい", vec![], 1, &["か", "き", "く"]);
+        assert_eq!(t, "あかきく");
+        s.undo();
+        assert_eq!(s.doc().blocks()[0].text(), "あい", "足した分も一緒に戻る");
+        assert_eq!(over("あい", vec![], 1, &["かきく"]).1, "あかきく");
+    }
+
+    #[test]
+    fn overwrite_with_a_selection_replaces_only_the_selection() {
+        let (mut s, _) = over("あいうえ", vec![], 0, &[]);
+        let id = s.doc().blocks()[0].id.clone();
+        let sel = Selection { anchor: Position::new(id.clone(), 1), focus: Position::new(id.clone(), 2) };
+        overwrite_text(&mut s, &sel, "かき", &[], 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "あかきうえ");
+        // Text with line breaks is the same as in insert
+        overwrite_text(&mut s, &Selection::caret(Position::new(id, 1)), "x\ny", &[], 0).unwrap();
+        assert_eq!(s.doc().blocks().iter().map(|b| b.text().to_string()).collect::<Vec<_>>(), ["あx", "yかきうえ", "次"]);
+    }
+
+    #[test]
+    fn overwrite_stops_before_math() {
+        let math = || vec![Mark::new(MarkKind::math("x", false), 2..3)];
+        let (s, t) = over("あい\u{FFFC}う", math(), 1, &["か", "き"]);
+        assert_eq!(t, "あかき\u{FFFC}う");
+        assert!(s.doc().blocks()[0].marks().iter().any(|m| m.kind.is_object() && m.range == (3..4)));
+        assert_eq!(over("あい\u{FFFC}う", math(), 1, &["かき"]).1, "あかき\u{FFFC}う");
+        let id = s.doc().blocks()[0].id.clone();
+        assert!(overwrites_at(s.doc(), &Position::new(id.clone(), 2)));
+        assert!(!overwrites_at(s.doc(), &Position::new(id.clone(), 3)), "数式の手前");
+        assert!(!overwrites_at(s.doc(), &Position::new(id, 5)), "段落の終わり");
+    }
+
+    #[test]
+    fn overwrite_drops_readings_of_changed_letters() {
+        let marks = |s: &Session| {
+            let mut v: Vec<_> = s.doc().blocks()[0].marks().iter().cloned().collect();
+            v.sort_by_key(|m| m.range.start);
+            v
+        };
+        let two = || vec![yomi("としょ", 0..2), yomi("かん", 2..3)];
+        // When one character in the middle changes, its reading is removed. Readings of unchanged characters
+        // remain
+        assert_eq!(marks(&over("図書館", two(), 1, &["鑑"]).0), [yomi("かん", 2..3)]);
+        assert_eq!(marks(&over("図書館", two(), 0, &["図", "書", "室"]).0), [yomi("としょ", 0..2)]);
+        assert_eq!(marks(&over("図書館", two(), 0, &["図書館"]).0), two());
+        // If only the case or the width differs, the reading fits
+        assert_eq!(marks(&over("ai", vec![yomi("エーアイ", 0..2)], 0, &["ＡＩ"]).0), [yomi("エーアイ", 0..2)]);
+        // Undo brings the reading back too
+        let (mut s, _) = over("図書館", two(), 1, &["鑑", "屋"]);
+        assert_eq!(marks(&s), []);
+        s.undo();
+        assert_eq!(marks(&s), two());
+        // Replacing the characters between does not merge the same readings on both sides
+        let sides = || vec![yomi("はは", 0..1), yomi("はは", 2..3)];
+        assert_eq!(marks(&over("母と母", sides(), 1, &["や"]).0), sides());
+    }
+
+    #[test]
+    fn overwrite_in_letters_side_by_side() {
+        let tcy = |r| Mark::new(MarkKind::Tcy(1), r);
+        let ranges = |s: &Session| s.doc().blocks()[0].tcy_ranges().into_iter().map(|r| (r.start, r.end)).collect::<Vec<_>>();
+        let marks = |s: &Session| s.doc().blocks()[0].marks().iter().count();
+        // When only one character remains, the mark is removed
+        let (mut s, t) = over("第12回", vec![tcy(1..3)], 1, &["3"]);
+        assert_eq!((t.as_str(), marks(&s)), ("第32回", 0));
+        s.undo();
+        assert_eq!(ranges(&s), [(1, 3)]);
+        let (s, _) = over("第123回", vec![tcy(1..4)], 1, &["9"]);
+        assert_eq!(ranges(&s), [(2, 4)], "2 字残れば続ける");
+        let (s, _) = over("第123回", vec![tcy(1..4)], 2, &["9"]);
+        assert_eq!(marks(&s), 0);
+    }
 
     fn session(texts: &[&str]) -> Session {
         let mut d = Document::with_id_gen(IdGen::fixed(1));

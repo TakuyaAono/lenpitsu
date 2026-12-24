@@ -4,6 +4,7 @@
 # Antigravity has
 name = "Antigravity CLI"
 order = 70
+client_names = ["antigravity-client"]
 installed = ["{LOCALAPPDATA}/agy/bin/agy.exe", "~/.gemini/antigravity-cli", "~/.gemini/config"]
 
 [config]

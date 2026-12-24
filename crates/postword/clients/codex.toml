@@ -2,6 +2,7 @@
 # https://developers.openai.com/codex/mcp (checked 2026-12-21)
 name = "Codex"
 order = 30
+client_names = ["codex-mcp-client"]
 installed = ["{CODEX_HOME|~/.codex}"]
 
 [config]

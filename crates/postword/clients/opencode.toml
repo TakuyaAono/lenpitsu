@@ -2,6 +2,7 @@
 # https://opencode.ai/docs/migrate-v1/ (checked 2026-12-21)
 name = "opencode"
 order = 80
+client_names = ["opencode"]
 installed = ["{XDG_CONFIG_HOME|~/.config}/opencode"]
 
 [config]
