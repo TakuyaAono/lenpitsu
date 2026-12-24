@@ -28,6 +28,10 @@ const PKG_NS: &str = "http://schemas.openxmlformats.org/package/2006";
 const CT: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml";
 
 /// 0.1mm → twip (1/1440 inch).
+/// Setting that breaks the page before a paragraph (inside `w:pPr`, after the style and before numbering,
+/// borders and alignment).
+const BREAK: &str = "<w:pageBreakBefore/>";
+
 fn twip(v: u16) -> i32 {
     (f64::from(v) / 254.0 * 1440.0).round() as i32
 }
@@ -57,12 +61,13 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
         if i < in_table {
             continue;
         }
+        let page = if doc.page_break_at(i) { BREAK } else { "" };
         if let Some(r) = table_range(doc.blocks(), i) {
             // Word joins adjacent tables into one and does not accept a document that ends with a table, so
             // put an empty paragraph between them and at the end
             let next = doc.blocks().get(r.end);
             open.clear();
-            table(&mut body, &doc.blocks()[r.clone()], doc, &mut links);
+            table(&mut body, &doc.blocks()[r.clone()], doc, &mut links, page);
             if next.is_none_or(|b| b.kind().cell().is_some()) {
                 body.push_str("<w:p/>");
             }
@@ -73,13 +78,13 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
             open.clear();
             let at = files.iter().position(|f| *f.1 == p.image && f.2.is_some());
             drawings += 1;
-            picture(&mut body, p, at, drawings, doc);
+            picture(&mut body, p, at, drawings, doc, page);
             continue;
         }
         body.push_str("<w:p>");
         match b.kind() {
             BlockKind::Heading(l) => {
-                let _ = write!(body, "<w:pPr><w:pStyle w:val=\"Heading{l}\"/></w:pPr>");
+                let _ = write!(body, "<w:pPr><w:pStyle w:val=\"Heading{l}\"/>{page}</w:pPr>");
             }
             BlockKind::ListItem { ordered, depth } => {
                 // Lists in Word have at most 9 levels
@@ -97,10 +102,13 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
                 };
                 let _ = write!(
                     body,
-                    "<w:pPr><w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>"
+                    "<w:pPr>{page}<w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>"
                 );
             }
-            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture => {}
+            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture if page.is_empty() => {}
+            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture => {
+                let _ = write!(body, "<w:pPr>{page}</w:pPr>");
+            }
         }
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
@@ -182,7 +190,7 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
 }
 
 /// A table. Column widths are equal.
-fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Vec<&'a str>) {
+fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Vec<&'a str>, page: &str) {
     let grid = Grid::of(blocks);
     let numeric = grid.numeric_cols(blocks);
     let p = doc.page_setup();
@@ -232,8 +240,11 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Ve
             s.push_str("</w:tcPr>");
             for b in c.map_or(&[][..], |c| &blocks[c.blocks.clone()]) {
                 s.push_str("<w:p>");
-                if cols == 1 && numeric[usize::from(at)] {
-                    s.push_str("<w:pPr><w:jc w:val=\"right\"/></w:pPr>");
+                // A page break before a table is put on its first paragraph
+                let page = if std::ptr::eq(b, &blocks[0]) { page } else { "" };
+                let right = if cols == 1 && numeric[usize::from(at)] { "<w:jc w:val=\"right\"/>" } else { "" };
+                if !page.is_empty() || !right.is_empty() {
+                    let _ = write!(s, "<w:pPr>{page}{right}</w:pPr>");
                 }
                 inline(s, b, links, header, half_points(doc, b.kind()));
                 s.push_str("</w:p>");
@@ -257,10 +268,10 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Ve
 
 /// A picture paragraph. `at` is the number of the picture (relationship IDs start at `rIdP1`). For a picture
 /// that cannot be shown, only a dotted frame and its name appear.
-fn picture(s: &mut String, p: &pw_model::Picture, at: Option<usize>, id: usize, doc: &Document) {
+fn picture(s: &mut String, p: &pw_model::Picture, at: Option<usize>, id: usize, doc: &Document, brk: &str) {
     let alt = escape(if p.decorative { "" } else { &p.alt });
     let Some(at) = at else {
-        s.push_str("<w:p><w:pPr><w:pBdr>");
+        let _ = write!(s, "<w:p><w:pPr>{brk}<w:pBdr>");
         for side in ["top", "left", "bottom", "right"] {
             let _ = write!(s, "<w:{side} w:val=\"dashed\" w:sz=\"6\" w:space=\"8\" w:color=\"B0AB9F\"/>");
         }
@@ -281,7 +292,7 @@ fn picture(s: &mut String, p: &pw_model::Picture, at: Option<usize>, id: usize, 
     let (cx, cy) = (w.round() as i64, (w * ratio).round() as i64);
     let _ = write!(
         s,
-        "<w:p><w:pPr><w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>\
+        "<w:p><w:pPr>{brk}<w:jc w:val=\"center\"/></w:pPr><w:r><w:drawing>\
 <wp:inline xmlns:wp=\"http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing\" distT=\"0\" distB=\"0\" distL=\"0\" distR=\"0\">\
 <wp:extent cx=\"{cx}\" cy=\"{cy}\"/><wp:docPr id=\"{id}\" name=\"Picture {id}\" descr=\"{alt}\"/>\
 <wp:cNvGraphicFramePr><a:graphicFrameLocks xmlns:a=\"{A_NS}\" noChangeAspect=\"1\"/></wp:cNvGraphicFramePr>\
@@ -533,6 +544,34 @@ mod tests {
         assert_eq!((count("<w:vMerge w:val=\"restart\"/>"), count("<w:vMerge/>")), (1, 1), "{x}");
         assert_eq!((count("<w:b/>"), count("w:val=\"right\"")), (2, 3), "{x}");
         assert!(x.contains("</w:tbl><w:p/><w:sectPr>"), "{x}");
+    }
+
+    /// The page break setting goes in the required order (after the style, before numbering and alignment).
+    /// For a table, it is on the paragraph of the first cell.
+    #[test]
+    fn page_breaks() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let item = BlockKind::ListItem { ordered: true, depth: 0 };
+        let kinds = [BlockKind::Paragraph, BlockKind::Paragraph, BlockKind::Heading(1), item];
+        let mut blocks: Vec<Block> = kinds.into_iter().map(|k| m.new_block(BlockAttrs::new(k), "あ")).collect();
+        blocks.extend(pw_model::table_blocks(&mut m, 1, &[vec!["1".into(), "2".into()]], 2, false));
+        blocks.push(m.new_block(BlockAttrs::picture(pw_model::Picture::new(crate::images::image_data("m.svg", None, b"<svg/>".to_vec()), 500)), ""));
+        blocks.iter_mut().for_each(|b| b.attrs.break_before = true);
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(write(&d, "改ページ").unwrap())).unwrap();
+        let mut x = String::new();
+        z.by_name("word/document.xml").unwrap().read_to_string(&mut x).unwrap();
+        for s in [
+            "<w:body><w:p><w:r>",
+            "<w:pPr><w:pageBreakBefore/></w:pPr>",
+            "<w:pStyle w:val=\"Heading1\"/><w:pageBreakBefore/></w:pPr>",
+            "<w:pPr><w:pageBreakBefore/><w:numPr>",
+            "<w:pPr><w:pageBreakBefore/><w:jc w:val=\"right\"/></w:pPr>",
+            "<w:pPr><w:pageBreakBefore/><w:pBdr>",
+        ] {
+            assert!(x.contains(s), "{s}: {x}");
+        }
+        assert_eq!(x.matches("<w:pageBreakBefore/>").count(), 5, "最初の段落と、2 つ目のセルには付けない");
     }
 
     #[test]

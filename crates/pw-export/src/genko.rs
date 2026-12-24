@@ -174,6 +174,12 @@ pub struct RubyCell<'a> {
     pub base: Range<usize>,
 }
 
+/// First line of paragraph `i`, when the paragraphs before it used `used` lines. With a page break, skips to
+/// the start of the next sheet.
+pub fn first_line(doc: &Document, i: usize, used: u32, spec: &GridSpec) -> u32 {
+    if doc.page_break_at(i) { used.next_multiple_of(u32::from(spec.lines_per_page.max(1))) } else { used }
+}
+
 impl ParaGrid {
     pub fn new(b: &Block, spec: &GridSpec) -> Self {
         let text = GridText::of(b);

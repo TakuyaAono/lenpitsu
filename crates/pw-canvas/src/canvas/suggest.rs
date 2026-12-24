@@ -43,6 +43,9 @@ pub struct Suggestion {
     pub insert: Vec<usize>,
     /// Heading of the frame inserted below the paragraph (for example 「AI の提案 #1 置き換え」).
     pub label: String,
+    /// The page break before a paragraph: true for a proposal to add it, false for one to remove it. The text
+    /// does not change.
+    pub page_break: Option<bool>,
     /// The proposed text shown in the frame, as a sequence of `(string, whether it was added)`. Line breaks
     /// separate paragraphs.
     pub after: Vec<(String, bool)>,
@@ -96,7 +99,11 @@ impl Suggestion {
             };
             job.append(t, 0.0, f);
         }
-        if self.after.is_empty() {
+        if let Some(add) = self.page_break {
+            let color = if add { INSERT_GREEN } else { DELETE_RED };
+            let f = TextFormat { font_id: font, color, ..Default::default() };
+            job.append(&pw_i18n::tr(if add { "page-break-add" } else { "page-break-drop" }), 0.0, f);
+        } else if self.after.is_empty() {
             let f = TextFormat { font_id: FontId::proportional(12.0 * zoom), color: DELETE_RED, ..Default::default() };
             job.append(&pw_i18n::tr("suggest-delete-paragraph"), 0.0, f);
         }

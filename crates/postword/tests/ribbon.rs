@@ -146,7 +146,7 @@ fn picking_a_font_keeps_the_selection_and_typing() {
 /// list of the command search.
 #[test]
 fn commands_not_made_yet_say_so() {
-    let not_yet = [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::PAGE_BREAK, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+    let not_yet = [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
     for lang in ["ja", "en"] {
         let mut h = harness(Document::new(), lang, 1280.0);
         let why = tr("not-yet");

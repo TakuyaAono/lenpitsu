@@ -6,7 +6,7 @@
 
 use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, ModelError, Op, Picture, Position, Selection, Session, table_range};
 
-use crate::edit::{commit, ordered};
+use crate::edit::{commit, drop_stale_break, ordered};
 
 /// Where to insert a picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -27,6 +27,10 @@ pub fn insert(session: &mut Session, sel: &Selection, place: &Place, pictures: V
     let doc = session.doc();
     let mut ops = Vec::new();
     let mut prev = match place {
+        Place::After(None) => {
+            ops.extend(drop_stale_break(doc)?);
+            None
+        }
         Place::After(id) => id.clone(),
         Place::Caret => {
             let (_, end) = ordered(doc, sel);
@@ -50,6 +54,8 @@ pub fn insert(session: &mut Session, sel: &Selection, place: &Place, pictures: V
         ops.push(Op::InsertBlock { after: prev, block: b });
         prev = Some(id);
     }
+    // The page break of the empty paragraph that is replaced goes before the first picture
+    session.doc().keep_page_breaks(&mut ops)?;
     let after = Selection::caret(Position::new(prev.expect("1 枚は入れた"), 0));
     commit(session, sel, ops, after, Coalesce::Never, now_ms)
 }
@@ -77,12 +83,15 @@ pub fn delete(session: &mut Session, sel: &Selection, id: &BlockId, now_ms: u64)
         (None, Some(n)) => (doc.delete_block_op(id)?, Position::new(n.id.clone(), 0)),
         (None, None) => (emptied(doc, id)?, Position::new(id.clone(), 0)),
     };
-    commit(session, sel, vec![op], Selection::caret(at), Coalesce::Never, now_ms)
+    let mut ops = vec![op];
+    doc.keep_page_breaks(&mut ops)?;
+    commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)
 }
 
 /// An Op that turns a picture paragraph into an empty paragraph.
 pub(crate) fn emptied(doc: &Document, id: &BlockId) -> Result<Op, ModelError> {
-    doc.set_attrs_op(id, BlockAttrs::new(BlockKind::Paragraph))
+    let break_before = doc.block(id).is_some_and(|b| b.attrs.break_before);
+    doc.set_attrs_op(id, BlockAttrs { break_before, ..BlockAttrs::new(BlockKind::Paragraph) })
 }
 
 /// Where typed text goes while a picture is selected: the start of the paragraph right below. If there is

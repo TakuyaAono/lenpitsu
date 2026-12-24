@@ -368,7 +368,9 @@ impl Ai {
                 let mut strike = Vec::new();
                 let mut insert = Vec::new();
                 let mut after = Vec::new();
+                let page_break = (e.edit.kind == EditKind::PageBreak).then_some(e.edit.page_break);
                 match e.edit.kind {
+                    EditKind::PageBreak => {}
                     EditKind::Delete => strike.push(0..n),
                     EditKind::Title => continue,
                     EditKind::InsertAfter => {
@@ -415,7 +417,8 @@ impl Ai {
                     block: target.clone(),
                     strike,
                     insert,
-                    label: format!("{} #{} {}{change}{summary}", t!("ai-proposal"), i + 1, kind_label(e.edit.kind)),
+                    page_break,
+                    label: format!("{} #{} {}{change}{summary}", t!("ai-proposal"), i + 1, kind_label(&e.edit)),
                     after,
                 });
             }
@@ -747,8 +750,11 @@ fn status_label(s: ProposalStatus) -> (String, Color32) {
     }
 }
 
-fn kind_label(k: EditKind) -> String {
-    match k {
+fn kind_label(e: &Edit) -> String {
+    match e.kind {
+        EditKind::PageBreak if e.page_break => t!("page-break-add"),
+        EditKind::PageBreak => t!("page-break-drop"),
+        EditKind::InsertAfter if e.page_break => format!("{}{}", t!("edit-insert"), t!("in-parens", text = t!("page-break-add"))),
         EditKind::Replace => t!("edit-replace"),
         EditKind::InsertAfter => t!("edit-insert"),
         EditKind::Delete => t!("edit-delete"),
@@ -794,7 +800,7 @@ fn proposal_card(
             for (i, e) in p.edits.iter().enumerate() {
                 ui.separator();
                 ui.horizontal(|ui| {
-                    let head = format!("#{} {}", i + 1, kind_label(e.edit.kind));
+                    let head = format!("#{} {}", i + 1, kind_label(&e.edit));
                     let head = RichText::new(head).size(12.0).strong();
                     match &e.edit.target {
                         Some(target) => {
@@ -818,9 +824,12 @@ fn proposal_card(
                 if let Some(change) = kind_change(e) {
                     ui.label(RichText::new(change).size(11.0).color(theme::INK_SOFT));
                 }
-                let mut job = diff_job(e.edit.kind, e.base_kind, &e.base_text, &e.edit.text, ui.available_width());
-                pw_canvas::keep_underlines(ui, &mut job);
-                ui.label(job);
+                // A page break does not change any characters, so the text before and after is not shown
+                if e.edit.kind != EditKind::PageBreak {
+                    let mut job = diff_job(e.edit.kind, e.base_kind, &e.base_text, &e.edit.text, ui.available_width());
+                    pw_canvas::keep_underlines(ui, &mut job);
+                    ui.label(job);
+                }
                 if e.original_text.is_some() {
                     ui.label(RichText::new(t!("panel-amended")).size(11.0).color(theme::INK_SOFT));
                 }
@@ -856,7 +865,7 @@ fn proposal_card(
                         if button(ui, ButtonKind::Normal, &t!("reject")).clicked() {
                             out = Some(PanelAction::Reject(p.id.clone(), Some(i)));
                         }
-                        if e.edit.kind != EditKind::Delete && button(ui, ButtonKind::Quiet, &t!("panel-amend")).on_hover_text(t!("panel-amend.tip")).clicked() {
+                        if !matches!(e.edit.kind, EditKind::Delete | EditKind::PageBreak) && button(ui, ButtonKind::Quiet, &t!("panel-amend")).on_hover_text(t!("panel-amend.tip")).clicked() {
                             *editing = Some((p.id.clone(), i, e.edit.text.clone()));
                         }
                         let big = e.edit.kind == EditKind::Replace
@@ -1045,6 +1054,7 @@ pub fn diff_job(kind: EditKind, base: pw_model::BlockKind, old: &str, new: &str,
         }
     };
     match kind {
+        EditKind::PageBreak => {}
         EditKind::Delete => job.append(&cut(&shown(old), 120), 0.0, del),
         EditKind::InsertAfter => job.append(&cut(&shown(new), 200), 0.0, ins),
         EditKind::Title => {

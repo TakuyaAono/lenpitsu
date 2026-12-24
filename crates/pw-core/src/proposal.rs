@@ -82,6 +82,8 @@ pub enum EditKind {
     Delete,
     /// Changes the title of the document (there is no target block).
     Title,
+    /// Adds or removes the page break before the target block ([`Edit::page_break`]).
+    PageBreak,
 }
 
 /// One change requested by the AI.
@@ -94,17 +96,25 @@ pub struct Edit {
     /// `###### ` is a heading, `- ` a bulleted list item, and `1. ` a numbered list item (for InsertAfter,
     /// and from the 2nd paragraph on for Replace). For Title, the new title.
     pub text: String,
+    /// With PageBreak, true to add and false to remove. With InsertAfter, if true the page breaks before the
+    /// first inserted paragraph.
+    pub page_break: bool,
 }
 
 impl Edit {
     /// A change to a block.
     pub fn block(target: BlockId, kind: EditKind, text: impl Into<String>) -> Self {
-        Self { target: Some(target), kind, text: text.into() }
+        Self { target: Some(target), kind, text: text.into(), page_break: false }
+    }
+
+    /// Adds (`on`) or removes the page break before `target`.
+    pub fn page_break(target: BlockId, on: bool) -> Self {
+        Self { page_break: on, ..Self::block(target, EditKind::PageBreak, "") }
     }
 
     /// A title change.
     pub fn title(text: impl Into<String>) -> Self {
-        Self { target: None, kind: EditKind::Title, text: text.into() }
+        Self { target: None, kind: EditKind::Title, text: text.into(), page_break: false }
     }
 }
 
@@ -227,7 +237,16 @@ pub enum ProposeError {
     Picture(BlockId),
     /// The math cannot be read (formula and reason).
     BadFormula(String, String),
+    /// The text contained the page break mark ([`PAGE_BREAK_TAG`]).
+    PageBreakTag,
+    /// The page cannot break before the first paragraph of the document.
+    FirstBlock(BlockId),
+    /// The page break is already in that state (true if there is one).
+    PageBreakIsSo(BlockId, bool),
 }
+
+/// In the text shown to the AI, the mark put after the `[ID]` of a paragraph with a page break before it.
+pub const PAGE_BREAK_TAG: &str = "<page-break>";
 
 impl fmt::Display for ProposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -255,6 +274,13 @@ impl fmt::Display for ProposeError {
                 f,
                 "the formula ${latex}$ cannot be read: {why}. Fix the LaTeX, or write \\$ for a literal dollar sign"
             ),
+            ProposeError::PageBreakTag => write!(
+                f,
+                "do not write {PAGE_BREAK_TAG} in the text; use op: page_break on the block that starts the new page, or page_break: true with insert_after"
+            ),
+            ProposeError::FirstBlock(id) => write!(f, "block {id} is the first block of the document; there is no page before it"),
+            ProposeError::PageBreakIsSo(id, true) => write!(f, "there is already a page break before block {id}"),
+            ProposeError::PageBreakIsSo(id, false) => write!(f, "there is no page break before block {id}"),
         }
     }
 }
@@ -346,6 +372,8 @@ impl ProposalQueue {
         if base_rev > doc.rev() {
             return Err(ProposeError::OtherDocument);
         }
+        // A page break can be proposed together with a rewrite of the text, so overlaps are checked
+        // separately
         let mut seen = std::collections::HashSet::new();
         let mut items = Vec::with_capacity(edits.len());
         for mut e in edits {
@@ -360,11 +388,26 @@ impl ProposalQueue {
                 });
                 continue;
             }
-            let target = e.target.clone().ok_or(ProposeError::NoTarget)?;
-            let b = doc
-                .block(&target)
-                .ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
-            let described = b.picture().is_some() && e.kind != EditKind::InsertAfter;
+            let mut target = e.target.clone().ok_or(ProposeError::NoTarget)?;
+            let i = doc.index_of(&target).ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
+            let page = e.kind == EditKind::PageBreak;
+            if page {
+                // The page cannot break inside a table, so it goes before the table
+                let i = doc.page_break_owner(i);
+                target = doc.blocks()[i].id.clone();
+                e.target = Some(target.clone());
+                if i == 0 {
+                    return Err(ProposeError::FirstBlock(target));
+                }
+                if doc.page_break_at(i) == e.page_break {
+                    return Err(ProposeError::PageBreakIsSo(target, e.page_break));
+                }
+            }
+            let b = doc.block(&target).expect("上で確かめた");
+            if e.text.contains(PAGE_BREAK_TAG) && !b.text().contains(PAGE_BREAK_TAG) {
+                return Err(ProposeError::PageBreakTag);
+            }
+            let described = b.picture().is_some() && matches!(e.kind, EditKind::Replace | EditKind::Delete);
             if described && e.kind == EditKind::Delete {
                 return Err(ProposeError::Picture(target));
             }
@@ -381,7 +424,7 @@ impl ProposalQueue {
                 if doc.changed_at(&target) > base_rev {
                     return Err(ProposeError::Changed(target));
                 }
-                if !seen.insert(target.clone()) {
+                if !seen.insert((target.clone(), page)) {
                     return Err(ProposeError::Duplicate(target));
                 }
             }
@@ -582,6 +625,16 @@ impl ProposalQueue {
                     }
                     continue;
                 }
+                if e.edit.kind == EditKind::PageBreak {
+                    // The paragraph is gone or has become the first of the document, or it is already as
+                    // wanted
+                    let at = e.edit.target.as_ref().and_then(|t| doc.index_of(t)).filter(|i| *i > 0 && doc.page_break_owner(*i) == *i);
+                    if at.is_none_or(|i| doc.page_break_at(i) == e.edit.page_break) {
+                        e.state = EditState::Stale;
+                        changed = true;
+                    }
+                    continue;
+                }
                 let block = e.edit.target.as_ref().and_then(|t| doc.block(t));
                 let gone = block.is_none();
                 // If the text is the same as when proposed, it is not stale even if there were changes in
@@ -641,7 +694,7 @@ impl ProposalQueue {
         else {
             return false;
         };
-        if e.state != EditState::Pending || e.edit.kind == EditKind::Delete {
+        if e.state != EditState::Pending || matches!(e.edit.kind, EditKind::Delete | EditKind::PageBreak) {
             return false;
         }
         if e.original_text.is_none() {
@@ -735,7 +788,7 @@ fn deleted_chars(p: &Proposal) -> usize {
                 let (_, first, _) = split_replace(e.base_kind, &e.edit.text);
                 text::grapheme_len(&e.base_text).saturating_sub(text::grapheme_len(first))
             }
-            EditKind::InsertAfter | EditKind::Title => 0,
+            EditKind::InsertAfter | EditKind::Title | EditKind::PageBreak => 0,
         })
         .sum()
 }
@@ -1010,6 +1063,10 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
         .block(target)
         .ok_or_else(|| ModelError::NoBlock(target.clone()))?
         .clone();
+    if e.kind == EditKind::PageBreak {
+        ops.extend(doc.set_page_break_op(target, e.page_break)?);
+        return Ok(out);
+    }
     // Pictures only accept rewriting of the description
     if let Some(p) = b.picture().filter(|_| e.kind != EditKind::InsertAfter) {
         if e.kind == EditKind::Delete {
@@ -1020,7 +1077,7 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
         return Ok(out);
     }
     match e.kind {
-        EditKind::Title => {}
+        EditKind::Title | EditKind::PageBreak => {}
         EditKind::Delete => {
             // For the first paragraph of a cell, delete only its contents to keep the shape of the table
             let i = doc.index_of(target).expect("上で確かめた");
@@ -1030,6 +1087,7 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
             });
             if !first {
                 ops.push(doc.delete_block_op(target)?);
+                doc.keep_page_breaks(ops)?;
             } else if !b.is_empty() {
                 ops.push(doc.delete_text_op(target, 0..b.len())?);
             }
@@ -1067,6 +1125,9 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
             let last = table_range(doc.blocks(), i).map_or(i, |r| r.end - 1);
             let after = doc.blocks()[last].id.clone();
             insert_lines(doc, after, &e.text.split('\n').collect::<Vec<_>>(), ops);
+            if let Some(Op::InsertBlock { block, .. }) = ops.first_mut().filter(|_| e.page_break) {
+                block.attrs.break_before = true;
+            }
             if let Some(last) = last_inserted(ops) {
                 tails.insert(target.clone(), last);
             }
@@ -1115,6 +1176,50 @@ mod tests {
 
     fn edit(target: BlockId, kind: EditKind, text: &str) -> Edit {
         Edit::block(target, kind, text)
+    }
+
+    /// Page break proposals: adding, removing, handing over from a paragraph that goes away, and forms that
+    /// are refused.
+    #[test]
+    fn page_break_proposals() {
+        let mut s = Session::new(doc(&["一", "二", "三"]));
+        let ids: Vec<BlockId> = s.doc().blocks().iter().map(|b| b.id.clone()).collect();
+        let mut q = ProposalQueue::new();
+        let go = |q: &mut ProposalQueue, s: &mut Session, p: AiPolicy, e: Vec<Edit>| {
+            let rev = s.doc().rev();
+            q.propose(s, p, DeleteGuard { ratio: 1.0, chars: 100 }, "c#1", rev, e, "", "", 0)
+        };
+        let breaks = |s: &Session| (0..s.doc().blocks().len()).filter(|i| s.doc().page_break_at(*i)).collect::<Vec<_>>();
+        let (auto, wait) = (AiPolicy::Auto, AiPolicy::Approval);
+        let first = Err(ProposeError::FirstBlock(ids[0].clone()));
+        assert_eq!(go(&mut q, &mut s, auto, vec![Edit::page_break(ids[0].clone(), true)]), first);
+        assert_eq!(go(&mut q, &mut s, auto, vec![Edit::page_break(ids[1].clone(), false)]), Err(ProposeError::PageBreakIsSo(ids[1].clone(), false)));
+        assert_eq!(go(&mut q, &mut s, auto, vec![edit(ids[1].clone(), EditKind::Replace, "<page-break>二")]), Err(ProposeError::PageBreakTag));
+        // Can be proposed together with a rewrite of the text
+        let both = vec![edit(ids[1].clone(), EditKind::Replace, "弐"), Edit::page_break(ids[1].clone(), true)];
+        let id = go(&mut q, &mut s, wait, both).unwrap().id().to_string();
+        assert!(!q.amend(&id, 1, "x"), "直して承認はできない");
+        q.accept(&mut s, &id, Some(1), 0).unwrap();
+        assert_eq!(breaks(&s), [1]);
+        assert_eq!(q.get(&id).unwrap().edits[0].state, EditState::Pending, "字の提案は古くならない");
+        s.undo().unwrap();
+        assert_eq!(breaks(&s), [] as [usize; 0]);
+        // If a person did the same thing first, it is no longer needed
+        let id = go(&mut q, &mut s, wait, vec![Edit::page_break(ids[2].clone(), true)]).unwrap().id().to_string();
+        let op = s.doc().set_page_break_op(&ids[2], true).unwrap().unwrap();
+        s.commit(Transaction { ops: vec![op], ..Transaction::user() }, Coalesce::Never, 0).unwrap();
+        q.refresh(s.doc());
+        assert_eq!(q.get(&id).unwrap().status(), ProposalStatus::Stale);
+        // The page break of a deleted paragraph goes to the next, and a replacement does not change it
+        go(&mut q, &mut s, auto, vec![Edit { page_break: true, ..edit(ids[2].clone(), EditKind::InsertAfter, "四\n五") }]).unwrap();
+        assert_eq!(breaks(&s), [2, 3]);
+        go(&mut q, &mut s, auto, vec![edit(ids[2].clone(), EditKind::Replace, "参")]).unwrap();
+        assert_eq!(breaks(&s), [2, 3]);
+        go(&mut q, &mut s, auto, vec![edit(ids[2].clone(), EditKind::Delete, "")]).unwrap();
+        assert_eq!(breaks(&s), [2]);
+        let last = s.doc().blocks()[2].id.clone();
+        go(&mut q, &mut s, auto, vec![Edit::page_break(last, false)]).unwrap();
+        assert_eq!(breaks(&s), [] as [usize; 0]);
     }
 
     /// A title proposal: accepting applies it, and undoing goes back to pending. It goes stale if a person

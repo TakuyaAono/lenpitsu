@@ -536,12 +536,16 @@ fn markers(blocks: &[Block]) -> Vec<Option<String>> {
 const TABLE_RULE: pw_page::Color = pw_page::Color(0x8a, 0x86, 0x7c);
 const TABLE_HEAD: pw_page::Color = pw_page::Color(0xf0, 0xee, 0xe8);
 
-/// Gathers the table cells in a sequence of paragraphs into tables.
-fn flow(blocks: &[Block], paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
+/// In a run of paragraphs, gathers table cells into tables, and puts page breaks between.
+fn flow(doc: &Document, paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
+    let blocks = doc.blocks();
     let mut paras = paras.into_iter();
     let mut out = Vec::new();
     let mut i = 0;
     while i < blocks.len() {
+        if doc.page_break_at(i) {
+            out.push(yk::Flow::PageBreak);
+        }
         let Some(r) = table_range(blocks, i) else {
             out.extend(paras.next().map(yk::Flow::Paragraph));
             i += 1;
@@ -675,7 +679,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
-    let flow = flow(doc.blocks(), paras, k);
+    let flow = flow(doc, paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = yk::Options::default();
     let Composer { reg, decos, objects, images, .. } = comp;
@@ -767,11 +771,12 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
     let paras: Vec<(u32, gk::ParaGrid, Vec<usize>)> = doc
         .blocks()
         .iter()
-        .map(|b| {
+        .enumerate()
+        .map(|(i, b)| {
             let g = gk::ParaGrid::new(b, &spec);
             let picked = g.cells.iter().map(|c| fonts.pick(&g, c)).collect();
-            let first = lines;
-            lines += g.lines;
+            let first = gk::first_line(doc, i, lines, &spec);
+            lines = first + g.lines;
             (first, g, picked)
         })
         .collect();

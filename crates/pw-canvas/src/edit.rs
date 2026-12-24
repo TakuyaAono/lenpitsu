@@ -154,6 +154,8 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
             (r.start < r.end && !cut).then(|| Mark::new(m.kind.clone(), r.start - from..r.end - from))
         });
         let mut attrs = b.attrs.clone();
+        // Before the first paragraph is outside the selected range
+        attrs.break_before = i > 0 && doc.page_break_at(i0 + i);
         if one_cell {
             attrs.kind = BlockKind::Paragraph;
         }
@@ -229,11 +231,12 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
             marks: b.marks().iter().cloned().collect(),
             kind: (i > 0 || is_cell(b)).then_some(b.kind()),
             picture: b.picture().cloned(),
+            page_break: b.attrs.break_before,
         })
         .collect();
     if blocks[0].kind().cell().is_some() {
         // Nor does a table go into the current paragraph
-        lines.insert(0, Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+        lines.insert(0, Line::default());
     }
     let doc = session.doc();
     let here = doc.block(&sel.focus.block);
@@ -241,7 +244,13 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
         // Pictures cannot go into table cells or manuscript paper
         let end = ordered(doc, sel).0;
         if doc.mode == pw_model::Mode::Genko || doc.block(&end.block).is_some_and(|b| b.kind().cell().is_some()) {
-            lines.retain(|l| l.picture.is_none());
+            // When dropping a picture with a page break, the page break goes to the next paragraph
+            let mut carry = false;
+            lines.retain_mut(|l| {
+                let on = std::mem::take(&mut carry) || l.page_break;
+                (l.page_break, carry) = (on, on && l.picture.is_some());
+                l.picture.is_none()
+            });
             if lines.is_empty() {
                 return Ok(sel.clone());
             }
@@ -254,7 +263,7 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
             return picture::insert(session, sel, &picture::Place::Caret, vec![p], now_ms);
         } else if lines[0].picture.is_some() {
             // A picture does not go into the current paragraph
-            lines.insert(0, Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+            lines.insert(0, Line::default());
         }
     }
     insert_lines(session, sel, lines, Coalesce::Never, now_ms)
@@ -284,6 +293,7 @@ fn insert_below(session: &mut Session, sel: &Selection, at: usize, blocks: Vec<B
 }
 
 /// One paragraph to insert.
+#[derive(Default)]
 struct Line {
     text: String,
     marks: Vec<Mark>,
@@ -291,11 +301,31 @@ struct Line {
     kind: Option<BlockKind>,
     /// Make it a picture paragraph.
     picture: Option<Picture>,
+    /// Breaks the page before it (not looked at for the first paragraph).
+    page_break: bool,
 }
 
-/// Ops that delete the selection (empty if nothing is selected). Also returns the caret position after
-/// deleting.
-fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
+/// Ops that delete the selection (empty if there is no selection). Also returns the caret position after
+/// deleting. Page breaks the range spans are deleted too. The one before the starting paragraph is kept.
+pub(crate) fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
+    let (mut ops, at) = range_ops(doc, sel)?;
+    let (s, e) = ordered(doc, sel);
+    let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else { return Ok((ops, at)) };
+    if i0 == i1 {
+        return Ok((ops, at));
+    }
+    for i in (i0 + 1..=i1).filter(|i| doc.page_break_at(*i)) {
+        let id = &doc.blocks()[i].id;
+        let deleted = ops.iter().any(|o| matches!(o, Op::DeleteBlock { block, .. } if block.id == *id));
+        // The attributes of remaining paragraphs do not change by the Ops that delete the range (only the
+        // starting paragraph turns from a picture into an empty paragraph)
+        ops.extend(if deleted { None } else { doc.set_page_break_op(id, false)? });
+    }
+    doc.keep_page_breaks_in(i0..i0 + 1, &mut ops)?;
+    Ok((ops, at))
+}
+
+fn range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
     let (s, e) = ordered(doc, sel);
     if s == e {
         return Ok((Vec::new(), s));
@@ -377,7 +407,7 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
     let (first, last) = (&doc.blocks()[a], &doc.blocks()[z - 1]);
     let from = if first.id == s.block { s.clone() } else { Position::new(first.id.clone(), 0) };
     let to = if last.id == e.block { e.clone() } else { Position::new(last.id.clone(), last.len()) };
-    let (rest, at) = delete_range_ops(&scratch, &Selection { anchor: from, focus: to })?;
+    let (rest, at) = range_ops(&scratch, &Selection { anchor: from, focus: to })?;
     ops.extend(rest);
     Ok((ops, at))
 }
@@ -630,18 +660,41 @@ pub fn insert_text(
     if !marks.iter().any(MarkKind::is_object) {
         s.retain(|c| c != pw_model::OBJECT);
     }
-    let lines: Vec<Line> = s
-        .split('\n')
-        .map(|l| {
+    let lines: Vec<Line> = split_pages(&s)
+        .into_iter()
+        .map(|(l, page_break)| {
             // Decide the ranges of marks by the character count after removing characters that cannot go into
             // the text (control characters)
             let text: String = l.chars().filter(|c| *c == '\t' || !c.is_ascii_control()).collect();
             let n = text::grapheme_len(&text);
-            Line { text, marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(), kind: None, picture: None }
+            Line { text, marks: marks.iter().map(|k| Mark::new(k.clone(), 0..n)).collect(), page_break, ..Line::default() }
         })
         .collect();
     let coalesce = if sel.is_caret() && lines.len() == 1 { Coalesce::Typing } else { Coalesce::Never };
     insert_lines(session, sel, lines, coalesce, now_ms)
+}
+
+/// Splits text into paragraphs. A paragraph after a page break character (U+000C, found in text copied from
+/// word processors) is marked true. A line with only the page break character, or one at the start or end of
+/// a line, does not add an empty paragraph (two in a row make a blank page).
+fn split_pages(s: &str) -> Vec<(&str, bool)> {
+    let mut out = Vec::new();
+    let mut pending = false;
+    let mut lines = s.split('\n').peekable();
+    while let Some(l) = lines.next() {
+        let mut parts = l.split('\u{C}').peekable();
+        let mut first = true;
+        while let Some(p) = parts.next() {
+            let skip = p.is_empty()
+                && if parts.peek().is_some() { first && !pending && !out.is_empty() } else { !first && pending && lines.peek().is_some() };
+            if !skip {
+                out.push((p, std::mem::take(&mut pending)));
+            }
+            pending |= parts.peek().is_some();
+            first = false;
+        }
+    }
+    out
 }
 
 /// Whether typing one character at `at` in overwrite replaces a character (at the end of a paragraph or
@@ -675,7 +728,7 @@ pub fn overwrite_text(session: &mut Session, sel: &Selection, s: &str, marks: &[
     if k == 0 {
         // How it goes in is the same as in insert, for example into the paragraph below for a picture
         // paragraph. Continued typing is undone together
-        let line = Line { marks: marks.iter().map(|m| Mark::new(m.clone(), 0..new.len())).collect(), text: s.clone(), kind: None, picture: None };
+        let line = Line { marks: marks.iter().map(|m| Mark::new(m.clone(), 0..new.len())).collect(), text: s.clone(), ..Line::default() };
         return insert_lines(session, sel, vec![line], Coalesce::Overwrite, now_ms);
     }
     let gone = at..at + k;
@@ -789,13 +842,14 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     let next = session.doc().index_of(&at.block).and_then(|i| session.doc().blocks().get(i + 1));
     let on_table = lines.last().is_some_and(is_table) && next.is_none_or(is_cell);
     if (on_picture || lines.last().is_some_and(is_table)) && !tail_text.is_empty() || on_table {
-        lines.push(Line { text: String::new(), marks: Vec::new(), kind: None, picture: None });
+        lines.push(Line::default());
     }
     let last = lines.len() - 1;
     let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some() || is_table(l));
     for (i, line) in lines.into_iter().enumerate().skip(1) {
         if let Some(p) = line.picture {
-            let nb = session.doc_for_ops().new_block(BlockAttrs::picture(p), "");
+            let attrs = BlockAttrs { break_before: line.page_break, ..BlockAttrs::picture(p) };
+            let nb = session.doc_for_ops().new_block(attrs, "");
             let id = nb.id.clone();
             ops.push(Op::InsertBlock { after: Some(prev), block: nb });
             prev = id.clone();
@@ -804,7 +858,9 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         }
         let mut attrs = next_attrs(&left.attrs);
         // In a table cell, it stays a paragraph of the cell
-        if let Some(k) = line.kind.filter(|_| attrs.kind.cell().is_none()) {
+        let in_cell = attrs.kind.cell().is_some();
+        attrs.break_before = line.page_break && !in_cell;
+        if let Some(k) = line.kind.filter(|_| !in_cell) {
             attrs.kind = k;
         }
         let n = text::grapheme_len(&line.text);
@@ -830,7 +886,9 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     if first_picture && left.is_blank() && left.kind() == BlockKind::Paragraph {
         let mut scratch = session.doc().clone();
         scratch.apply(Transaction { ops: ops.clone(), ..Transaction::user() })?;
-        ops.push(scratch.delete_block_op(&left.id)?);
+        let mut gone = vec![scratch.delete_block_op(&left.id)?];
+        scratch.keep_page_breaks(&mut gone)?;
+        ops.extend(gone);
     }
     commit(session, sel, ops, Selection::caret(caret), Coalesce::Never, now_ms)
 }
@@ -840,7 +898,7 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
 pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display: bool, now_ms: u64) -> Result<Selection, ModelError> {
     let (s, e) = ordered(session.doc(), sel);
     let after = session.doc().block(&e.block).is_some_and(|b| e.offset < b.len());
-    let line = |text: String, marks| Line { text, marks, kind: None, picture: None };
+    let line = |text: String, marks| Line { text, marks, ..Line::default() };
     let math = line(pw_model::OBJECT.to_string(), vec![Mark::new(MarkKind::math(latex, display), 0..1)]);
     let mut lines = vec![math];
     if display && s.offset > 0 {
@@ -899,7 +957,14 @@ fn next_attrs(a: &BlockAttrs) -> BlockAttrs {
         n.style = None;
     }
     n.protected = false;
+    n.break_before = false;
     n
+}
+
+/// Ops that remove a page break without effect left on the current first paragraph, before blocks are added
+/// at the start of the document.
+pub(crate) fn drop_stale_break(doc: &Document) -> Result<Option<Op>, ModelError> {
+    doc.set_page_break_op(&doc.blocks()[0].id, false)
 }
 
 /// Enter: splits the paragraph. In an empty list item, leaves the list and makes it body text.
@@ -924,10 +989,24 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
     if ops.is_empty() && at.offset == 0 && b.kind().cell().is_some() && doc.blocks()[0].id == b.id {
         let nb = session.doc_for_ops().new_block(BlockAttrs::new(BlockKind::Paragraph), "");
         let caret = Selection::caret(Position::new(nb.id.clone(), 0));
+        ops.extend(drop_stale_break(session.doc())?);
         ops.push(Op::InsertBlock { after: None, block: nb });
         return commit(session, sel, ops, caret, Coalesce::Never, now_ms);
     }
-    let after_delete = b;
+    split_at(session, sel, ops, at, b, false, now_ms)
+}
+
+/// Splits the paragraph `after_delete`, as it is after applying `ops`, at the position `at`. If `page_break`,
+/// the page breaks before the later paragraph.
+fn split_at(
+    session: &mut Session,
+    sel: &Selection,
+    mut ops: Vec<Op>,
+    at: Position,
+    after_delete: Block,
+    page_break: bool,
+    now_ms: u64,
+) -> Result<Selection, ModelError> {
     let len = after_delete.len();
     let tail = text::slice(after_delete.text(), at.offset..len)
         .unwrap_or("")
@@ -942,7 +1021,7 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
             marks: tail_marks.clone(),
         });
     }
-    let attrs = next_attrs(&after_delete.attrs);
+    let attrs = BlockAttrs { break_before: page_break, ..next_attrs(&after_delete.attrs) };
     let nb = session
         .doc_for_ops()
         .new_block(attrs, &tail)
@@ -960,6 +1039,60 @@ pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Sele
         Coalesce::Never,
         now_ms,
     )
+}
+
+/// Where the page break was put (when it is not in the middle of text).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BrokeBefore {
+    Table,
+    Picture,
+}
+
+/// Adds a page break (Ctrl+Enter). Selected characters are deleted first, as with Enter. Tables and pictures
+/// are not split; the page breaks before them. At the start of a paragraph that already has a page break, and
+/// at the start of the document, adds an empty paragraph before it to make a blank page.
+pub fn insert_page_break(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<(Selection, Option<BrokeBefore>), ModelError> {
+    let doc = session.doc();
+    let start = ordered(doc, sel).0;
+    let i = doc.index_of(&start.block).ok_or(ModelError::NoBlock(start.block.clone()))?;
+    let whole = if doc.blocks()[i].kind().cell().is_some() {
+        Some(BrokeBefore::Table)
+    } else {
+        picture::picture_at(doc, sel).map(|_| BrokeBefore::Picture)
+    };
+    if let Some(w) = whole {
+        let i = doc.page_break_owner(i);
+        if doc.page_break_at(i) {
+            return Ok((sel.clone(), None));
+        }
+        let id = doc.blocks()[i].id.clone();
+        let mut ops = Vec::from_iter(doc.set_page_break_op(&id, true)?);
+        if i == 0 {
+            let nb = session.doc_for_ops().new_block(BlockAttrs::new(BlockKind::Paragraph), "");
+            ops.push(Op::InsertBlock { after: None, block: nb });
+        }
+        return Ok((commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)?, Some(w)));
+    }
+    let (mut ops, at) = delete_range_ops(doc, sel)?;
+    let mut now = doc.clone();
+    now.apply(Transaction { ops: ops.clone(), ..Transaction::user() })?;
+    let i = now.index_of(&at.block).ok_or(ModelError::NoBlock(at.block.clone()))?;
+    if at.offset > 0 {
+        return Ok((split_at(session, sel, ops, at, now.blocks()[i].clone(), true, now_ms)?, None));
+    }
+    if i == 0 || now.page_break_at(i) {
+        let attrs = BlockAttrs { break_before: i > 0, ..BlockAttrs::new(BlockKind::Paragraph) };
+        let nb = session.doc_for_ops().new_block(attrs, "");
+        ops.push(Op::InsertBlock { after: i.checked_sub(1).map(|j| now.blocks()[j].id.clone()), block: nb });
+    }
+    ops.extend(now.set_page_break_op(&at.block, true)?);
+    Ok((commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)?, None))
+}
+
+/// Removes the page break before a paragraph (the first paragraph for a table).
+pub fn remove_page_break(session: &mut Session, sel: &Selection, id: &BlockId, now_ms: u64) -> Result<Selection, ModelError> {
+    let ops = Vec::from_iter(session.doc().set_page_break_op(id, false)?);
+    commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
 /// BackSpace.
@@ -987,6 +1120,9 @@ pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<
     // At the start of a block: a list item goes back to body text; otherwise join with the preceding block
     let i = doc.index_of(&p.block).ok_or(ModelError::NoBlock(p.block.clone()))?;
     let b = doc.blocks()[i].clone();
+    if doc.page_break_at(i) {
+        return remove_page_break(session, sel, &b.id, now_ms);
+    }
     if matches!(b.kind(), BlockKind::ListItem { .. }) {
         let mut a = b.attrs.clone();
         a.kind = BlockKind::Paragraph;
@@ -1056,6 +1192,9 @@ pub fn delete_forward(
     let Some(next) = doc.blocks().get(i + 1).cloned() else {
         return Ok(sel.clone());
     };
+    if doc.page_break_at(i + 1) {
+        return remove_page_break(session, sel, &next.id, now_ms);
+    }
     if !joinable(&b, &next) {
         // If the next one is a picture, select it before deleting
         if next.picture().is_some() && !b.is_empty() && b.kind().cell().is_none() {
@@ -1064,8 +1203,9 @@ pub fn delete_forward(
         if b.kind().cell().is_some() || !b.is_empty() {
             return Ok(sel.clone());
         }
-        // An empty paragraph right before a table can be deleted
-        let ops = vec![doc.delete_block_op(&b.id)?];
+        // The empty paragraph just before a table can be deleted. Its page break is handed to the table
+        let mut ops = vec![doc.delete_block_op(&b.id)?];
+        doc.keep_page_breaks(&mut ops)?;
         return commit(session, sel, ops, Selection::caret(Position::new(next.id.clone(), 0)), Coalesce::Never, now_ms);
     }
     let ops = merge_ops(doc, &b, &next)?;

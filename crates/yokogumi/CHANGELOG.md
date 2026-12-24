@@ -2,6 +2,7 @@
 
 ## 0.3.1 (unreleased)
 
+- The next item can start on a new page (`Flow::PageBreak`)
 - Tabs are laid out as a space of 2 characters (box symbols for a character missing from the font used to appear)
 - Glyphs of the same characters and words are not looked up again (the result is the same, and long documents are laid out about 3 times faster)
 

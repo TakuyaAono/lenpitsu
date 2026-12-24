@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use pw_core::proposal::PAGE_BREAK_TAG;
 use pw_core::{AiPolicy, Edit, EditKind, EditState, Proposal, ProposalStatus, Submitted};
 use pw_model::{Block, BlockId, BlockKind, Document, Mode, text};
 use schemars::JsonSchema;
@@ -158,7 +159,8 @@ pub struct SearchParams {
 pub struct EditParam {
     /// ID of the target block (the `[ID]` in get_outline / read_range).
     pub target_id: String,
-    /// `replace` (replace the block's text), `insert_after` (insert new blocks after it) or `delete` (delete the block).
+    /// `replace` (replace the block's text), `insert_after` (insert new blocks after it), `delete` (delete the block) or
+    /// `page_break` (add or remove the page break before the block; the text does not change).
     pub op: String,
     /// Text for replace / insert_after. A newline separates paragraphs. A line starting with `# ` to `###### ` is a heading,
     /// `- ` a bullet item and `1. ` a numbered item. If a paragraph's own text starts with one of these marks,
@@ -174,6 +176,12 @@ pub struct EditParam {
     /// Keep the formulas and readings that read_range returned unless you mean to change them. No markup for bold etc.
     #[serde(default)]
     pub text: String,
+    /// Page breaks. A block marked <page-break> after its [ID] starts on a new page. With op `page_break`, true adds a page break before
+    /// the target block and false removes it (required). With `insert_after`, true starts the inserted text on a new page.
+    /// `replace` keeps the page break, and `delete` leaves it to the next block. Never write <page-break> in text.
+    /// A table cannot be split: a page break on a cell goes before the whole table.
+    #[serde(default)]
+    pub page_break: Option<bool>,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -389,6 +397,12 @@ fn block_note(b: &Block) -> String {
     b.kind().cell().map(|_| format!(" <{}>", kind_name(b.kind()))).unwrap_or_default()
 }
 
+/// The `[ID]` of paragraph `i`, and the mark for a page break before it.
+fn place_tag(d: &Document, i: usize) -> String {
+    let tag = id_tag(&d.blocks()[i]);
+    if d.page_break_at(i) { format!("{tag} {PAGE_BREAK_TAG}") } else { tag }
+}
+
 fn id_tag(b: &Block) -> String {
     if b.attrs.protected {
         format!("[{} protected]", b.id)
@@ -408,7 +422,7 @@ fn outline(d: &Document, doc_id: &str, nonce: &str) -> String {
         d.blocks().len(),
         total_chars(d)
     );
-    s.push_str("Each line: [ID] kind length \"beginning\". Blocks under a heading are indented. [ID protected] cannot be rewritten by the AI\n");
+    s.push_str("Each line: [ID] kind length \"beginning\". Blocks under a heading are indented. [ID protected] cannot be rewritten by the AI. [ID] <page-break> starts on a new page\n");
     let mut body = String::new();
     let mut level = 0u8;
     for (i, b) in d.blocks().iter().enumerate() {
@@ -434,7 +448,7 @@ fn outline(d: &Document, doc_id: &str, nonce: &str) -> String {
             body,
             "{}{} {} {} chars \"{head}{more}\"",
             "  ".repeat(indent as usize),
-            id_tag(b),
+            place_tag(d, i),
             kind_name(b.kind()),
             b.len()
         );
@@ -478,7 +492,7 @@ fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<(String,
         let _ = writeln!(
             body,
             "{}{} {}",
-            id_tag(b),
+            place_tag(d, from + i),
             block_note(b),
             pw_core::proposal::format_line(b.kind(), &b.source())
         );
@@ -574,9 +588,10 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, Fail> {
                 "replace" => EditKind::Replace,
                 "insert_after" => EditKind::InsertAfter,
                 "delete" => EditKind::Delete,
+                "page_break" => EditKind::PageBreak,
                 o => {
                     return Err(Fail::bad(format!(
-                        "edit {}: op \"{o}\" is not allowed (use replace, insert_after or delete)",
+                        "edit {}: op \"{o}\" is not allowed (use replace, insert_after, delete or page_break)",
                         i + 1
                     )));
                 }
@@ -596,7 +611,14 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, Fail> {
             if kind == EditKind::InsertAfter && e.text.is_empty() {
                 return Err(Fail::bad(format!("edit {}: insert_after has no text", i + 1)));
             }
-            Ok(Edit::block(target, kind, e.text.replace("\r\n", "\n")))
+            if kind == EditKind::PageBreak {
+                let on = e.page_break.ok_or_else(|| Fail::bad(format!("edit {}: page_break needs page_break: true (add) or false (remove)", i + 1)))?;
+                return Ok(Edit::page_break(target, on));
+            }
+            if e.page_break == Some(true) && kind != EditKind::InsertAfter {
+                return Err(Fail::bad(format!("edit {}: page_break: true works only with op page_break or insert_after", i + 1)));
+            }
+            Ok(Edit { page_break: e.page_break == Some(true), ..Edit::block(target, kind, e.text.replace("\r\n", "\n")) })
         })
         .collect()
 }
@@ -612,10 +634,14 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams, nonce: &str
         let line = match e.kind {
             EditKind::Delete => format!("edit {}: delete [{target}]", i + 1),
             EditKind::InsertAfter => format!(
-                "edit {}: insert {} block(s) after [{target}]",
+                "edit {}: insert {} block(s) after [{target}]{}",
                 i + 1,
-                e.text.split('\n').count()
+                e.text.split('\n').count(),
+                if e.page_break { ", starting on a new page" } else { "" }
             ),
+            EditKind::PageBreak => {
+                format!("edit {}: {} the page break before [{target}]", i + 1, if e.page_break { "add" } else { "remove" })
+            }
             EditKind::Replace => {
                 let (kind, first, _) = pw_core::proposal::split_replace(b.attrs.kind, &e.text);
                 let df = ja_diff::diff(&b.source(), first);
@@ -845,6 +871,31 @@ pub(crate) mod tests {
         ])
     }
 
+    /// A page break is seen as a mark after the `[ID]`, and page_break adds or removes it.
+    #[test]
+    fn page_breaks_are_shown_and_proposed() {
+        let mut h = sample();
+        h.policy = AiPolicy::Auto;
+        let id = h.id(3);
+        let go = |h: &mut TestHost, op: &str, text: &str, page_break| {
+            let edits = vec![EditParam { target_id: id.clone(), op: op.into(), text: text.into(), page_break }];
+            let base_rev = h.session.doc().rev();
+            run(h, "c#1", &Request::ProposeEdit(ProposeEditParams { doc_id: "doc-1".into(), base_rev, edits, summary: "s".into(), reason: String::new() }), "n")
+        };
+        assert!(go(&mut h, "page_break", "", None).unwrap_err().contains("needs page_break"));
+        assert!(go(&mut h, "replace", "x", Some(true)).unwrap_err().contains("works only with"));
+        assert!(go(&mut h, "replace", "<page-break> 次の節", None).unwrap_err().contains("op: page_break"));
+        assert!(go(&mut h, "page_break", "", Some(true)).unwrap().contains(&format!("add the page break before [{id}]")));
+        let read = run(&mut h, "c#1", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: Some(id.clone()), to_id: None, max_chars: None }), "n").unwrap();
+        assert!(read.contains(&format!("[{id}] <page-break> ## 次の節")), "{read}");
+        let outline = run(&mut h, "c#1", &Request::GetOutline(DocParams { doc_id: "doc-1".into() }), "n").unwrap();
+        assert!(outline.contains(&format!("[{id}] <page-break> heading2")), "{outline}");
+        go(&mut h, "page_break", "", Some(false)).unwrap();
+        assert!(!h.session.doc().page_break_at(3));
+        assert!(go(&mut h, "insert_after", "足した段落", Some(true)).unwrap().contains("starting on a new page"));
+        assert!(h.session.doc().page_break_at(4));
+    }
+
     /// For a picture, only the kind, width and description are shown. The file name and the data are not
     /// passed.
     #[test]
@@ -857,7 +908,7 @@ pub(crate) mod tests {
         d.apply(Transaction { ops: vec![Op::InsertBlock { after: None, block: b }], ..Transaction::user() }).unwrap();
         let s = run(&mut h, "c", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: None, to_id: None, max_chars: None }), "N").unwrap();
         assert!(s.contains(&format!("[{id}] <picture, width 45.5%, description follows> 窓の絵")) && !s.contains("ひみつ"), "{s}");
-        let edits = vec![EditParam { op: "delete".into(), target_id: id.to_string(), text: String::new() }];
+        let edits = vec![EditParam { op: "delete".into(), target_id: id.to_string(), text: String::new(), page_break: None }];
         let p = ProposeEditParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), edits, summary: String::new(), reason: String::new() };
         let e = run(&mut h, "c", &Request::ProposeEdit(p), "N").unwrap_err();
         assert!(e.contains("is a picture"), "{e}");
@@ -896,7 +947,7 @@ pub(crate) mod tests {
         let p = ProposeEditParams {
             doc_id: "doc-1".into(),
             base_rev: 1,
-            edits: vec![EditParam { target_id: h.id(1), op: "replace".into(), text: "今日は雨です。".into() }],
+            edits: vec![EditParam { target_id: h.id(1), op: "replace".into(), text: "今日は雨です。".into(), page_break: None }],
             summary: String::new(),
             reason: String::new(),
         };
@@ -1085,8 +1136,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: target.clone(),
                     op: "replace".into(),
-                    text: "今日は雨です。".into(),
-                }],
+                    text: "今日は雨です。".into(), page_break: None }],
                 summary: "天気".into(),
                 reason: String::new(),
             }),
@@ -1127,8 +1177,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: target,
                     op: "insert_after".into(),
-                    text: "## 追記\n本文".into(),
-                }],
+                    text: "## 追記\n本文".into(), page_break: None }],
                 summary: String::new(),
                 reason: String::new(),
             }),
@@ -1151,8 +1200,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: id,
                     op: op.into(),
-                    text: "x".into(),
-                }],
+                    text: "x".into(), page_break: None }],
                 summary: String::new(),
                 reason: String::new(),
             })

@@ -17,6 +17,7 @@ use pw_model::{
 mod a11y;
 mod genko;
 mod inline;
+mod page_break;
 mod picture;
 mod suggest;
 
@@ -221,6 +222,12 @@ pub struct Canvas {
     cache: HashMap<BlockId, Cached>,
     geom: Vec<Geom>,
     tables: Vec<TableGeom>,
+    /// Bands of page breaks (the paragraph after each, and text coordinates).
+    bands: Vec<(BlockId, Rect)>,
+    /// The selected page break, and the page break whose "Remove" was pressed (both as the paragraph after
+    /// it).
+    picked_break: Option<BlockId>,
+    drop_break: Option<BlockId>,
     /// Origin of the text (screen coordinates).
     origin: Pos2,
     zoom: f32,
@@ -336,6 +343,9 @@ impl Canvas {
             cache: HashMap::new(),
             geom: Vec::new(),
             tables: Vec::new(),
+            bands: Vec::new(),
+            picked_break: None,
+            drop_break: None,
             origin: Pos2::ZERO,
             zoom: 1.0,
             sel: Selection::caret(Position::new(first, 0)),
@@ -382,6 +392,7 @@ impl Canvas {
     /// Sets the selection (positions outside the document are brought inside).
     pub fn set_selection(&mut self, doc: &Document, sel: Selection) {
         self.sel = edit::clamp_sel(doc, &sel);
+        self.picked_break = None;
         self.pending_marks = None;
         self.preferred_x = None;
         self.sheets.moved();
@@ -568,6 +579,7 @@ impl Canvas {
         self.begin_pictures(ui.ctx());
         let was = std::mem::replace(&mut self.view, ui.available_rect_before_wrap());
         self.sel = edit::clamp_sel(session.doc(), &self.sel);
+        self.check_picked_break(session.doc());
         let avail = ui.available_size();
         self.viewport_h = avail.y;
         let z = self.zoom;
@@ -673,7 +685,12 @@ impl Canvas {
                 } else {
                     self.paint(ui, session.doc(), rect, vp, column_w, side);
                     self.paint_drop(ui, session.doc(), side + pad, text_w);
+                    self.paint_bands(ui, session.doc(), rect.min.to_vec2(), vp);
                     out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
+                }
+                if let Some(id) = self.drop_break.take() {
+                    out.changed |= self.remove_break(session, &id, now_ms);
+                    ui.ctx().request_repaint();
                 }
                 resp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pw_i18n::tr("canvas-name"))
@@ -745,23 +762,25 @@ impl Canvas {
         let mut y = pad;
         self.geom.clear();
         self.tables.clear();
+        self.bands.clear();
         self.picture_geoms.clear();
         let mut in_table = 0;
         for (i, b) in doc.blocks().iter().enumerate() {
             if i < in_table {
                 continue;
             }
+            if self.break_look(doc, i).is_some() {
+                let h = page_break::BAND * z;
+                self.bands.push((b.id.clone(), Rect::from_min_size(pos2(side + pad, y), vec2(text_w, h))));
+                y += h;
+            }
+            // The card for a page break proposal goes just below the band (before the paragraph)
+            y = self.place_ghosts(y, side + pad, text_w, |s| s.page_break.is_some() && s.block == b.id);
             if let Some(r) = table_range(doc.blocks(), i) {
                 in_table = r.end;
                 y = self.place_table(doc, r.clone(), side + pad, y + TABLE_GAP * z, text_w) + TABLE_GAP * z;
                 // Proposals for paragraphs in a table are gathered below the table
-                for gh in &mut self.ghosts {
-                    if doc.blocks()[r.clone()].iter().any(|b| self.suggestions[gh.index].block == b.id) {
-                        let h = gh.height();
-                        gh.rect = Rect::from_min_size(pos2(side + pad, y), vec2(text_w, h));
-                        y += h + suggest::GAP;
-                    }
-                }
+                y = self.place_ghosts(y, side + pad, text_w, |s| s.page_break.is_none() && doc.blocks()[r.clone()].iter().any(|b| s.block == b.id));
                 continue;
             }
             let st = block_style(b.kind());
@@ -782,12 +801,18 @@ impl Canvas {
             y = geom.top + geom.height + st.space_after * z;
             self.geom.push(geom);
             // Insert the frames of proposals for this paragraph below it
-            for gh in &mut self.ghosts {
-                if self.suggestions[gh.index].block == b.id {
-                    let h = gh.height();
-                    gh.rect = Rect::from_min_size(pos2(side + pad, y), vec2(text_w, h));
-                    y += h + suggest::GAP;
-                }
+            y = self.place_ghosts(y, side + pad, text_w, |s| s.page_break.is_none() && s.block == b.id);
+        }
+        y
+    }
+
+    /// Lines up the cards of the proposals that `pick` chose, downward from `y`. Returns the bottom.
+    fn place_ghosts(&mut self, mut y: f32, x: f32, width: f32, pick: impl Fn(&Suggestion) -> bool) -> f32 {
+        for gh in &mut self.ghosts {
+            if pick(&self.suggestions[gh.index]) {
+                let h = gh.height();
+                gh.rect = Rect::from_min_size(pos2(x, y), vec2(width, h));
+                y += h + suggest::GAP;
             }
         }
         y
@@ -1003,7 +1028,12 @@ impl Canvas {
     }
 
     /// The position closest to a point in text coordinates.
-    fn hit(&self, doc: &Document, p: Pos2) -> Option<Position> {
+    fn hit(&self, doc: &Document, mut p: Pos2) -> Option<Position> {
+        // Over the band of a page break counts as the height of the start of the paragraph after it (the 1st
+        // row for a table)
+        if let Some(g) = self.bands.iter().find(|b| b.1.y_range().contains(p.y)).and_then(|b| self.geom_of(&b.0)) {
+            p.y = g.top + 1.0;
+        }
         let table = self.tables.iter().find(|t| t.rect.y_range().contains(p.y));
         let g = match table {
             // Within the height of a table, the closest cell (even on a rule, one is chosen)
@@ -1074,6 +1104,9 @@ impl Canvas {
         let origin = self.origin.to_vec2();
         let to_content = |p: Pos2| p - origin;
         let shift = ui.input(|i| i.modifiers.shift);
+        if resp.drag_started() || resp.clicked() {
+            self.picked_break = None;
+        }
         if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
             // A drag is recognized only after some movement, so start the selection from where the button was
             // pressed, not from the current position
@@ -1150,6 +1183,7 @@ impl Canvas {
                     if t.chars().all(|c| c.is_control()) {
                         continue;
                     }
+                    self.picked_break = None;
                     let marks = self.typing_marks(session.doc());
                     if let Ok(s) = self.type_text(session, &self.sel, &t, &marks, now_ms) {
                         self.after_edit(s);
@@ -1231,8 +1265,17 @@ impl Canvas {
         !self.sel.is_caret() || self.selected_picture(doc).is_some()
     }
 
+    /// Removes a page break. The caret does not move, and the view does not scroll.
+    fn remove_break(&mut self, session: &mut Session, id: &BlockId, now_ms: u64) -> bool {
+        self.picked_break = None;
+        let Ok(s) = edit::remove_page_break(session, &self.sel, id, now_ms) else { return false };
+        self.sel = s;
+        true
+    }
+
     fn after_edit(&mut self, s: Selection) {
         self.sel = s;
+        self.picked_break = None;
         self.sheets.moved();
         self.pending_marks = None;
         self.preferred_x = None;
@@ -1247,6 +1290,14 @@ impl Canvas {
         now_ms: u64,
     ) -> bool {
         use egui::Key as K;
+        if let Some(id) = self.picked_break.take() {
+            match key {
+                K::Backspace | K::Delete => return self.remove_break(session, &id, now_ms),
+                // Only deselects
+                K::Escape | K::ArrowLeft | K::ArrowRight | K::ArrowUp | K::ArrowDown => return false,
+                _ => {}
+            }
+        }
         let doc = session.doc();
         let ext = m.shift;
         let word = m.command;
@@ -1522,6 +1573,9 @@ impl Canvas {
                 painter.rect_stroke(r, 0.0, Stroke::new(1.0, TABLE_RULE), egui::StrokeKind::Middle);
             }
         }
+        if !self.sel.is_caret() {
+            self.paint_band_selection(&painter, doc, o, i_s..=i_e);
+        }
         let ends = self.sel.clone();
         self.paint_pictures(ui, doc, vp, |id| !ends.is_caret() && doc.index_of(id).is_some_and(|i| (i_s..=i_e).contains(&i)));
         let mut numbering: Vec<u32> = Vec::new();
@@ -1652,7 +1706,7 @@ impl Canvas {
             self.caret_rect = Some(r);
             let t = ui.input(|i| i.time);
             let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(|b| b.picture().is_some());
-            if self.focused && !on_picture && (t * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(&painter, doc) {
+            if self.focused && self.picked_break.is_none() && !on_picture && (t * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(&painter, doc) {
                 painter.rect_filled(
                     Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
                     0.0,

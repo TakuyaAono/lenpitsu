@@ -160,6 +160,27 @@ fn pages_can_be_taken_one_by_one() {
     assert_eq!(some, all[..3]);
 }
 
+/// Always moves on by one page at a page break. No blank page is added even if the previous page was exactly
+/// full.
+#[test]
+fn a_page_break_starts_one_new_page() {
+    let Some(fonts) = font() else { return };
+    let line = || Flow::Paragraph(plain("一行の文。"));
+    let page = yokogumi::PageSpec { width: 200.0, height: 100.0, margin_top: 10.0, margin_bottom: 10.0, margin_left: 10.0, margin_right: 10.0 };
+    let pages = |flow: Vec<Flow>| yokogumi::layout_flow(&fonts, &flow, &page, &Options::default()).iter().map(|p| p.runs.len()).collect::<Vec<_>>();
+    let full = pages((0..30).map(|_| line()).collect())[0];
+    for n in [1, full - 1, full] {
+        let mut flow: Vec<Flow> = (0..n).map(|_| line()).collect();
+        flow.extend([Flow::PageBreak, line(), Flow::PageBreak, Flow::Paragraph(plain("")), Flow::PageBreak, line()]);
+        assert_eq!(pages(flow), [n, 1, 0, 1], "{n} 行のあと");
+    }
+    // A heading stays on the previous page if a page break follows
+    let head = Flow::Paragraph(Paragraph { style: ParaStyle { keep_with_next: true, ..plain("").style }, ..plain("見出し") });
+    let mut flow: Vec<Flow> = (0..full - 1).map(|_| line()).collect();
+    flow.extend([head, Flow::PageBreak, line()]);
+    assert_eq!(pages(flow), [full, 1]);
+}
+
 /// Tabs become a space of 2 characters, not box symbols.
 #[test]
 fn a_tab_is_a_wide_space() {

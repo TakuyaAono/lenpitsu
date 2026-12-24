@@ -72,7 +72,13 @@ pub fn insert_table(
     let need_para = !replace && next_kind.is_none_or(|k| k.cell().is_some());
     let table = doc.next_table();
     let mut first = None;
-    for b in table_blocks(session.doc_for_ops(), table, rows, cols, header) {
+    if replace {
+        // The page break of the empty paragraph that is replaced goes before the table
+        ops.extend(doc.set_page_break_op(&here.id, false)?);
+    }
+    let break_before = replace && doc.page_break_at(last);
+    for mut b in table_blocks(session.doc_for_ops(), table, rows, cols, header) {
+        b.attrs.break_before = break_before && first.is_none();
         first.get_or_insert_with(|| b.id.clone());
         let id = b.id.clone();
         ops.push(Op::InsertBlock { after: prev, block: b });
@@ -106,6 +112,7 @@ pub fn apply(session: &mut Session, sel: &Selection, op: TableOp, now_ms: u64) -
                 .iter()
                 .map(|b| Op::DeleteBlock { after: before.clone(), block: b.clone() })
                 .collect();
+            doc.keep_page_breaks(&mut ops)?;
             let next = doc.blocks().get(range.end).filter(|b| b.kind().cell().is_none());
             let at = match (next, range.start.checked_sub(1).map(|j| &doc.blocks()[j])) {
                 (Some(n), _) => Position::new(n.id.clone(), 0),
@@ -219,6 +226,7 @@ fn insert_line(
         }
         ops.push(Op::InsertBlock { after, block: b });
     }
+    session.doc().keep_page_breaks(&mut ops)?;
     let after = first.map_or_else(|| sel.clone(), |id| Selection::caret(Position::new(id, 0)));
     commit(session, sel, ops, after, Coalesce::Never, now_ms)
 }
@@ -272,6 +280,7 @@ fn delete_line(
     };
     let mut ops = change_cells(doc, range, shrink)?;
     ops.extend(sort_cells(doc, range.start, &ops)?);
+    doc.keep_page_breaks(&mut ops)?;
     // The cursor goes to the cell that moved into the deleted place (or else to the one before it)
     let want = if row { (at, here.col) } else { (here.row, at) };
     let left: Vec<(Cell, &Block)> = doc.blocks()[range.clone()]

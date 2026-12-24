@@ -22,9 +22,21 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
     let mut lists: Vec<(usize, u32, bool)> = Vec::new();
     let mut in_list = false;
     let mut in_table = 0;
+    // Markdown has no page breaks, so they are kept as HTML
+    let page = |out: &mut String, indent: usize| {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str(&" ".repeat(indent));
+        out.push_str("<div style=\"page-break-before: always\"></div>\n");
+    };
     for (i, b) in doc.blocks().iter().enumerate() {
         if i < in_table {
             continue;
+        }
+        let breaks = doc.page_break_at(i);
+        if breaks && !matches!(b.kind(), BlockKind::ListItem { .. }) {
+            page(&mut out, 0);
         }
         if let Some(r) = table_range(doc.blocks(), i) {
             in_table = r.end;
@@ -50,7 +62,10 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
             top.1 += 1;
             let marker = if ordered { format!("{}. ", top.1) } else { "- ".to_string() };
             top.0 = marker.len();
-            if !in_list && !out.is_empty() {
+            if breaks {
+                page(&mut out, indent);
+            }
+            if (breaks || !in_list) && !out.is_empty() {
                 out.push('\n');
             }
             out.push_str(&" ".repeat(indent));
@@ -241,6 +256,19 @@ mod tests {
             write(&d, "images"),
             "| 月 | 数 |\n| --- | ---: |\n| a\\|b<br>c | 12 |\n\n|  |  |\n| --- | --- |\n| あ |  |\n"
         );
+    }
+
+    #[test]
+    fn page_breaks() {
+        let li = BlockKind::ListItem { ordered: true, depth: 0 };
+        let mut d = doc(vec![(BlockKind::Paragraph, "一", vec![]), (BlockKind::Heading(2), "二", vec![]), (li, "三", vec![]), (li, "四", vec![])]);
+        for i in [1, 3] {
+            let id = d.blocks()[i].id.clone();
+            let op = d.set_page_break_op(&id, true).unwrap().unwrap();
+            d.apply(pw_model::Transaction { ops: vec![op], ..pw_model::Transaction::user() }).unwrap();
+        }
+        let b = "<div style=\"page-break-before: always\"></div>\n\n";
+        assert_eq!(write(&d, "images"), format!("一\n\n{b}## 二\n\n1. 三\n\n{b}2. 四\n"));
     }
 
     #[test]

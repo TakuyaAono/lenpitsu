@@ -1,10 +1,11 @@
 //! Converts between the XHTML of the reflowable version (manuscript) and the document model.
 //!
 //! Writing: splits into chapter files at each level 1 heading. A block is one element (`h1` to `h6`, `p`,
-//! `li` of `ul`/`ol`, `td`/`th` of tables), with the block ID as `id` and the style name as `class`. Marks
-//! are `strong`, `em`, `u`, `s`, `sup`, `sub` and `a`; the font is `font-family` on a `span`, furigana is
-//! `ruby`, and math is `math` (the original LaTeX is kept in `annotation`). Reading: reads the elements
-//! above, and keeps only the text inside unknown elements. Math without a LaTeX annotation cannot be read.
+//! `li` of `ul`/`ol`, `td`/`th` of tables), with the block ID as `id` and the style name as `class`. If the
+//! page breaks before it, `pw-break` is added to `class` (on `table` for tables). Marks are `strong`, `em`,
+//! `u`, `s`, `sup`, `sub` and `a`; the font is `font-family` on a `span`, furigana is `ruby`, and math is
+//! `math` (the original LaTeX is kept in `annotation`). Reading: reads the elements above, and keeps only the
+//! text inside unknown elements. Math without a LaTeX annotation cannot be read.
 
 use std::collections::HashSet;
 
@@ -35,10 +36,13 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
         }
         groups.last_mut().expect("直前に足した").push(b);
     }
+    let mut from = 0;
     groups
         .iter()
         .enumerate()
         .map(|(i, g)| {
+            let first = from;
+            from += g.len();
             let label = g
                 .iter()
                 .find(|b| matches!(b.kind(), BlockKind::Heading(_)) && !b.is_empty())
@@ -46,15 +50,18 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
                 .unwrap_or_else(|| title.to_string());
             Chapter {
                 href: format!("text/ch-{:03}.xhtml", i + 1),
-                xhtml: chapter_xhtml(doc, &label, g, &images),
+                xhtml: chapter_xhtml(doc, &label, g, first, &images),
                 label,
             }
         })
         .collect()
 }
 
-/// XHTML of a chapter.
-fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], images: &Images) -> String {
+/// Class put on elements with a page break before them.
+pub(crate) const BREAK: &str = "pw-break";
+
+/// XHTML of a chapter. `from` is the number of its first block in the document.
+fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, images: &Images) -> String {
     let lang = if doc.meta.language.is_empty() { "ja" } else { doc.meta.language.as_str() };
     let mut s = String::new();
     s.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n");
@@ -83,7 +90,8 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], images: &Images
         if i < in_table {
             continue;
         }
-        let attrs = block_attrs(b);
+        let page = doc.page_break_at(from + i);
+        let attrs = attrs_with(b, page);
         match b.kind() {
             BlockKind::ListItem { ordered, depth } => {
                 let d = depth as usize;
@@ -127,7 +135,7 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], images: &Images
                 let same = |b: &&Block| b.kind().cell().is_some_and(|x| x.table == c.table);
                 let part: Vec<Block> = blocks[i..].iter().copied().take_while(same).cloned().collect();
                 in_table = i + part.len();
-                table(&mut s, &part);
+                table(&mut s, &part, page);
             }
             BlockKind::Heading(l) => {
                 close_all(&mut s, &mut lists);
@@ -162,7 +170,7 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], images: &Images
 
 /// One table. A cell with one paragraph is written directly in `td` or `th`; with 2 or more, `p` elements go
 /// inside.
-fn table(s: &mut String, blocks: &[Block]) {
+fn table(s: &mut String, blocks: &[Block], page: bool) {
     let grid = Grid::of(blocks);
     let numeric = grid.numeric_cols(blocks);
     let plain_row = |r: u16| grid.cells.iter().any(|c| c.cell.row == r && !c.cell.header);
@@ -172,7 +180,7 @@ fn table(s: &mut String, blocks: &[Block]) {
     while grid.cells.iter().any(|c| c.cell.row < head && c.cell.row + c.cell.rows > head) {
         head -= 1;
     }
-    s.push_str("<table>\n");
+    s.push_str(&if page { format!("<table class=\"{BREAK}\">\n") } else { "<table>\n".into() });
     let mut cells = grid.cells.iter().peekable();
     for r in 0..grid.rows {
         if r == 0 {
@@ -215,9 +223,19 @@ fn table(s: &mut String, blocks: &[Block]) {
 }
 
 fn block_attrs(b: &Block) -> String {
+    attrs_with(b, false)
+}
+
+/// If `page`, also adds the mark that breaks the page before it.
+fn attrs_with(b: &Block, page: bool) -> String {
     let mut a = format!(" id=\"{}\"", escape(b.id.as_str()));
-    if let Some(c) = &b.attrs.style {
-        a.push_str(&format!(" class=\"{}\"", escape(c)));
+    let class = match (page, &b.attrs.style) {
+        (true, Some(c)) => format!("{BREAK} {c}"),
+        (true, None) => BREAK.into(),
+        (false, c) => c.clone().unwrap_or_default(),
+    };
+    if !class.is_empty() {
+        a.push_str(&format!(" class=\"{}\"", escape(&class)));
     }
     a
 }
@@ -450,6 +468,29 @@ fn css_value(style: &str, name: &str) -> Option<String> {
     })
 }
 
+/// Page breaks before and after, written directly on the element.
+fn page_breaks(e: &BytesStart) -> (bool, bool) {
+    let style = attr(e, "style").unwrap_or_default();
+    let on = |side: &str| {
+        let value = css_value(&style, &format!("break-{side}")).or_else(|| css_value(&style, &format!("page-break-{side}")));
+        value.is_some_and(|v| {
+            let v = v.trim_end_matches("!important").trim().to_ascii_lowercase();
+            ["page", "always", "left", "right", "recto", "verso"].contains(&v.as_str())
+        })
+    };
+    (on("before") || attr(e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == BREAK)), on("after"))
+}
+
+/// The style name in `class` (without the page break mark).
+fn style_class(e: &BytesStart) -> Option<String> {
+    let c = attr(e, "class")?;
+    if !c.contains(BREAK) {
+        return Some(c);
+    }
+    let c: Vec<&str> = c.split_whitespace().filter(|c| *c != BREAK).collect();
+    (!c.is_empty()).then(|| c.join(" "))
+}
+
 /// The open `figure`.
 struct Figure {
     id: Option<String>,
@@ -651,6 +692,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     let mut capture: Option<Capture> = None;
     let mut in_body = false;
     let mut figure: Option<Figure> = None;
+    // Blocks with a page break before them (numbers in `out`), and whether the page breaks after the open
+    // elements
+    let mut breaks: Vec<usize> = Vec::new();
+    let mut after: Vec<bool> = Vec::new();
     loop {
         let ev = r.read_event().map_err(|e| pw_i18n::t!("export-xhtml-unreadable", error = e.to_string()))?;
         match ev {
@@ -675,6 +720,8 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 if !in_body {
                     continue;
                 }
+                let page = if table.is_some() { (false, false) } else { page_breaks(&e) };
+                after.push(page.1);
                 match name.as_str() {
                     // A paragraph in a list item becomes the text of the item. From the 2nd on, it is
                     // appended
@@ -682,7 +729,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         let b = cur.as_mut().expect("確かめた");
                         if b.text.trim().is_empty() {
                             b.id = b.id.take().or_else(|| attr(&e, "id"));
-                            b.class = b.class.take().or_else(|| attr(&e, "class"));
+                            b.class = b.class.take().or_else(|| style_class(&e));
                         } else {
                             push_unique(&mut notes.flattened, "p");
                             push_text(b, "\n");
@@ -703,7 +750,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             },
                             h => BlockKind::Heading(h[1..].parse().unwrap_or(1)),
                         };
-                        let class = attr(&e, "class");
+                        let class = style_class(&e);
                         if class.as_deref() == Some("pw-wrap") {
                             continue;
                         }
@@ -760,7 +807,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     "figure" if table.is_none() => {
                         finish(&mut cur, out, ids, &mut taken, exact);
-                        figure = Some(Figure { id: attr(&e, "id"), class: attr(&e, "class"), style: attr(&e, "style").unwrap_or_default() });
+                        figure = Some(Figure { id: attr(&e, "id"), class: style_class(&e), style: attr(&e, "style").unwrap_or_default() });
                     }
                     "figcaption" if table.is_none() => {
                         // A figure caption becomes a paragraph after (or before) the picture
@@ -806,6 +853,12 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                 }
+                if skip > 0 {
+                    // The ends of elements whose contents are skipped are not counted
+                    after.pop();
+                } else if page.0 && cur.as_ref().is_none_or(|b| b.text.is_empty()) {
+                    breaks.push(out.len());
+                }
             }
             Event::End(e) => {
                 let name = e.local_name().as_ref().to_string();
@@ -844,6 +897,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     continue;
                 }
+                let page = after.pop().unwrap_or(false);
                 match name.as_str() {
                     // The end of a paragraph in an item does not close the item
                     "p" if cur.as_ref().is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. })) => {}
@@ -924,6 +978,9 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                 }
+                if page && cur.is_none() && table.is_none() {
+                    breaks.push(out.len());
+                }
             }
             Event::Empty(e) => {
                 let name = local(&e);
@@ -950,6 +1007,9 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 if skip == 0 && name == "br" && let Some(b) = &mut cur {
                     b.push(' ');
                     push_unique(&mut notes.flattened, "br");
+                }
+                if skip == 0 && in_body && table.is_none() && cur.is_none() && page_breaks(&e) != (false, false) {
+                    breaks.push(out.len());
                 }
                 if skip == 0 && in_body && matches!(name.as_str(), "math" | "hr" | "svg") {
                     push_unique(&mut notes.skipped, &name);
@@ -1021,6 +1081,11 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
         }
     }
     finish(&mut cur, out, ids, &mut taken, exact);
+    for i in breaks {
+        if let Some(b) = out.get_mut(i) {
+            b.attrs.break_before = true;
+        }
+    }
     Ok(())
 }
 
@@ -1209,6 +1274,68 @@ mod tests {
             read_chapter(&c.xhtml, &mut out, &mut ids, &mut notes, true).unwrap();
         }
         (out, notes)
+    }
+
+    /// Page breaks: writes and reads them on paragraphs, headings, lists, tables, pictures and the start of
+    /// chapters.
+    #[test]
+    fn page_breaks_round_trip() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let item = |ordered, depth| BlockKind::ListItem { ordered, depth };
+        let mut blocks: Vec<Block> = [
+            (BlockKind::Paragraph, "最初"),
+            (BlockKind::Paragraph, "段落"),
+            (BlockKind::Heading(2), "見出し"),
+            (item(true, 0), "一"),
+            (item(true, 0), "二"),
+            (item(false, 2), "深い"),
+            (BlockKind::Paragraph, ""),
+        ]
+        .into_iter()
+        .map(|(k, t)| m.new_block(BlockAttrs::new(k), t))
+        .collect();
+        let p = Picture::new(ImageData::new("a.png", "image/png", vec![1, 2], Some((4, 2))), 600);
+        blocks.push(m.new_block(BlockAttrs::picture(p), ""));
+        let table = blocks.len();
+        blocks.extend(pw_model::table_blocks(&mut m, 1, &[vec!["左".into(), "右".into()]], 2, false));
+        blocks.push(m.new_block(BlockAttrs::new(BlockKind::Heading(1)), "次の章"));
+        for b in blocks.iter_mut() {
+            b.attrs.break_before = true;
+        }
+        blocks[1].attrs.style = Some("a b".into());
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let want: Vec<bool> = (0..d.blocks().len()).map(|i| d.page_break_at(i)).collect();
+        assert_eq!(want.iter().filter(|x| !**x).count(), 2, "最初の段落と、2 つ目のセルのほか");
+        let chs = chapters(&d, "T");
+        assert_eq!(chs.len(), 2);
+        let x = &chs[0].xhtml;
+        assert!(x.contains("class=\"pw-break a b\">段落"), "{x}");
+        assert!(x.contains("<table class=\"pw-break\">") && x.contains("\" class=\"pw-break\"><img"), "{x}");
+        assert!(!x.contains("class=\"pw-break\">最初"), "効かないものは書かない");
+        let (read, notes) = read_all(&chs);
+        assert_eq!(notes.flattened, Vec::<String>::new());
+        assert_eq!(read.iter().map(|b| b.attrs.break_before).collect::<Vec<_>>(), want);
+        assert_eq!(read[1].attrs.style.as_deref(), Some("a b"));
+        assert_eq!(read[2].attrs.style, None);
+        assert!(read[table].kind().cell().is_some());
+    }
+
+    /// In EPUB files of other software, reads only page breaks written directly on elements.
+    #[test]
+    fn page_breaks_of_other_epubs() {
+        let read = |x: &str| {
+            let mut out = Vec::new();
+            read_chapter(&format!("<html><body>{x}</body></html>"), &mut out, &mut IdGen::fixed(3), &mut ReadNotes::default(), false).unwrap();
+            out.iter().map(|b| format!("{}{}", if b.attrs.break_before { "^" } else { "" }, b.text())).collect::<Vec<_>>().join("/")
+        };
+        assert_eq!(read("<p>一</p><p style='page-break-before: always'>二</p><p style='break-before:page;'>三</p>"), "一/^二/^三");
+        assert_eq!(read("<p style='page-break-after:always'>一</p><p>二</p><p style='break-before:avoid'>三</p>"), "一/^二/三");
+        assert_eq!(read("<p>一</p><div style='break-before: right'><h2>二</h2><p>三</p></div>"), "一/^二/三");
+        assert_eq!(read("<p>一</p><div style='page-break-after: always'></div><p>二</p>"), "一/^二");
+        assert_eq!(read("<p>一</p><div style='page-break-before: always'></div><p>二</p>"), "一/^二");
+        assert_eq!(read("<p>一</p><div style='page-break-before: always'/><p>二</p>"), "一/^二");
+        assert_eq!(read("<p>一<ruby>字<rt style='break-after:page'>じ</rt></ruby></p><p>二</p>"), "一字/二");
+        assert_eq!(read("<p>一</p><table style='break-before:page'><tr><td style='break-before:page'>左</td><td style='break-before:page'>右</td></tr></table><p>二</p>"), "一/^左/右/二");
     }
 
     #[test]

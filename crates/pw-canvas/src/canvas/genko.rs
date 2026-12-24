@@ -94,6 +94,8 @@ pub(super) struct Sheets {
     paras: HashMap<BlockId, Para>,
     /// First line of each paragraph, and at the end the number of all lines.
     rows: Vec<u32>,
+    /// Number of lines, not counting those skipped by page breaks.
+    filled: u32,
     /// Document version at the time of layout, and the space available.
     rev: u64,
     avail: Vec2,
@@ -125,6 +127,7 @@ impl Sheets {
             geo: gk::geometry(PageSetup::default_for(Mode::Genko), grid),
             paras: HashMap::new(),
             rows: vec![0],
+            filled: 0,
             rev: 0,
             avail: Vec2::ZERO,
             side: EDGE,
@@ -253,7 +256,7 @@ impl Canvas {
     pub fn sheet_counts(&self, doc: &Document) -> Option<(u32, u32, u32)> {
         let s = &self.sheets;
         let at = s.on.then(|| self.spot(doc, &self.sel.focus, s.at_end)).flatten()?;
-        Some((s.total(), s.count(), at.row / s.per_sheet() + 1))
+        Some((s.filled, s.count(), at.row / s.per_sheet() + 1))
     }
 
     /// Rectangle of sheet `i` (from 0), in screen coordinates.
@@ -273,6 +276,7 @@ impl Canvas {
             if on {
                 self.geom.clear();
                 self.tables.clear();
+                self.bands.clear();
                 self.picture_geoms.clear();
                 self.ghosts.clear();
                 self.resize = None;
@@ -314,8 +318,11 @@ impl Canvas {
         });
         s.scale = s.shown * PX_MM;
         s.rows.clear();
+        s.filled = 0;
         let mut row = 0;
-        for b in doc.blocks() {
+        for (i, b) in doc.blocks().iter().enumerate() {
+            // For a page break, skips the rest of the previous sheet and starts on the next
+            row = gk::first_line(doc, i, row, &s.spec);
             s.rows.push(row);
             let now = s.paras.get(&b.id);
             let on = comp.block.as_ref() == Some(&b.id);
@@ -342,6 +349,7 @@ impl Canvas {
                 }
             }
             row += s.paras[&b.id].grid.lines;
+            s.filled += s.paras[&b.id].grid.lines;
         }
         s.rows.push(row);
         if s.paras.len() != doc.blocks().len() {
@@ -412,7 +420,7 @@ impl Canvas {
     }
 
     /// Lines through characters to delete, lines where something is added, and tags above the lines.
-    fn paint_marks(&mut self, ui: &Ui, doc: &Document, blocks: Range<usize>, o: Vec2, vp: Rect) {
+    fn paint_marks(&mut self, ui: &mut Ui, doc: &Document, blocks: Range<usize>, o: Vec2, vp: Rect) {
         let painter = ui.painter_at(ui.clip_rect());
         let shown = |r: &Rect| r.bottom() >= vp.top() && r.top() <= vp.bottom();
         // Range of numbers for each paragraph
@@ -434,6 +442,17 @@ impl Canvas {
                     let r = Rect::from_min_size(pos2(c.x, c.y - 1.5), vec2(self.sheets.cell(), 3.0));
                     painter.rect_filled(r.translate(o), 0.0, INSERT_GREEN);
                 }
+            }
+        }
+        // Tag of a page break. Placed to the right of the "Suggestion", "Table" or "Picture" tag if there is
+        // one
+        for i in blocks.clone() {
+            let Some(look) = self.break_look(doc, i) else { continue };
+            let b = &doc.blocks()[i];
+            let beside = tags.iter().any(|t| t.0 == i) || b.kind().cell().is_some() || b.picture().is_some();
+            let square = self.sheets.slot_rect(self.sheets.rows[i], 0);
+            if shown(&square.expand(40.0)) {
+                self.paint_break_tag(ui, &b.id, square.translate(o), beside, look);
             }
         }
         for (b, r) in tags {
@@ -522,6 +541,10 @@ impl Canvas {
     fn on_line(&self, doc: &Document, i: usize, line: u32, pick: impl Fn(&[GridCell], u32) -> (usize, bool)) -> Option<(Position, bool)> {
         let b = doc.blocks().get(i)?;
         let para = self.sheets.paras.get(&b.id)?;
+        // Lines skipped by a page break belong to the end of the previous paragraph
+        if line >= para.grid.lines {
+            return Some((Position::new(b.id.clone(), if b.picture().is_some() { 0 } else { para.block.len() }), false));
+        }
         let range = para.grid.line_cells(line);
         // The description of a picture is one object
         if range.is_empty() || b.picture().is_some() {
@@ -612,6 +635,11 @@ impl Canvas {
                         break (Position::new(doc.blocks()[0].id.clone(), 0), false);
                     } else if row >= i64::from(self.sheets.total()) {
                         break (end_of(doc), false);
+                    }
+                    // When moving line by line, jumps over the lines skipped by page breaks
+                    let (i, line) = self.sheets.at_row(row as u32);
+                    if by.abs() == 1 && self.sheets.paras.get(&doc.blocks()[i].id).is_some_and(|p| line >= p.grid.lines) {
+                        continue;
                     }
                     match self.at_slot(doc, row as u32, goal) {
                         Some(t) if t.0 != focus => break t,
@@ -730,7 +758,7 @@ impl Canvas {
     }
 
     /// Draws the visible sheets.
-    pub(super) fn paint_genko(&mut self, ui: &Ui, doc: &Document, rect: Rect, vp: Rect) {
+    pub(super) fn paint_genko(&mut self, ui: &mut Ui, doc: &Document, rect: Rect, vp: Rect) {
         let painter = ui.painter_at(ui.clip_rect());
         painter.rect_filled(rect.union(ui.clip_rect()), 0.0, DESK);
         let o = rect.min.to_vec2();
@@ -891,7 +919,7 @@ impl Canvas {
         let Some(r) = self.genko_caret(doc, &focus) else { return };
         let r = r.translate(o);
         self.caret_rect = Some(r);
-        if self.focused && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(painter, doc) {
+        if self.focused && self.picked_break.is_none() && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(painter, doc) {
             painter.rect_filled(r, 0.0, INK);
         }
     }

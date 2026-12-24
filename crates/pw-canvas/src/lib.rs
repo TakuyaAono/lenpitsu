@@ -14,6 +14,8 @@ pub mod edit;
 pub mod find;
 #[cfg(windows)]
 mod ime;
+#[cfg(test)]
+mod page_break_tests;
 pub mod picture;
 pub mod table;
 

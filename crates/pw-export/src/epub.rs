@@ -849,7 +849,9 @@ th, td { border: 1px solid #8a867c; padding: 0.3em 0.5em; text-align: left; vert
 th { background: #f0eee8; font-weight: bold; }\n\
 td p, th p { margin: 0; }\n\
 figure { margin: 1em 0; text-align: center; }\n\
-figure img { max-width: 100%; }\n",
+figure img { max-width: 100%; }\n\
+.pw-break { break-before: page; page-break-before: always; }\n\
+body > .pw-break:first-child, body > :first-child > li.pw-break:first-child { break-before: auto; page-break-before: auto; }\n",
     );
     if let Some(m) = book.math(&doc.fonts).filter(|m| fonts.iter().any(|f| f.family == m.font.family)) {
         s.push_str(&format!("math {{ font-family: {}, math; }}\n", flow::css_family(&m.font.family)));

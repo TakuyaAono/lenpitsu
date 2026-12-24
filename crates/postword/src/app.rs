@@ -960,7 +960,7 @@ impl App {
                 checked: false,
                 why: None,
             },
-            ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT => on(false),
+            ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT | ids::PAGE_BREAK => on(false),
             ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
             ids::VIEW_EDIT => on(self.page_view.is_none()),
             ids::VIEW_PAGE => on(self.page_view.is_some()),
@@ -1109,6 +1109,19 @@ impl App {
             ids::HEADING1 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(1), now),
             ids::HEADING2 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(2), now),
             ids::HEADING3 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(3), now),
+            ids::PAGE_BREAK => {
+                // Commits the characters being converted first, also when it came from the button
+                self.commit_ime();
+                let sel = self.canvas.selection().clone();
+                edit::insert_page_break(&mut self.session, &sel, now).map(|(s, before)| {
+                    match before {
+                        Some(edit::BrokeBefore::Table) => self.notify(t!("page-break-before-table")),
+                        Some(edit::BrokeBefore::Picture) => self.notify(t!("page-break-before-picture")),
+                        None => {}
+                    }
+                    s
+                })
+            }
             ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
             ids::COPY => {
                 self.canvas.copy(ctx, self.session.doc());
@@ -1350,13 +1363,14 @@ fn edits_text(c: CommandId) -> bool {
             | ids::INSERT_MATH
             | ids::INSERT_RUBY
             | ids::INSERT_TCY
+            | ids::PAGE_BREAK
             | ids::AI_PROTECT
     )
 }
 
 /// Commands that have a button but are not made yet. The button is gray, and says so on hover.
-const NOT_YET: [CommandId; 8] =
-    [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::PAGE_BREAK, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+const NOT_YET: [CommandId; 7] =
+    [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

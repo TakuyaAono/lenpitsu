@@ -131,7 +131,7 @@ cmd-insert-tcy = Sideways in vertical
     .tip = Set digits etc. sideways inside vertical text
     .aliases = Horizontal in Vertical|Tate-chu-yoko
 cmd-insert-page_break = New page here
-    .tip = Start a new page here
+    .tip = Starts a new page here.
     .aliases = Page Break|Insert Page Break
 cmd-insert-toc = Make contents
     .tip = Make a table of contents from the headings
@@ -316,6 +316,12 @@ status-lines = { $count ->
 }
 status-sheet = Sheet { $page } of { $total }
 # Small tags above the squares on manuscript paper
+page-break = Page break
+page-break-remove = Remove
+page-break-add = Add a page break
+page-break-drop = Remove a page break
+page-break-before-table = Page break added before the table
+page-break-before-picture = Page break added before the picture
 sheet-table = Table
 sheet-picture = Picture
 sheet-picture-no-alt = (no description)

@@ -961,6 +961,81 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// Bands and tags of page breaks.
+fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use egui::accesskit::Role;
+    use pw_model::{BlockAttrs, BlockId, BlockKind, Block, Document, GridSetup, IdGen, Mode, Position, Selection, table_blocks};
+    let id = |i: usize| BlockId::new(format!("b{i}")).unwrap();
+    for name in ["", "-picked", "-select", "-ai", "-table", "-small", "-genko", "-genko-picked", "-genko-ai", "-genko-table"] {
+        let genko = name.starts_with("-genko");
+        let mut blocks: Vec<Block> = library_texts(lang == "ja")
+            .iter()
+            .enumerate()
+            .map(|(i, (l, t))| Block::new(id(i), BlockAttrs::new(if *l == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*l) }), t))
+            .collect();
+        let mut table = None;
+        if name.ends_with("-table") {
+            let mut made = Document::with_id_gen(IdGen::fixed(3));
+            let rows = [vec!["1".into(), "2".into()], vec!["3".into(), "4".into()]];
+            let mut cells = table_blocks(&mut made, 1, &rows, 2, false);
+            table = Some(cells[1].id.clone());
+            cells[0].attrs.break_before = true;
+            blocks.splice(2..2, cells);
+        } else {
+            blocks[2].attrs.break_before = true;
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        if genko {
+            doc.set_mode(Mode::Genko);
+            doc.grid = Some(GridSetup { chars: 20, lines: 10, ..GridSetup::default() });
+        }
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        app.replace_document(doc, None);
+        let size = if name == "-small" { Vec2::new(640.0, 400.0) } else { Vec2::new(1280.0, 800.0) / scale };
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(|ctx| {
+                App::setup_context(ctx);
+            })
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        let doc = h.state().session().doc().clone();
+        let to = |b: BlockId, o| Position::new(b, o);
+        let select = match name {
+            "-select" => Selection { anchor: to(id(1), 10), focus: to(id(3), 8) },
+            _ => Selection::caret(to(table.unwrap_or(id(2)), 0)),
+        };
+        h.state_mut().canvas_mut().set_selection(&doc, select);
+        if name.ends_with("-ai") {
+            let (session, ai) = h.state_mut().session_and_ai();
+            let rev = session.doc().rev();
+            let mut with = Edit::block(id(3), EditKind::InsertAfter, if lang == "ja" { "足した段落。" } else { "A new paragraph." });
+            with.page_break = true;
+            let edits = vec![Edit::page_break(id(2), false), Edit::page_break(id(4), true), with];
+            ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, edits, "", "", 0).expect("提案");
+            if genko {
+                h.run_steps(4);
+                h.state_mut().canvas_mut().open_card_at(&id(2));
+            }
+        }
+        h.run_steps(6);
+        if name.ends_with("-picked") || name == "-small" {
+            let r = h.get_all_by_role_and_label(Role::Splitter, &pw_i18n::tr("page-break")).next().expect("改ページ").rect();
+            let p = r.left_center() + Vec2::new(5.0, 0.0);
+            h.hover_at(p);
+            h.run_steps(1);
+            h.drag_at(p);
+            h.run_steps(1);
+            h.drop_at(p);
+            h.run_steps(4);
+        }
+        save(&mut h, dir, &format!("{lang}-break{name}{suffix}.png"));
+    }
+}
+
 fn genko_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::ids;
     use pw_i18n::tr;
@@ -1401,6 +1476,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("genko") {
                 genko_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("breaks") {
+                break_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("sheets") {
                 sheet_shots(&dir, lang, scale, suffix);
             }
@@ -1421,7 +1499,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

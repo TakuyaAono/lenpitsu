@@ -1245,12 +1245,15 @@ fn push_spots(pg: &mut Page, para: &Paragraph, line: &Line, x0: f32, y: f32, hei
 pub enum Flow {
     Paragraph(Paragraph),
     Table(Table),
+    /// Starts the next item on a new page.
+    PageBreak,
 }
 
 /// Something laid out.
 enum Built<'a> {
     Lines(&'a Paragraph, Vec<Line>),
     Table(&'a Table, table::Sheet<'a>),
+    PageBreak,
 }
 
 /// Lays out a sequence of paragraphs and divides it into pages.
@@ -1280,6 +1283,7 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
                 Built::Lines(p, layout_paragraph(fonts, p, page.measure() - p.style.left_indent, opts))
             }
             Flow::Table(t) => Built::Table(t, t.sheet(fonts, page.measure(), opts)),
+            Flow::PageBreak => Built::PageBreak,
         })
         .peekable();
     let bottom = page.height - page.margin_bottom;
@@ -1296,6 +1300,12 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
         }
         let (p, lines) = match &built {
             Built::Lines(p, lines) => (*p, lines),
+            Built::PageBreak => {
+                pages.push(new_page());
+                y = page.margin_top;
+                at_top = true;
+                continue;
+            }
             Built::Table(t, sheet) => {
                 if !at_top {
                     y += t.space_before;
@@ -1310,8 +1320,9 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
         let st = &p.style;
         if !at_top {
             y += st.space_before;
-            // A heading goes on the same page as the next paragraph up to its 2nd line
-            if st.keep_with_next {
+            // A heading goes on the same page as up to the 2nd line of the next paragraph (if the next item
+            // starts on a new page, there is no way to do so)
+            if st.keep_with_next && !matches!(blocks.peek(), Some(Built::PageBreak)) {
                 // A line grows taller by the things in it (display math, pictures)
                 let tall = |l: &Line, st: &ParaStyle| st.line_height.max(l.object_ascent + l.object_descent);
                 let mut h: f32 = lines.iter().map(|l| tall(l, st)).sum();
@@ -1320,7 +1331,7 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
                         st.space_after + np.style.space_before + nl.iter().take(2).map(|l| tall(l, &np.style)).sum::<f32>()
                     }
                     Some(Built::Table(t, s)) => st.space_after + t.space_before + s.first_height(),
-                    None => 0.0,
+                    Some(Built::PageBreak) | None => 0.0,
                 };
                 if y + h > bottom {
                     pages.push(new_page());

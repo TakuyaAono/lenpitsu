@@ -13,6 +13,7 @@ mod id;
 mod marks;
 mod op;
 mod page;
+mod page_break;
 mod picture;
 mod source;
 mod table;

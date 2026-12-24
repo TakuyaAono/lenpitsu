@@ -78,6 +78,9 @@ pub struct BlockAttrs {
     pub style: Option<String>,
     /// Whether the AI cannot rewrite the block (`protected_ids`).
     pub protected: bool,
+    /// The page breaks before this paragraph. To read it, use
+    /// [`Document::page_break_at`](crate::Document::page_break_at).
+    pub break_before: bool,
     /// Contents of a picture. Present only when `kind` is [`BlockKind::Picture`].
     pub picture: Option<crate::Picture>,
 }
@@ -88,6 +91,7 @@ impl BlockAttrs {
             kind,
             style: None,
             protected: false,
+            break_before: false,
             picture: None,
         }
     }
