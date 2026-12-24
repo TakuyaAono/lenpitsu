@@ -21,3 +21,4 @@ command = "{relay}"
 [note]
 ja = "Gemini CLI を起動し直すと使えます。個人の無料利用は終わっているため、企業向けの契約か有料の API キーが要ります。無料で使うなら Antigravity CLI をお使いください。"
 en = "Restart Gemini CLI to use it. Free personal use has ended, so it needs a business plan or a paid API key. For free use, try Antigravity CLI."
+zh-Hans = "重新启动 Gemini CLI 后即可使用。个人免费使用已终止，因此需要企业合同或付费的 API 密钥。如需免费使用，请选择 Antigravity CLI。"

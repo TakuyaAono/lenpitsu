@@ -807,6 +807,26 @@ fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
     }
 }
 
+/// Sample text. When the UI language uses different characters from the language of the document, it is in
+/// the language of the document.
+fn sample_texts(t: &Typeset) -> [String; 3] {
+    let ui = pw_i18n::language();
+    let same = Typeset::of(&ui).index() == t.index();
+    thread_local! {
+        static OTHER: std::cell::RefCell<Option<(usize, [String; 3])>> = const { std::cell::RefCell::new(None) };
+    }
+    if same {
+        return [t!("doc-fonts-sample-heading"), t!("doc-fonts-sample-1"), t!("doc-fonts-sample-2")];
+    }
+    OTHER.with_borrow_mut(|o| {
+        if o.as_ref().is_none_or(|o| o.0 != t.index()) {
+            let l = pw_i18n::Catalog::embedded().localizer(&t.language);
+            *o = Some((t.index(), ["doc-fonts-sample-heading", "doc-fonts-sample-1", "doc-fonts-sample-2"].map(|k| l.get(k, None))));
+        }
+        o.as_ref().expect("入れたばかり").1.clone()
+    })
+}
+
 /// Base fonts. `t` is the typesetting definition for the language of the document. `lists` are the open lists
 /// (body text, headings).
 fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
@@ -866,14 +886,15 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded
     let p = ui.painter().with_clip_rect(rect);
     let heading = book.heading(t, f).map(|x| x.0);
     let body = book.body(t, f, 400).map(|x| x.0);
+    let texts = sample_texts(t);
     let lines = [
-        (&heading, t!("doc-fonts-sample-heading"), 22.0, 12.0),
-        (&body, t!("doc-fonts-sample-1"), 16.0, 49.0),
-        (&body, t!("doc-fonts-sample-2"), 16.0, 79.0),
+        (&heading, &texts[0], 22.0, 12.0),
+        (&body, &texts[1], 16.0, 49.0),
+        (&body, &texts[2], 16.0, 79.0),
     ];
     for (font, text, size, y) in lines {
         if let Some(l) = font {
-            font_list::paint_sample(&p, l, &text, size, rect.min + vec2(20.0, y));
+            font_list::paint_sample(&p, l, text, size, rect.min + vec2(20.0, y));
         }
     }
     ui.add_space(20.0);

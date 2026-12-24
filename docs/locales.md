@@ -1,8 +1,8 @@
 # 言語ファイルの作り方 / How to add a language
 
-連筆（Lenpitsu）の画面の文は、言語ファイル（Fluent 形式、`.ftl`）から引いている。日本語と英語はアプリに埋め込んであり、ほかの言語は言語ファイルを置くだけで選べるようになる。
+連筆（Lenpitsu）の画面の文は、言語ファイル（Fluent 形式、`.ftl`）から引いている。日本語、英語、中国語（簡体字）はアプリに埋め込んであり、ほかの言語は言語ファイルを置くだけで選べるようになる。
 
-The text on Lenpitsu's screen comes from language files (Fluent, `.ftl`). Japanese and English are built in; any other language can be added just by placing a language file. The English version of this guide follows the Japanese one.
+The text on Lenpitsu's screen comes from language files (Fluent, `.ftl`). Japanese, English and Simplified Chinese are built in; any other language can be added just by placing a language file. The English version of this guide follows the Japanese one.
 
 ---
 
@@ -46,7 +46,7 @@ seconds-ago = { $count ->
 
 - 訳していない行は英語で出る（英語にもなければ日本語）。少しずつ訳してもよい
 - 書き方の誤りがある部分は読み飛ばし、ほかの行は使う。誤りは「画面の言語」の窓に、ファイルの場所と誤りの数を赤字で出す
-- 埋め込みの言語（`ja`、`en`）と同じタグのフォルダに置くと、置いたファイルの文が優先される。直したい行だけを書けば、訳の手直しに使える
+- 埋め込みの言語（`ja`、`en`、`zh-Hans`）と同じタグのフォルダに置くと、置いたファイルの文が優先される。直したい行だけを書けば、訳の手直しに使える
 
 ### 4. 訳さないもの
 
@@ -56,12 +56,12 @@ seconds-ago = { $count ->
 
 ### 5. 注意
 
-- 画面の漢字は日本語のフォント（Yu Gothic UI など）で描いている。中国語を足すと、同じ漢字でも字形が日本語のものになる。言語ごとに画面のフォントの順番を変える仕組みは、中国語を足すときに作る予定
+- 画面の字は、日本語の画面では日本語のフォント（Yu Gothic UI など）、簡体字の画面（`zh`、`zh-Hans`）では中国語のフォント（Microsoft YaHei UI など）、ほかの言語では Segoe UI などと日本語のフォントで描く。足りない字は、ほかの言語のフォントで補う。繁体字（`zh-Hant`）とハングルの字形を先に選ぶ仕組みはまだない
 - **右から左に書く言語（アラビア語、ヘブライ語など）と、モンゴル語の縦書きには対応していない**（初回リリースには入れない）。言語ファイルを足すと画面の文は替わるが、画面の左右の配置と、本文を書き進める向きは変わらない
 
 ### 開発する人へ
 
-- コードで新しい文を使うときは `t!("鍵")` と書き、日本語と英語の両方の言語ファイルに鍵を足す。足りないとテスト `every_key_used_in_code_exists` が失敗する
+- コードで新しい文を使うときは `t!("鍵")` と書き、埋め込みの言語ファイル（日本語、英語、中国語）のすべてに鍵を足す。足りないとテスト `every_key_used_in_code_exists` が失敗する
 - 言語をアプリに埋め込むときは、`crates/pw-i18n/locales/<言語タグ>/lenpitsu.ftl` を置き、`crates/pw-i18n/src/lib.rs` の `EMBEDDED` に足す
 
 ---
@@ -99,7 +99,7 @@ In Lenpitsu, open the "View" tab → "Display language". The files are read agai
 
 - Lines you have not translated appear in English (or Japanese if English lacks them), so you can translate a little at a time
 - Parts with syntax errors are skipped and the other lines are used. The "Display language" window lists the file and the number of errors in red
-- A folder with the tag of a built-in language (`ja`, `en`) overrides those lines, so you can fix individual translations
+- A folder with the tag of a built-in language (`ja`, `en`, `zh-Hans`) overrides those lines, so you can fix individual translations
 
 ### 4. What is not translated
 
@@ -109,10 +109,10 @@ In Lenpitsu, open the "View" tab → "Display language". The files are read agai
 
 ### 5. Notes
 
-- Kanji on the screen are drawn with Japanese fonts (Yu Gothic UI etc.). Chinese text will show Japanese glyph shapes until per-language screen fonts are added (planned together with Chinese)
+- The Japanese screen uses Japanese fonts (Yu Gothic UI etc.), the Simplified Chinese screen (`zh`, `zh-Hans`) uses Chinese fonts (Microsoft YaHei UI etc.), and other languages use Segoe UI etc. followed by a Japanese font. Missing characters are taken from fonts of other languages. There is no preference yet for Traditional Chinese (`zh-Hant`) or Korean glyph shapes
 - **Right-to-left languages (Arabic, Hebrew, etc.) and vertical Mongolian are not supported** (not in the first release). Adding a language file changes the words on the screen, but not the left/right layout of the screen or the direction in which the text itself runs
 
 ### For developers
 
-- Use `t!("key")` for new text in code and add the key to both the Japanese and the English file. The test `every_key_used_in_code_exists` fails otherwise
+- Use `t!("key")` for new text in code and add the key to every built-in file (Japanese, English and Chinese). The test `every_key_used_in_code_exists` fails otherwise
 - To build a language into the app, add `crates/pw-i18n/locales/<tag>/lenpitsu.ftl` and list it in `EMBEDDED` in `crates/pw-i18n/src/lib.rs`

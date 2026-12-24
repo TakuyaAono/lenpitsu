@@ -16,3 +16,4 @@ command = "{relay}"
 [note]
 ja = "Codex で新しい会話を始めると使えます。"
 en = "Start a new Codex session to use it."
+zh-Hans = "在 Codex 中开始新对话后即可使用。"

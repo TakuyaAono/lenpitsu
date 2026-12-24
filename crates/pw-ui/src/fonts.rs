@@ -24,11 +24,18 @@ pub const UI_FONT_CANDIDATES: &[&str] = &[
     "IPAGothic",
 ];
 
-/// Candidate fonts put first in a UI other than Japanese. When adding Chinese and so on, add candidates per
-/// language tag here.
-pub fn latin_candidates(lang: &str) -> &'static [&'static str] {
-    let _ = lang;
+/// Candidates for the fonts put first on screens other than Japanese. When adding a language, add candidates
+/// here for those with different characters.
+pub fn first_candidates(lang: &str) -> &'static [&'static str] {
+    if is_chinese(lang) {
+        return &["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC"];
+    }
     &["Segoe UI", "Arial", "Noto Sans"]
+}
+
+/// Whether it is a Chinese screen (`zh-Hans` and so on).
+fn is_chinese(lang: &str) -> bool {
+    lang == "zh" || lang.starts_with("zh-")
 }
 
 /// Whether the UI is Japanese (`ja`, `ja-JP` and so on).
@@ -44,6 +51,9 @@ pub fn serif_family() -> egui::FontFamily {
 /// Candidates for Mincho (in the same order as the editing canvas).
 const SERIF_CANDIDATES: &[&str] = &["Yu Mincho", "Noto Serif JP", "MS Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"];
 
+/// What corresponds to Mincho (Song), looked for first on the Chinese screen.
+const SONG_CANDIDATES: &[&str] = &["SimSun", "Noto Serif SC", "Songti SC"];
+
 /// How far Mincho characters are lowered (relative to the character size). To align baselines with other
 /// text, raise them by this amount.
 pub const SERIF_DROP: f32 = 0.2;
@@ -51,6 +61,59 @@ pub const SERIF_DROP: f32 = 0.2;
 /// The bold family (installed by [`install_ui_font_for`]).
 pub fn bold_family() -> egui::FontFamily {
     egui::FontFamily::Name("pw-bold".into())
+}
+
+/// Where to look for characters missing from the fonts of the screen (「简体中文」 and 「한국어」 on the Japanese
+/// screen, headings of Chinese documents and so on). The first one that has the character is used.
+const OTHER_CANDIDATES: &[&str] = &[
+    "Microsoft YaHei UI",
+    "Microsoft YaHei",
+    "Malgun Gothic",
+    "Microsoft JhengHei UI",
+    "Microsoft JhengHei",
+    "Segoe UI",
+    "Segoe UI Symbol",
+    "SimSun-ExtB",
+    // Mac and Linux
+    "PingFang SC",
+    "PingFang TC",
+    "Apple SD Gothic Neo",
+    "Noto Sans CJK SC",
+    "Noto Sans SC",
+    "Noto Sans KR",
+    "Noto Sans",
+];
+
+/// A font that has `c`. Fonts that were read are reused until the program ends (not read again when the fonts
+/// of the screen are replaced).
+fn font_with(c: char) -> Option<(&'static str, egui::FontData)> {
+    use skrifa::MetadataProvider;
+    use std::sync::{LazyLock, Mutex};
+    static DB: LazyLock<fontdb::Database> = LazyLock::new(|| {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        db
+    });
+    static READ: Mutex<Vec<Option<egui::FontData>>> = Mutex::new(Vec::new());
+    let mut read = READ.lock().unwrap_or_else(|e| e.into_inner());
+    OTHER_CANDIDATES.iter().enumerate().find_map(|(i, name)| {
+        if i == read.len() {
+            read.push(load(&DB, name, fontdb::Weight::NORMAL));
+        }
+        let fd = read[i].as_ref()?;
+        let font = skrifa::FontRef::from_index((*fd.font).as_ref(), fd.index).ok()?;
+        font.charmap().map(c).filter(|g| g.to_u32() != 0)?;
+        Some((*name, fd.clone()))
+    })
+}
+
+/// Adds a font for characters missing from the fonts of the screen (called when egui finds a character it
+/// cannot draw).
+fn other_font(request: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui::epaint::text::FontInsert> {
+    use egui::epaint::text::{FontInsert, FontPriority, InsertFontFamily};
+    let (name, fd) = font_with(request.cluster.chars().next()?)?;
+    let family = InsertFontFamily { family: request.family.clone(), priority: FontPriority::Lowest };
+    Some(FontInsert::new(&format!("{name} (other)"), fd, vec![family]))
 }
 
 fn load(db: &fontdb::Database, name: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
@@ -85,7 +148,7 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     let mut bold: Vec<String> = Vec::new();
     let normal = fontdb::Weight::NORMAL;
     if !is_japanese(lang)
-        && let Some((name, fd)) = latin_candidates(lang).iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f)))
+        && let Some((name, fd)) = first_candidates(lang).iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f)))
     {
         defs.font_data.insert(name.to_string(), fd.into());
         order.push(name.to_string());
@@ -108,7 +171,8 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     defs.families.insert(bold_family(), bold);
     // Without a Mincho font, use the UI font instead
     let mut serif = order.clone();
-    if let Some((name, mut fd)) = SERIF_CANDIDATES.iter().find_map(|n| load(&db, n, normal).map(|f| (*n, f))) {
+    let song = if is_chinese(lang) { SONG_CANDIDATES } else { &[] };
+    if let Some((name, mut fd)) = song.iter().chain(SERIF_CANDIDATES).find_map(|n| load(&db, n, normal).map(|f| (*n, f))) {
         // Yu Mincho sits high in the line. Lower it so that colored backgrounds and strikethroughs come at
         // the middle of the characters
         fd.tweak.y_offset_factor = SERIF_DROP;
@@ -117,10 +181,11 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     }
     defs.families.insert(serif_family(), serif);
     defs.families.insert(egui::FontFamily::Proportional, order.clone());
-    // Boxes for formulas and code (Consolas for alphanumerics, BIZ UDGothic for Japanese). Without them, the
-    // UI font fills in
+    // Boxes for formulas and codes (Consolas for alphanumerics, BIZ UDGothic for Japanese, the screen font
+    // for Chinese). If missing, the screen font is used
     let mut mono = order;
-    for (at, name) in ["Consolas", "BIZ UDGothic"].into_iter().enumerate() {
+    let names: &[&str] = if is_chinese(lang) { &["Consolas"] } else { &["Consolas", "BIZ UDGothic"] };
+    for (at, name) in names.iter().copied().enumerate() {
         if let Some(fd) = load(&db, name, normal) {
             defs.font_data.insert(name.to_string(), fd.into());
             mono.insert(at.min(mono.len()), name.to_string());
@@ -128,10 +193,32 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     }
     defs.families.insert(egui::FontFamily::Monospace, mono);
     ctx.set_fonts(defs);
+    ctx.set_font_providers(vec![std::sync::Arc::new(other_font)]);
     ja.map(|(n, _)| n.to_string())
 }
 
 /// Calls [`install_ui_font_for`] with the current UI language.
 pub fn install_ui_font(ctx: &egui::Context) -> Option<String> {
     install_ui_font_for(ctx, &pw_i18n::language())
+}
+
+#[cfg(all(test, windows))]
+mod tests {
+    use super::*;
+
+    /// Characters missing from the fonts of the screen are drawn with fonts for other languages. Characters
+    /// that are nowhere stay undrawn.
+    #[test]
+    fn letters_of_other_languages_are_drawn() {
+        for lang in ["ja", "en", "zh-Hans"] {
+            let ctx = egui::Context::default();
+            install_ui_font_for(&ctx, lang);
+            ctx.run_ui(Default::default(), |_| {}).textures_delta.clear();
+            let has = |f: egui::FontFamily, s: &str| ctx.fonts_mut(|fonts| fonts.has_glyphs(&egui::FontId::new(13.0, f), s));
+            for f in [egui::FontFamily::Proportional, egui::FontFamily::Monospace, bold_family(), serif_family()] {
+                assert!(has(f.clone(), "简体中文 繁體中文 한국어 日本語 連筆 Français"), "{lang} {f:?}");
+                assert!(!has(f, "\u{0378}"), "まだ字の決まっていない番号");
+            }
+        }
+    }
 }

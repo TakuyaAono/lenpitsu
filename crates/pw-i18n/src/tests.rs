@@ -9,18 +9,19 @@ fn embedded_files_parse_and_have_the_same_keys() {
     let c = Catalog::embedded();
     assert!(c.syntax_errors().is_empty(), "{:?}", c.syntax_errors());
     let ja = c.keys("ja");
-    let en = c.keys("en");
-    let only_ja: Vec<_> = ja.iter().filter(|k| !en.contains(k)).collect();
-    let only_en: Vec<_> = en.iter().filter(|k| !ja.contains(k)).collect();
-    assert!(only_ja.is_empty() && only_en.is_empty(), "日本語だけ: {only_ja:?}\n英語だけ: {only_en:?}");
+    for (tag, _) in EMBEDDED {
+        let other = c.keys(tag);
+        let missing: Vec<_> = ja.iter().filter(|k| !other.contains(k)).collect();
+        let extra: Vec<_> = other.iter().filter(|k| !ja.contains(k)).collect();
+        assert!(missing.is_empty() && extra.is_empty(), "{tag} にない: {missing:?}\n{tag} だけ: {extra:?}");
+    }
 }
 
-/// Every `t!("<key>")` in the code exists in both the Japanese and the English language file.
+/// Every `t!("<key>")` in the code exists in all the built-in language files.
 #[test]
 fn every_key_used_in_code_exists() {
     let c = Catalog::embedded();
-    let ja = c.keys("ja");
-    let en = c.keys("en");
+    let all: Vec<_> = EMBEDDED.iter().map(|(tag, _)| c.keys(tag)).collect();
     let re = regex::Regex::new(r#"\b(?:t!|tr)\(\s*"([A-Za-z0-9_.-]+)""#).unwrap();
     let mut missing = Vec::new();
     let mut used = 0;
@@ -38,7 +39,7 @@ fn every_key_used_in_code_exists() {
                 for cap in re.captures_iter(&text) {
                     used += 1;
                     let k = cap[1].to_string();
-                    if !ja.contains(&k) || !en.contains(&k) {
+                    if all.iter().any(|keys| !keys.contains(&k)) {
                         missing.push(format!("{}: {k}", p.display()));
                     }
                 }
@@ -61,20 +62,21 @@ fn product_name_follows_the_language() {
 fn negotiation_picks_the_closest_language() {
     let dir = std::env::temp_dir().join(format!("pw-i18n-neg-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    std::fs::create_dir_all(dir.join("zh-Hans")).unwrap();
-    std::fs::write(dir.join("zh-Hans").join("a.ftl"), "language-name = 简体中文\n").unwrap();
+    std::fs::create_dir_all(dir.join("fr")).unwrap();
+    std::fs::write(dir.join("fr").join("a.ftl"), "language-name = Français\n").unwrap();
     let c = Catalog::embedded().with_user_dir(&dir);
     assert_eq!(c.negotiate("ja-JP"), "ja");
     assert_eq!(c.negotiate("en-US"), "en");
     assert_eq!(c.negotiate("EN"), "en");
-    assert_eq!(c.negotiate("fr-FR"), "en");
+    assert_eq!(c.negotiate("fr-FR"), "fr");
     assert_eq!(c.negotiate("zh-Hans-CN"), "zh-Hans");
     assert_eq!(c.negotiate("zh-CN"), "zh-Hans");
     assert_eq!(c.negotiate("not a tag!"), "en");
+    assert_eq!(c.negotiate("de-DE"), "en");
     let langs = c.languages();
-    assert_eq!(langs.iter().map(|l| l.tag.as_str()).collect::<Vec<_>>(), ["ja", "en", "zh-Hans"]);
+    assert_eq!(langs.iter().map(|l| l.tag.as_str()).collect::<Vec<_>>(), ["ja", "en", "zh-Hans", "fr"]);
     assert_eq!(langs[2].name, "简体中文");
-    assert!(langs[2].from_user && !langs[0].from_user);
+    assert!(langs[3].from_user && !langs[2].from_user);
     let _ = std::fs::remove_dir_all(&dir);
 }
 

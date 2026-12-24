@@ -24,6 +24,10 @@ pub struct Entry {
     pub id: String,
     pub name_ja: String,
     pub name_en: String,
+    pub name_zh: Option<String>,
+    /// Document languages it can be used for (the languages of the typesetting definitions).
+    #[serde(default = "japanese")]
+    pub languages: Vec<String>,
     pub kind: String,
     pub license_url: String,
     pub files: Vec<Remote>,
@@ -36,13 +40,22 @@ pub struct Remote {
     pub sha256: String,
 }
 
+fn japanese() -> Vec<String> {
+    vec!["ja".into()]
+}
+
 impl Entry {
     pub fn bytes(&self) -> u64 {
         self.files.iter().map(|f| f.bytes).sum()
     }
 
     pub fn name(&self) -> &str {
-        if pw_i18n::language().starts_with("ja") { &self.name_ja } else { &self.name_en }
+        let l = pw_i18n::language();
+        match &self.name_zh {
+            _ if l.starts_with("ja") => &self.name_ja,
+            Some(n) if l.starts_with("zh") => n,
+            _ => &self.name_en,
+        }
     }
 }
 
@@ -246,6 +259,8 @@ mod tests {
         Entry {
             id: "t".into(),
             name_ja: "試し".into(),
+            name_zh: None,
+            languages: japanese(),
             name_en: "T".into(),
             kind: "mincho".into(),
             license_url: "https://x/OFL.txt".into(),
@@ -299,9 +314,10 @@ mod tests {
 
     #[test]
     fn the_catalog_is_https_and_complete() {
-        assert_eq!(CATALOG.len(), 6);
+        assert_eq!(CATALOG.len(), 8);
         for e in CATALOG.iter() {
             assert!(e.license_url.starts_with("https://"));
+            assert!(e.languages.iter().all(|l| pw_export::typeset::Typeset::of(l).language == *l));
             assert!(e.files.iter().all(|f| f.url.starts_with("https://") && f.sha256.len() == 64));
         }
     }

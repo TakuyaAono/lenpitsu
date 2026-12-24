@@ -18,3 +18,4 @@ command = "{relay}"
 [note]
 ja = "Antigravity CLI（agy）を起動し直すと使えます。"
 en = "Restart Antigravity CLI (agy) to use it."
+zh-Hans = "重新启动 Antigravity CLI（agy）后即可使用。"

@@ -321,6 +321,12 @@ impl GridFonts {
         self.body
     }
 
+    /// Number of the font used for notice text that is not in the document (characters of the UI language).
+    pub fn pick_char(&mut self, c: char) -> usize {
+        let st = yk::TextStyle { cjk_font: self.body, latin_font: self.body, size: 1.0 };
+        self.reg.rescue(st, c).map_or(self.body, |st| st.cjk_font)
+    }
+
     /// Number of the font used for the cell of a character.
     pub fn pick(&mut self, p: &ParaGrid, c: &GridCell) -> usize {
         let ch = p.char(c).chars().next().unwrap_or(' ');

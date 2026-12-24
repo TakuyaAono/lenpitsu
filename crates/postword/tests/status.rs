@@ -229,10 +229,9 @@ fn place(h: &H, s: &str) -> Option<Rect> {
 
 #[test]
 fn narrow_windows_hide_the_least_important_first() {
-    let mode = |l: &str| if l == "ja" { "横書き（書く画面）" } else { "Horizontal (writing view)" };
-    for lang in ["ja", "en"] {
+    for lang in ["ja", "en", "zh-Hans"] {
         let mut hidden = Vec::new();
-        for width in [1280.0, 760.0, 640.0, 560.0, 500.0, 460.0, 420.0] {
+        for width in [1280.0, 760.0, 640.0, 560.0, 500.0, 460.0, 420.0, 380.0] {
             let mut h = sized(width, lang);
             h.state_mut().set_caps_lock(true);
             h.state_mut().set_overwrite(true);
@@ -246,7 +245,7 @@ fn narrow_windows_hide_the_least_important_first() {
                     last = r.right();
                 }
             }
-            let shown = [mode(lang).to_string(), t!("status-paragraphs", count = 1), t!("status-chars", count = 2)].map(|s| place(&h, &s).is_some());
+            let shown = [tr("status-mode-yokogaki"), t!("status-paragraphs", count = 1), t!("status-chars", count = 2)].map(|s| place(&h, &s).is_some());
             assert!(shown.is_sorted(), "向き、段落、字数の順に隠す: {lang} {width} {shown:?}");
             hidden.push(shown.iter().filter(|s| !**s).count());
             // If there is little room for a notice, it covers the left side
@@ -258,7 +257,7 @@ fn narrow_windows_hide_the_least_important_first() {
             assert!(!over || r.left() < 20.0);
             assert!(r.right() <= place(&h, &tr("status-ai-none")).unwrap().left() + 0.5);
         }
-        assert_eq!((hidden[0], hidden[6]), (0, 3), "{lang} {hidden:?}");
+        assert_eq!((hidden[0], hidden[7]), (0, 3), "{lang} {hidden:?}");
         assert!(hidden.is_sorted());
     }
 }

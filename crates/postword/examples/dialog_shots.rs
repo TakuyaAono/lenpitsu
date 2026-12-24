@@ -229,7 +229,7 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         h.run_steps(4);
         if name == "ext-folder-failed" {
             let text = pw_i18n::tr("client-open-folder");
-            h.get_by_label(&format!("Claude Desktop: {text}")).click();
+            h.get_by_label(&pw_i18n::t!("client-button-name", client = "Claude Desktop", action = text)).click();
             h.run_steps(4);
         }
         save(&mut h, dir, &format!("{lang}-settings-{name}{suffix}.png"));
@@ -826,7 +826,9 @@ fn find_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             settle(&mut h);
         }
         let press = |h: &mut Harness<'static, App>, key: &str| {
-            h.get_by_label(&tr(key)).click();
+            // In a low window the button can be hidden behind the bar at the bottom. It is not pressed by its
+            // place
+            h.get_by_label(&tr(key)).click_accesskit();
             h.run_steps(3);
         };
         if matches!(name, "-none" | "-reading") {
@@ -1452,10 +1454,15 @@ fn main() {
     h.run_steps(3);
     save(&mut h, &dir, "parts.png");
 
-    let only = std::env::args().nth(2);
+    let only = std::env::args().nth(2).filter(|o| o != "all");
     let only_settings = only.as_deref() == Some("settings");
     let root = std::env::temp_dir().join(format!("pw-dialog-shots-{}", std::process::id()));
-    for (lang, title) in [("ja", "原稿"), ("en", "Draft")] {
+    // The 3rd argument limits it to one language (with `all` as the 2nd, every window)
+    let one = std::env::args().nth(3);
+    for (lang, title) in [("ja", "原稿"), ("en", "Draft"), ("zh-Hans", "草稿")] {
+        if one.as_deref().is_some_and(|o| o != lang) {
+            continue;
+        }
         postword::lang::set(lang);
         for (scale, suffix) in [(1.0, ""), (1.5, "-150")] {
             if only.is_none() || only.as_deref() == Some("proposals") {
@@ -1582,8 +1589,7 @@ fn main() {
             let mut h = harness(a, scale);
             h.run_steps(4);
             save(&mut h, &dir, &format!("{lang}-recover{suffix}.png"));
-            let discard = if lang == "ja" { "捨てる" } else { "Discard" };
-            h.query_all_by_label(discard).next().unwrap().click();
+            h.query_all_by_label(&pw_i18n::tr("recover-discard")).next().unwrap().click();
             h.run_steps(4);
             save(&mut h, &dir, &format!("{lang}-recover-discard{suffix}.png"));
             let _ = std::fs::remove_dir_all(&root);

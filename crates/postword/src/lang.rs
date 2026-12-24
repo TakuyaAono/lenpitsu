@@ -80,7 +80,7 @@ mod tests {
     /// (the UI language is used only when the OS gives none).
     #[test]
     fn new_document_takes_locale_language() {
-        for tag in ["ja", "en"] {
+        for tag in ["ja", "en", "zh-Hans"] {
             let _g = pw_i18n::override_for_thread(Catalog::embedded().localizer(tag));
             assert_eq!(document_language(Some("fr".into())), "fr");
             assert_eq!(document_language(None), tag);

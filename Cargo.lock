@@ -3762,6 +3762,7 @@ dependencies = [
  "pw-i18n",
  "serde",
  "serde_json",
+ "skrifa 0.50.0",
  "tiny-skia",
 ]
 

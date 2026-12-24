@@ -34,7 +34,7 @@ fn save(h: &mut Harness<'static, App>, dir: &std::path::Path, name: &str) {
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let dir = std::path::PathBuf::from(args.first().cloned().unwrap_or_else(|| "out/lang-shots".into()));
-    let langs: Vec<String> = if args.len() > 1 { args[1..].to_vec() } else { vec!["ja".into(), "en".into()] };
+    let langs: Vec<String> = if args.len() > 1 { args[1..].to_vec() } else { vec!["ja".into(), "en".into(), "zh-Hans".into()] };
     std::fs::create_dir_all(&dir).expect("出力先");
     for lang in langs {
         let tag = postword::lang::set(&lang);

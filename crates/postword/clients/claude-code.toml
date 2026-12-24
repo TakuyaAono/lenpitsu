@@ -23,3 +23,4 @@ remove = ["mcp", "remove", "--scope", "user", "{name}"]
 [note]
 ja = "Claude Code を開き直すと使えます。"
 en = "Reopen Claude Code to use it."
+zh-Hans = "重新打开 Claude Code 后即可使用。"

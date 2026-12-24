@@ -213,8 +213,12 @@ impl App {
         };
         let (title, close, note) = (t!("font-get-title"), t!("dialog-close"), t!("font-get-note"));
         let own = from_files(&dir);
-        let head = 48.0;
-        let height = head + 62.0 * CATALOG.len() as f32 + 16.0 + 76.0;
+        // Grouped by source, with those that suit the language of the document first
+        let t = pw_export::typeset::Typeset::of_doc(self.session.doc());
+        let (noto, google): (Vec<_>, Vec<_>) = CATALOG.iter().partition(|e| e.license_url.contains("/notofonts/"));
+        let mut groups: Vec<(String, Vec<&'static Entry>)> = vec![(t!("font-get-google"), google), (t!("font-get-noto"), noto)];
+        groups.sort_by_key(|g| !g.1.iter().any(|e| e.languages.contains(&t.language)));
+        let height = 48.0 * groups.len() as f32 + 62.0 * CATALOG.len() as f32 + 16.0 + 76.0;
         let d = Dialog {
             id: egui::Id::unique("pw-font-get"),
             title: &title,
@@ -230,23 +234,25 @@ impl App {
         let out = show(ctx, &d, |ui, _| {
             egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
+                for (source, list) in &groups {
                 ui.add_space(16.0);
                 ui.horizontal(|ui| {
                     ui.add_space(24.0);
                     ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label(theme::heading(t!("font-get-google")));
+                    ui.label(theme::heading(source));
                     ui.label(theme::note(t!("font-get-free")));
                 });
                 ui.add_space(12.0);
                 egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
                     widgets::row_list(ui, |ui| {
-                        for (i, e) in CATALOG.iter().enumerate() {
+                        for (i, e) in list.iter().copied().enumerate() {
                             if let Some(a) = entry_row(ui, g, &dir, e, i > 0) {
                                 act = Some(a);
                             }
                         }
                     });
                 });
+                }
                 ui.add_space(16.0);
                 let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
                 ui.painter().rect_filled(line, 0, theme::RULE);
@@ -410,6 +416,8 @@ fn sample(ui: &Ui, g: &mut FontGet, id: &str) -> Option<egui::TextureHandle> {
         "zen-maru-gothic" => include_bytes!("../../assets/font-samples/zen-maru-gothic.png"),
         "biz-ud-mincho" => include_bytes!("../../assets/font-samples/biz-ud-mincho.png"),
         "biz-ud-gothic" => include_bytes!("../../assets/font-samples/biz-ud-gothic.png"),
+        "noto-serif-sc" => include_bytes!("../../assets/font-samples/noto-serif-sc.png"),
+        "noto-sans-sc" => include_bytes!("../../assets/font-samples/noto-sans-sc.png"),
         _ => return None,
     };
     let s = pw_export::fonts::Sample::from_png(png)?;

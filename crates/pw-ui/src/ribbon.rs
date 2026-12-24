@@ -1099,9 +1099,9 @@ mod tests {
     }
 
     #[test]
-    fn every_group_has_text_in_both_languages() {
+    fn every_group_has_text_in_every_language() {
         let cat = pw_i18n::Catalog::embedded();
-        for tag in ["ja", "en"] {
+        for (tag, _) in pw_i18n::EMBEDDED {
             let keys = cat.keys(tag);
             for t in default_tabs() {
                 assert!(keys.contains(&t.key.to_string()), "{tag}: {}", t.key);

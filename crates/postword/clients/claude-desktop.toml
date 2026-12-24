@@ -33,3 +33,4 @@ args = []
 [note]
 ja = "Claude Desktop を一度終了して（通知領域のアイコンからも終了）、起動し直すと使えます。"
 en = "Quit Claude Desktop once (also from the notification area icon) and start it again to use it."
+zh-Hans = "请先完全退出 Claude Desktop（通知区域的图标也要退出），再重新启动即可使用。"

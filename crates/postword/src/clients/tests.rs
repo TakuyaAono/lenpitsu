@@ -70,7 +70,7 @@ fn embedded_definitions_are_valid() {
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/clients")).unwrap().count();
     assert_eq!(files, defs.len());
     for d in &defs {
-        assert!(d.note.contains_key("ja") && d.note.contains_key("en"), "{}", d.id);
+        assert!(pw_i18n::EMBEDDED.iter().all(|(l, _)| d.note.contains_key(*l)), "{}", d.id);
     }
 }
 

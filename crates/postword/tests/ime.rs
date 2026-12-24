@@ -274,4 +274,22 @@ fn overwriting_replaces_when_committed() {
     h.run_steps(2);
     end(&mut h, c);
     assert_eq!(plain(&h), "空と赤い花山");
+    // The characters after stay as they are even if it gets shorter, the caret is before the characters, or
+    // they are selected in the text
+    for (at, select, to, want) in [(4, false, "紅", "空と紅花山"), (2, false, "青い", "空と青い山"), (3, true, "緑の", "空緑のい山")] {
+        put(&mut h, at);
+        let doc = h.state().session().doc().clone();
+        if select {
+            let p = |o| pw_model::Position::new(doc.blocks()[0].id.clone(), o);
+            h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection { anchor: p(1), focus: p(3) });
+            h.run_steps(2);
+        }
+        let tsf = h.state().ime().unwrap().tsf();
+        tsf.set_selection(if select { 1..3 } else { 2..4 }).unwrap();
+        let c = tsf.compose_for_test(to).unwrap();
+        h.run_steps(2);
+        end(&mut h, c);
+        assert_eq!(plain(&h), want);
+        assert!(h.state().canvas().overwrite(), "上書きのまま");
+    }
 }

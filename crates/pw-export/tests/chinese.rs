@@ -72,6 +72,33 @@ fn pages_use_chinese_marks_and_keep_the_text() {
     assert!(genko.contains('“') && !genko.contains('﹃') && !genko.contains('︱'));
 }
 
+/// When a Japanese document is opened on the Chinese screen, the notice text on the pages and sheets has no
+/// missing characters either (characters missing from the Japanese font are drawn with another font).
+#[test]
+fn notes_in_the_screen_language_are_drawn_in_japanese_documents() {
+    if !has_fonts() {
+        return;
+    }
+    let cat = pw_i18n::Catalog::embedded();
+    let _g = pw_i18n::override_for_thread(cat.localizer("zh-Hans"));
+    let mut ids = Document::with_id_gen(IdGen::fixed(1));
+    let picture = pw_model::Picture::new(pw_model::ImageData::new("map.svg", "image/svg+xml", b"<svg/>".to_vec(), None), 600);
+    let b = ids.new_block(BlockAttrs::picture(picture), "");
+    let mut d = Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap();
+    d.meta.language = "ja".into();
+    let l = pw_export::layout::layout(&d, "x").unwrap();
+    let pw_page::Item::Image { instead, .. } = l.pages[0].items.iter().find(|i| matches!(i, pw_page::Item::Image { .. })).unwrap() else { unreachable!() };
+    assert!(!instead.is_empty());
+    assert!(instead.iter().flat_map(|r| &r.glyphs).all(|g| g.id != 0), "{instead:?}");
+
+    let mut f = pw_export::genko::GridFonts::new(&d).unwrap();
+    for c in pw_i18n::tr("sheet-picture-no-alt").chars() {
+        let font = f.pick_char(c);
+        let made = f.cell(font, (0.0, 0.0, 20.0), 16.0, &c.to_string(), false);
+        assert!(made.run.glyphs.iter().all(|g| g.id != 0), "{c}");
+    }
+}
+
 /// On manuscript paper, the ’ in an English word keeps its horizontal shape. The ’ of a quotation gets the
 /// vertical shape.
 #[test]

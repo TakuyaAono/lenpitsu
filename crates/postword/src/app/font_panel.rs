@@ -263,7 +263,8 @@ impl App {
         self.font_notice = used.into_iter().find(|u| u.missing && !u.name.is_empty());
     }
 
-    /// Whether the notice above the text says that there is no Japanese Mincho font.
+    /// Whether the notice above the text says that there is no Mincho (Song) font for the language of the
+    /// document.
     pub(super) fn tells_no_mincho(&self) -> bool {
         self.no_mincho && !self.no_mincho_closed
     }
@@ -277,7 +278,12 @@ impl App {
         } else if self.tells_no_mincho() {
             let t = pw_export::typeset::Typeset::of_doc(self.session.doc());
             let covers = pw_export::fonts::book().body(t, &self.session.doc().fonts, 400).is_some_and(|f| f.0.covers(t));
-            let text = if covers { t!("font-none-mincho", used = self.base_font_name(false)) } else { t!("font-none-japanese") };
+            let text = match (covers, t.language.starts_with("zh")) {
+                (true, false) => t!("font-none-mincho", used = self.base_font_name(false)),
+                (false, false) => t!("font-none-japanese"),
+                (true, true) => t!("font-none-song", used = self.base_font_name(false)),
+                (false, true) => t!("font-none-chinese"),
+            };
             (text, t!("font-add"))
         } else {
             return;

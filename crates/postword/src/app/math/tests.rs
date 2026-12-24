@@ -121,7 +121,7 @@ fn errors_are_marked_where_they_were_typed() {
     assert_eq!(at(r"x = \fracc{a}{b}", true), (4, 10));
     assert_eq!(at("a/", false), (1, 2));
     assert_eq!(at(r"\frac{a}", true), (7, 8));
-    for l in ["ja", "en"] {
+    for l in ["ja", "en", "zh-Hans"] {
         crate::lang::set(l);
         for (s, latex) in [("a/", false), ("(a", false), ("x^", false), ("a)", false), ("\"a", false), (r"\foo", true), (r"\left(a", true)] {
             let m = reason(&Read::new(s, latex).error.unwrap().kind);

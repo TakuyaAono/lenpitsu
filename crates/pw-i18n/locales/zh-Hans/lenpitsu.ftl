@@ -1,0 +1,1181 @@
+# UI text of Lenpitsu (連筆), Chinese (Simplified).
+# Format: Fluent (https://projectfluent.org/). Keys are English; translate only the text on the right of the
+# equals sign. Command labels are Lenpitsu's own names. Word's names go only in .aliases.
+
+## Language and product name
+
+language-name = 简体中文
+# Product name (window title etc.). The same as on the English screen
+-brand = Lenpitsu (連筆)
+brand-short = Lenpitsu (連筆)
+app-title = { -brand }
+
+## Commands (label; .tip: tooltip; .aliases: search aliases separated by |)
+
+cmd-file-new = 新建文档
+    .tip = 新建一个文档
+    .aliases = 新建|空白文档
+cmd-file-open = 打开文件
+    .tip = 打开 EPUB 文档
+    .aliases = 打开
+cmd-file-save = 保存文档
+    .tip = 保存当前文档
+    .aliases = 保存|存盘
+cmd-file-save_as = 换名保存
+    .tip = 换一个名称或位置保存
+    .aliases = 另存为
+cmd-file-export_pdf = 导出为 PDF
+    .tip = 生成 PDF
+    .aliases = 创建 PDF/XPS|创建 PDF/XPS 文档|导出|PDF
+cmd-file-export_docx = 导出为 docx
+    .tip = 生成 docx 文件
+    .aliases = 导出|更改文件类型|docx
+cmd-file-export_md = 导出为 Markdown
+    .tip = 生成 Markdown 文件
+    .aliases = 导出|Markdown
+cmd-file-export_epub_fixed = 导出为固定版式 EPUB
+    .tip = 生成只含作者版式的 EPUB
+    .aliases = 导出|固定版式
+cmd-file-export_epub_reflow = 导出为流式 EPUB
+    .tip = 另外生成一个只含流式版本的 EPUB（当前文档的保存位置和保存形式不变）
+    .aliases = 导出|流式|流式版式|可重排|reflow
+cmd-file-print = 打印文档
+    .tip = 打印当前文档
+    .aliases = 打印
+cmd-home-undo = 撤销一步
+    .tip = 撤销上一步操作
+    .aliases = 撤消|撤销
+cmd-home-redo = 重做一步
+    .tip = 恢复刚才撤销的操作
+    .aliases = 恢复|重复|重做
+cmd-home-paste = 贴入
+    .tip = 贴入剪贴板中的内容
+    .aliases = 粘贴
+cmd-home-cut = 剪下
+    .tip = 剪下选中的内容
+    .aliases = 剪切
+cmd-home-copy = 复制所选
+    .tip = 将选中的内容复制到剪贴板
+    .aliases = 复制|拷贝
+cmd-home-font = 选择字体
+    .tip = 更改选中文字的字体
+    .aliases = 字体|Font
+cmd-home-bold = 粗体
+    .tip = 将文字设为粗体
+    .aliases = 加粗
+cmd-home-italic = 斜体
+    .tip = 将文字设为斜体
+    .aliases = 倾斜
+cmd-home-underline = 加下划线
+    .tip = 给文字加下划线
+    .aliases = 下划线
+cmd-home-strike = 加删除线
+    .tip = 给文字加删除线
+    .aliases = 删除线
+cmd-home-superscript = 上标文字
+    .tip = 将文字缩小并放到右上方
+    .aliases = 上标
+cmd-home-subscript = 下标文字
+    .tip = 将文字缩小并放到右下方
+    .aliases = 下标
+cmd-home-bullets = 符号列表
+    .tip = 将段落变为带符号的列表
+    .aliases = 项目符号
+cmd-home-numbering = 编号列表
+    .tip = 将段落变为带编号的列表
+    .aliases = 编号
+cmd-home-indent_less = 减少缩进
+    .tip = 将列表项提升一级
+    .aliases = 减少缩进量
+cmd-home-indent_more = 增加缩进
+    .tip = 将列表项降低一级
+    .aliases = 增加缩进量
+cmd-home-style_body = 正文段落
+    .tip = 设为普通段落
+    .aliases = 正文|正文样式
+cmd-home-heading1 = 大标题
+    .tip = 设为最大的标题
+    .aliases = 标题 1|标题1
+cmd-home-heading2 = 中标题
+    .tip = 设为第二大的标题
+    .aliases = 标题 2|标题2
+cmd-home-heading3 = 小标题
+    .tip = 设为第三大的标题
+    .aliases = 标题 3|标题3
+cmd-home-find = 查找文字
+    .tip = 在正文中查找文字
+    .aliases = 查找|搜索|导航
+cmd-home-replace = 替换文字
+    .tip = 查找文字并替换
+    .aliases = 替换
+cmd-home-select_all = 选中全文
+    .tip = 选中全部正文
+    .aliases = 全选
+cmd-insert-table = 插入表格
+    .tip = 插入一个表格
+    .aliases = 表格
+cmd-insert-image = 插入图片
+    .tip = 插入图片
+    .aliases = 图片|图像
+cmd-insert-math = 插入公式
+    .tip = 用 LaTeX 插入公式
+    .aliases = 公式|插入新公式
+cmd-insert-footnote = 添加脚注
+    .tip = 添加脚注
+    .aliases = 插入脚注|脚注
+cmd-insert-ruby = 添加注音
+    .tip = 给文字添加拼音等注音
+    .aliases = 拼音指南|拼音|注音|ruby
+cmd-insert-tcy = 竖排内横排
+    .tip = 在竖排文字中将数字等横向并排
+    .aliases = 纵横混排
+cmd-insert-page_break = 从此处换页
+    .tip = 从这里开始新的一页
+    .aliases = 分页符|分页|插入分页符
+cmd-insert-toc = 生成目录
+    .tip = 根据标题生成目录
+    .aliases = 目录
+cmd-design-theme = 选择主题
+    .tip = 选择整个文档的外观
+    .aliases = 主题
+cmd-design-colors = 颜色搭配
+    .tip = 选择标题等使用的颜色搭配
+    .aliases = 颜色|主题颜色
+cmd-design-fonts = 字体搭配
+    .tip = 选择标题和正文的字体
+    .aliases = 字体|主题字体
+cmd-design-used_fonts = 已用字体
+    .tip = 列出文档中使用的字体，并可统一替换
+    .aliases = 替换字体|Replace fonts
+cmd-design-edit_styles = 调整样式
+    .tip = 调整标题和正文的样式
+    .aliases = 修改样式|样式
+cmd-layout-paper = 选择纸张
+    .tip = 选择纸张大小
+    .aliases = 纸张大小
+cmd-layout-margins = 设置页边距
+    .tip = 设置页面四周的边距
+    .aliases = 页边距
+cmd-layout-orientation = 纸张横竖
+    .tip = 将纸张设为纵向或横向
+    .aliases = 纸张方向
+cmd-layout-yokogaki = 改为横排
+    .tip = 将文档改为横排
+    .aliases = 文字方向|横排|水平
+cmd-layout-genko = 稿纸竖排
+    .tip = 在稿纸方格中竖排书写
+    .aliases = 文字方向|竖排|垂直|稿纸设置
+cmd-layout-grid = 方格设置
+    .tip = 设置每行字数、行数和文字大小
+    .aliases = 稿纸设置|文档网格|字数和行数
+cmd-layout-columns = 分成多栏
+    .tip = 将正文分成多栏
+    .aliases = 栏|分栏
+cmd-review-accept = 采纳建议
+    .tip = 将 AI 的建议写入正文
+    .aliases = 接受|接受修订
+cmd-review-reject = 拒绝建议
+    .tip = 关闭 AI 的建议，不写入正文
+    .aliases = 拒绝|拒绝修订
+cmd-review-prev = 上一条建议
+    .tip = 转到上一条建议
+    .aliases = 上一处|上一处修订
+cmd-review-next = 下一条建议
+    .tip = 转到下一条建议
+    .aliases = 下一处|下一处修订
+cmd-review-accept_all_but_delete = 采纳删除以外的建议
+    .tip = 将删除以外的所有建议写入正文
+    .aliases = 接受所有修订
+cmd-review-word_count = 统计字数
+    .tip = 统计正文的字数
+    .aliases = 字数统计
+cmd-review-proofread = 请 AI 校对
+    .tip = 请已连接的 AI 校对文章
+    .aliases = 拼写和语法|编辑器|校对
+cmd-ai-connect = 连接 AI
+    .tip = 设置 AI（MCP 客户端）的连接方式
+    .aliases = 连接设置|MCP
+cmd-ai-read_only = 只允许读取
+    .tip = AI 只能读取文档
+    .aliases = 只读|权限
+cmd-ai-approval = 确认后写入
+    .tip = AI 的更改经您确认后才写入正文
+    .aliases = 审批|权限
+cmd-ai-auto = 直接写入
+    .tip = AI 的更改立即写入正文
+    .aliases = 自动批准|权限
+cmd-ai-protect = 禁止 AI 改写
+    .tip = 不让 AI 改写选中的段落
+    .aliases = 保护范围|限制编辑
+cmd-ai-log = 操作记录
+    .tip = 查看 AI 的操作记录
+    .aliases = 操作日志
+cmd-ai-revert = 还原 AI 的更改
+    .tip = 一次还原 AI 写入的所有更改
+    .aliases = 撤销 AI 的更改
+cmd-view-edit = 写作视图
+    .tip = 以连续的正文显示并书写
+    .aliases = 编辑视图|草稿|Web 版式视图
+cmd-view-page = 按页查看
+    .tip = 查看作者版式的页面（不能直接编辑）
+    .aliases = 页面视图|阅读视图
+cmd-view-outline = 标题列表
+    .tip = 在左侧显示标题列表
+    .aliases = 大纲|导航窗格
+cmd-view-proposals = 建议列表
+    .tip = 在右侧显示 AI 的建议
+    .aliases = 建议面板|审阅窗格
+cmd-view-zoom_in = 放大显示
+    .tip = 放大显示正文
+    .aliases = 缩放|放大
+cmd-view-zoom_out = 缩小显示
+    .tip = 缩小显示正文
+    .aliases = 缩放|缩小
+cmd-view-zoom_100 = 原始大小
+    .tip = 以原始大小显示正文
+    .aliases = 100%
+cmd-view-ribbon_compact = 单行功能区
+    .tip = 将功能区收成细细的一行
+    .aliases = 折叠功能区|功能区显示选项|简化功能区
+cmd-view-command_search = 查找命令
+    .tip = 按名称查找并执行命令
+    .aliases = 搜索|告诉我|操作说明搜索
+
+## Ribbon (tab names follow Word; group names are Lenpitsu's own)
+
+tab-file = 文件
+tab-home = 开始
+tab-insert = 插入
+tab-design = 设计
+tab-layout = 布局
+tab-review = 审阅
+tab-ai = AI
+tab-view = 视图
+group-file-document = 文档
+group-file-export = 导出
+group-file-print = 打印
+group-home-undo = 撤销
+group-home-clipboard = 剪贴
+group-home-font = 文字外观
+group-home-paragraph = 段落格式
+group-home-styles = 标题与正文
+group-home-find = 查找
+group-insert-table = 表格
+group-insert-image = 图片
+group-insert-math = 公式
+group-insert-notes = 注释与目录
+group-insert-japanese = 注音与竖排
+group-insert-page = 页面
+group-design-theme = 主题
+group-design-look = 外观
+group-design-styles = 样式
+group-layout-page = 页面
+group-layout-direction = 排版方向
+group-layout-columns = 分栏
+group-layout-document = 文档
+group-review-proposals = AI 的建议
+group-review-writing = 文章
+group-ai-connect = 连接
+group-ai-permission = 本文档的 AI 权限
+group-ai-record = 记录
+group-view-views = 查看方式
+group-view-show = 显示内容
+group-view-zoom = 显示大小
+group-view-ribbon = 功能区
+ribbon-expand = ▼ 展开功能区
+    .tip = 将功能区恢复为正常大小
+ribbon-collapse = ▲ 收成一行
+    .tip = 将功能区收成细细的一行
+ribbon-more = 更多命令
+command-search = 查找命令
+    .hint = 查找命令（Alt+Q）
+    .none = 未找到
+    .via-alias = （{ $alias }）
+# First line of a button tooltip (when it has a shortcut)
+command-with-shortcut = { $label }（{ $shortcut }）
+
+## Main window
+
+# Window title. $dirty is "● " when there are unsaved changes
+window-title = { $dirty }{ $title } - { -brand }
+proposal-apply-failed = 无法应用建议：{ $error }
+status-chars = { $count } 字
+status-paragraphs = { $count } 段
+# Writing view of manuscript paper: with characters selected, number of lines with characters, the sheet with
+# the cursor
+status-selected = { $selected } / { $count } 字
+status-lines = { $count } 行
+status-sheet = 第 { $page } 张，共 { $total } 张
+# Small tags above the squares on manuscript paper
+page-break = 换页
+page-break-remove = 移除
+page-break-add = 插入换页
+page-break-drop = 移除换页
+page-break-before-table = 已在表格前换页
+page-break-before-picture = 已在图片前换页
+sheet-table = 表格
+sheet-picture = 图片
+sheet-picture-no-alt = （没有说明的图片）
+# Tags for AI suggestions (spoken, and the short one above the squares), and the top right of the card
+sheet-suggestion = 建议 { $n }
+sheet-suggestions = 建议 { $from } 至 { $to }
+sheet-suggestion-tag = 建议 { $n }
+sheet-suggestions-tag = 建议 { $from }–{ $to }
+sheet-suggestion-of = 第 { $n } 条，共 { $total } 条
+# The first time a heading, bold and so on is applied in a manuscript document
+sheet-same-look = 在稿纸上外观相同。改为横排后，会按设置的外观显示
+status-mode-yokogaki = 横排（写作视图）
+status-mode-genko = 稿纸（写作视图）
+status-mode-pages = 横排（按页查看）
+status-mode-pages-genko = 稿纸（按页查看）
+# The bar at the bottom: whether there are changes, and the hover text
+status-saved = 已保存
+status-saved-tip = 已保存到 { $file }。
+status-changed = 有更改
+status-changed-tip = { $file } 有未保存的更改。单击即可保存。
+status-changed-new-tip = 此文档还没有存为文件。单击可选择保存位置。
+status-never-saved = 尚未保存
+status-never-saved-tip = 这是新文档，还没有任何内容。
+status-saving = 正在保存
+# Insert and overwrite (the Insert key), CapsLock
+status-insert = 插入
+status-insert-tip = 输入的文字会插入到光标处。按 Insert 键切换。
+status-overwrite = 改写
+status-overwrite-tip = 输入的文字会替换后面的文字。按 Insert 键切换。
+status-overwrite-on = 已切换为改写。按 Insert 键可恢复
+status-caps = CapsLock
+status-caps-tip = 输入的英文字母为大写。按 CapsLock 键可关闭。使用日语键盘时，请同时按住 Shift 键。
+status-no-ime = 无法使用输入法
+# AI apps that are connected. $policy is the permission of the AI
+status-ai-none = AI：未连接
+status-ai-none-tip = AI 应用使用 Lenpitsu 时会自动连接。单击可打开“连接 AI”。
+status-ai-one = AI：{ $app }（{ $policy }）
+status-ai-one-tip = { $app } 已连接。
+status-ai-one-used-tip = { $app } 已连接。上次使用：{ $when }。
+status-ai-many = AI：{ $count } 个应用（{ $policy }）
+status-ai-many-tip = { $apps } 已连接。
+status-ai-many-used-tip = { $apps } 已连接。上次使用的是 { $app }（{ $when }）。
+# What goes between names in a list, and the last two names
+status-ai-list = 、
+status-ai-and = { $a } 和 { $b }
+status-ai-failed = AI 无法连接
+status-ai-failed-tip = 请检查是否已打开另一个 Lenpitsu 窗口。单击可打开“连接 AI”。
+status-pending = { $count } 条待确认
+outline-title = 标题列表
+outline-empty-heading = （空标题）
+outline-none = 添加标题后，会列在这里
+ai-log-title = AI 操作记录
+ai-permission-changed = AI 权限：{ $policy }
+word-count-result = 字数 { $all }（不计空格 { $no_space }），段落 { $paragraphs }
+ime-tsf = 文字输入：TSF
+ime-tsf-failed = 文字输入：无法使用 TSF（{ $error }）
+ime-none = 文字输入：无
+ime-unsupported = 文字输入：不支持此操作系统
+
+## Connecting AI
+
+connect-title = 连接 AI
+connect-manual = 手动设置其他应用
+connect-listening = 正在接受连接：{ $address }
+connect-listen-failed = 无法接受 AI 应用的连接：{ $error }
+connect-pipe-note = 只有这台电脑上的应用可以连接，其他电脑无法连接。
+connect-json-intro = 请将以下内容添加到应用的 MCP 设置中。
+connect-json-name = 要添加到应用的设置（JSON）
+connect-copy-json = 复制设置
+connect-port = 端口
+connect-http-enable = 同时接受通过 URL 的连接（HTTP）
+connect-http-note = 只在 127.0.0.1 上监听，并且只接受带有令牌的请求。来自浏览器的请求会被拒绝。令牌保存在 Windows 凭据管理器中。
+connect-http-intro = 请将 URL 和令牌添加到应用的设置中。不要让他人看到令牌。
+connect-copy-http = 复制 HTTP 设置
+connect-regenerate-token = 重新生成令牌
+    .tip = 怀疑令牌已泄露时使用。使用旧令牌的应用在更新设置之前将无法连接
+connect-regenerate-failed = 无法重新生成令牌：{ $error }
+
+## AI proposals
+
+policy-read-only = 只读
+policy-approval = 确认后写入
+policy-auto = 直接写入
+connect-token-failed = 无法准备令牌：{ $error }
+# Wraps text in brackets (full-width brackets in Chinese)
+in-parens = （{ $text }）
+ai-proposal = AI 的建议
+panel-policy-read-only = AI 只能读取，提出的更改会被拒绝。
+panel-policy-approval = AI 的更改在您采纳之前不会写入正文。
+panel-policy-auto = AI 的更改会立即写入正文（按 Ctrl+Z 可撤销）。
+panel-empty = 还没有建议。AI 应用提出更改建议后，会显示在这里。
+panel-reject-reason = 拒绝的理由
+    .hint = 可不填。AI 会看到
+panel-accept-all-but-delete = 采纳删除以外的全部建议
+panel-reject-all = 全部拒绝
+panel-reason = 理由：{ $reason }
+panel-jump = 转到正文中的此处
+panel-amended = 经人工修改后采纳
+panel-amend-text = 要修改的文字
+panel-accept-amended = 采纳修改后的文字
+panel-cancel-amend = 放弃修改
+panel-amend = 修改
+    .tip = 先修改建议的文字，再采纳
+panel-compare = 并排查看
+    .tip = 将大幅改写左右并排对比
+panel-revert = 还原此建议写入的更改
+panel-accept-proposal = 采纳整个建议
+accept = 采纳
+reject = 拒绝
+compare-title = 并排对比改写内容
+compare-current = 当前正文
+compare-by = { $app } 的建议
+compare-by-reason = { $app } 的建议。理由：{ $reason }
+compare-note = 已采纳的更改可按 Ctrl+Z 撤销
+ai-log-empty = 还没有 AI 操作。
+seconds-ago = { $count } 秒前
+minutes-ago = { $count } 分钟前
+state-pending = 待确认
+state-accepted = 已采纳
+state-rejected = 已拒绝
+state-stale = 已失效
+    .edit = 已失效（对应的文字已被手动更改）
+state-partial = 部分采纳
+state-reverted = 已还原
+# The "Result" column of the activity record (built from the kind of result, not from the English text
+# returned to the AI)
+log-documents = { $count } 个文档
+log-outline = { $count } 个区块
+log-read = { $count } 字
+log-read-more = { $count } 字（后面还有）
+log-search = 找到 { $count } 处
+log-search-capped = 找到 { $count } 处（已达上限）
+log-layout = 版面信息
+log-proposed-pending = 1 条建议等待确认
+log-proposed-applied = 1 条建议已写入正文
+log-proposed-confirm = 1 条建议等待确认（删除量较大）
+log-failed-not-open = 该文档没有打开
+log-failed-no-block = 找不到对应的段落
+log-failed-no-proposal = 没有该建议
+log-failed-bad-request = 请求不正确
+log-failed-refused = 已拒绝（只读权限、受保护的区块、读取后又有更改等）
+# Shown when hovering over a failed line. $text is the English text returned to the AI
+log-sent-to-ai = 返回给 AI 的内容：{ $text }
+edit-replace = 替换
+edit-insert = 插入
+edit-delete = 删除
+edit-title = 标题
+kind-change = 将{ $from }改为{ $to }
+block-paragraph = 段落
+block-heading = { $level } 级标题
+block-bullet = 符号列表
+block-numbered = 编号列表
+block-cell = 表格单元格
+
+## Files
+
+file-filter-epub = EPUB（Lenpitsu 文档）
+file-filter-pdf = PDF
+file-filter-docx = Word 文档（docx）
+file-filter-md = Markdown
+# "Save as type" in the save dialog
+file-type-both = EPUB（包含两个版本：作者版式和流式）
+file-type-reflow = EPUB（仅流式版本）
+file-opened = 已打开：{ $path }
+file-opened-skipped = （以下内容 Lenpitsu 尚不支持，因此未显示：{ $elements }）
+file-opened-settings-lost = （此文档的部分设置无法读取，已改用默认值）
+file-opened-auto-refused = （此文档保存时的权限是“直接写入”，但不是在这台电脑上选择的，因此已改为“确认后写入”）
+autosave-failed = 自动保存失败。请检查磁盘剩余空间。Lenpitsu 每 30 秒会重试一次
+file-open-failed = 无法打开：{ $error }
+file-saved = 已保存：{ $path }{ $pages }
+file-saved-pages = （作者版式 { $count } 页）
+file-saved-reflow-only = （仅流式版本）
+file-exported = 已导出：{ $path }
+file-export-failed = 无法导出：{ $error }
+file-export-onto-self = 不能导出到当前文档所在的文件。请换一个名称
+file-save-failed = 无法保存：{ $error }
+# Unsaved changes and pending proposals
+confirm-save-title = 要保存“{ $title }”吗？
+confirm-unsaved = 有未保存的更改。
+confirm-proposals-not-saved = { $count } 条待确认的 AI 建议即使保存也不会保留。
+confirm-pending-proposals = 有 { $count } 条建议等待确认
+confirm-save-new = 保存并新建
+confirm-save-open = 保存并打开
+confirm-save-close = 保存并关闭
+confirm-dont-save-new = 不保存，直接新建
+confirm-dont-save-open = 不保存，直接打开
+confirm-dont-save-close = 不保存，直接关闭
+confirm-lose-new = 放弃建议并新建
+confirm-lose-open = 放弃建议并打开
+confirm-lose-close = 放弃建议并关闭
+confirm-lost-new = 新建文档后，尚未采纳的 AI 建议将会丢失。
+confirm-lost-open = 打开其他文件后，尚未采纳的 AI 建议将会丢失。
+confirm-lost-close = 关闭后，尚未采纳的 AI 建议将会丢失。
+confirm-cancel = 取消
+
+## Recovering from autosave
+
+recover-title = 有文档未保存就关闭了
+recover-intro = 可以从自动保存的内容恢复。
+recover-autosaved = 自动保存于{ $when }
+recover-discard-warning = 丢弃后无法恢复。
+recover-keep = 保留
+recover-later = 以后再说
+recover-later-note = 下次启动时会再次询问
+recover-done-rest = 已恢复：{ $title }（保存后才会保留）。其余 { $count } 个文档将在下次启动时询问
+recover-unsaved-document = 从未保存过的文档
+recover-restore = 恢复
+recover-discard = 丢弃
+recover-save-first = 请先保存当前文档，再进行恢复
+recover-missing = 找不到
+recover-done = 已恢复：{ $name }（保存后才会保留）
+recover-done-not-copied = 已恢复：{ $name }。由于无法写入新的自动保存副本，原来的副本仍然保留。请尽快保存
+recover-failed = 无法恢复：{ $error }
+within-a-minute = 1 分钟内
+hours-ago = { $count } 小时前
+days-ago = { $count } 天前
+
+## Startup
+
+ui-font-missing = 未找到可用的界面字体
+log-write-failed = 无法写入日志：{ $error }
+
+## Registering with AI apps
+
+client-not-registered = 尚未连接
+client-registered = 已连接。{ $note }
+client-elsewhere = 已连接到另一位置的 Lenpitsu
+client-extension = 已通过扩展连接
+client-doubled = 同时也通过扩展连接，因此每个工具都会出现两次。单击“断开”后，只保留扩展
+client-unreadable = 无法读取设置（{ $error }）
+client-no-command = 缺少 command
+client-config-not-object = 设置文件的格式不符（不是 JSON 对象）
+client-config-bad-servers = { $key } 的格式不符
+client-not-found = 未找到 { $client }
+client-old-removed = 原来的连接已断开，但未能建立新连接，目前处于未连接状态（{ $error }）。请再次单击“连接”
+client-run-failed = 无法运行 { $client }：{ $error }
+client-disconnected = 已断开。重新打开 { $client } 后生效
+client-change-failed = 无法更改设置：{ $error }
+client-others = 这台电脑上未找到：{ $clients }
+client-definition-bad = 无法读取 AI 应用的定义文件 { $file }：{ $error }
+client-backup-failed = 无法创建备份：{ $error }
+client-relay-missing = 找不到用于连接 AI 应用的 lenpitsu-mcp.exe。请重新安装 Lenpitsu。
+client-intro = 选择您使用的 AI 应用，Lenpitsu 会自动添加所需的设置。
+client-connect = 连接
+client-reconnect = 改为连接到这里
+client-disconnect = 断开
+# Name for screen readers. $action is the text on the button
+client-button-name = { $client }：{ $action }
+client-none = 这台电脑上没有找到可以连接 Lenpitsu 的 AI 应用。
+client-changing = 正在更改设置…
+# Guide to installing the extension. $client is the name of the app
+client-extension-off = 扩展已安装，但处于关闭状态。请在 { $client } 设置的“扩展”中将其打开。
+client-extension-install = 以扩展方式安装
+client-extension-switch = 改用扩展
+client-extension-reinstall = 重新安装或移除
+client-extension-optional = 如果使用“连接”，则不需要扩展。
+client-extension-find = 打开文件夹，找到这个文件。
+client-extension-drag = 打开 { $client }，将文件拖入其窗口。
+client-extension-confirm = 出现确认提示时，请查看内容后安装。
+client-extension-after = 安装完成后，这一行会变为“已通过扩展连接”。
+client-extension-disconnect-first = 请先单击“断开”。如果两种方式并存，每个工具都会出现两次。
+client-extension-remove = 在 { $client } 设置的“扩展”中删除 Lenpitsu。如果只想移除，到此即可。
+client-extension-quit = 退出 { $client }（通知区域的图标也要退出）。
+client-extension-drag-again = 打开 { $client }，将这个文件拖入其窗口。
+client-extension-missing = 找不到扩展文件（{ $file }）。请重新解压 Lenpitsu 的 zip 文件，或使用“连接”。
+client-open-folder = 打开文件夹
+client-folder-failed = 无法打开文件夹：{ $error }
+
+## Editing surface
+
+# Name of the text area for screen readers
+canvas-name = 正文
+suggest-delete-paragraph = 此建议将删除该段落
+suggest-accept-tip = 将此建议写入正文
+suggest-reject-tip = 不写入此建议
+
+## Display language
+
+cmd-view-language = 界面语言
+    .tip = 选择界面语言（日本語、English、简体中文，或已添加语言文件的语言）
+    .aliases = 语言|Language|显示语言|语言首选项
+group-view-language = 语言
+language-title = 界面语言
+language-follow-system = 与 Windows 一致
+language-system-now = 当前为{ $name }
+language-intro = 选择菜单和按钮使用的语言。文档的语言不会改变。
+language-from-user = 自行添加的语言文件
+language-add = 添加语言
+language-files-note = 将语言文件（.ftl）放入各语言的文件夹后，就会出现在上面的列表中。
+language-open-folder = 打开语言文件夹
+language-folder-failed = 无法打开语言文件夹：{ $error }
+language-save-failed = 无法保存设置（语言已切换）：{ $error }
+language-file-problems = 您添加的语言文件有问题：
+# $count is the number of errors. The parts with errors are skipped; the other lines are used
+language-file-syntax = { $path }：有 { $count } 处语法错误（这些部分不会使用）
+language-file-unreadable = { $problem }
+
+## Saving and opening (lower layer)
+export-xhtml-unreadable = 无法读取 XHTML：{ $error }
+export-not-epub = 无法作为 EPUB 打开：{ $error }
+export-package-unreadable = 无法读取包文档：{ $error }
+export-no-rendition = 没有可用的呈现版本
+export-file-unreadable = 无法读取 { $path }：{ $error }
+export-no-font = 这台电脑上没有可用的字体
+# Names of the two renditions written into the EPUB (a reader may show them when choosing one)
+rendition-layout = 作者版式
+rendition-reflow = 流式
+
+## Connecting AI (listening failed)
+connect-pipe-in-use = 已存在同名管道（可能已启动了两个 Lenpitsu）
+connect-port-in-use = 端口 { $port } 正被其他程序使用
+
+## Document format settings
+
+cmd-layout-document_format = 文档格式
+    .tip = 设置本文档的保存形式（包含两个版本，或仅流式版本）和文档语言
+    .aliases = 文档格式设置|流式|仅保存流式版本|固定版式|保存格式|文档语言|设置校对语言|reflow
+doc-settings-title = 文档设置
+doc-settings-layout = 排版
+doc-settings-page = 纸张与页边距
+doc-settings-form = 保存形式与语言
+doc-settings-meta = 标题与作者
+doc-settings-apply = 确定
+doc-settings-cancel = 取消
+doc-settings-note = 下次保存时写入文件
+doc-settings-saved-form = 保存形式
+doc-settings-fixed = 固定版式
+    .note = 保持页面的版式，同时包含流式版本
+doc-settings-reflow = 流式
+    .note = 文字随阅读屏幕自动重排，不包含页面版式
+doc-settings-language = 文档语言
+doc-settings-language-note = 电子书阅读器据此朗读和选择字形。界面语言不会改变。
+doc-settings-other-language = 指定其他语言…
+doc-settings-language-tag = 语言标记
+doc-settings-bad-tag = 不是有效的语言标记（例如：fr、pt-BR）
+doc-settings-doc-title = 标题
+    .note = 留空时，以文件名作为标题。
+doc-settings-author = 作者
+    .note = 也会写入导出的 EPUB、docx 和 PDF。可以留空。
+dialog-close = 关闭
+
+## Paper and margins
+
+page-paper = 纸张
+page-paper-item = { $name }（{ $width } × { $height } 毫米）
+page-paper-custom = 自定义大小
+page-portrait = 纵向
+page-landscape = 横向
+page-margins = 页边距
+page-all-sides = 四周
+page-top = 上
+page-bottom = 下
+page-left = 左
+page-right = 右
+page-capacity = 每行 { $chars } 字 × { $lines } 行
+page-paper-size = 纸张大小
+page-size = { $name } { $side }　{ $width } × { $height } 毫米
+page-text = 正文文字
+page-text-size = 大小
+page-text-pitch = 行距
+page-reset = 恢复默认值
+page-now-landscape = 纸张已改为横向
+page-now-portrait = 纸张已改为纵向
+page-now-yokogaki = 已改为横排。选择“稿纸竖排”可恢复原来的方格
+
+## Layout
+layout-direction = 排版方向
+layout-horizontal = 横排
+layout-manuscript = 稿纸（竖排）
+grid-title = 方格
+grid-preset = { $count } 字稿纸（{ $chars } 字 × { $lines } 行）
+grid-custom = 自定义字数
+grid-chars = 每行
+    .unit = 字
+grid-lines = 每页
+    .unit = 行
+grid-size = 文字大小
+grid-fit = 按纸张调到最大
+grid-ruled = 显示格线
+grid-edges = 行首与行尾
+grid-hang = 将“，”“。”等悬挂在行外
+grid-strict = “っ”“ー”等日文小假名也不放在行首
+grid-too-large = 此纸张最大可用 { $max } 磅。
+grid-too-small = 文字太小。请加大纸张，或减少字数或行数。
+genko-lost-tables = { $count } 个表格只显示其中的文字
+genko-lost-math = { $count } 个公式显示为代码
+genko-lost-pictures = { $count } 张图片显示为说明文字
+genko-lost-two = { $a }，{ $b }
+genko-lost-three = { $a }，{ $b }，{ $c }
+genko-lost = { $list }。内容不会从文档中删除，改回横排后即可恢复原样。
+
+## Settings window
+
+settings-title = 设置
+# Separator between names in a list
+list-separator = { "、" }
+connect-http-heading = 通过 URL 连接的应用
+ai-log-intro = AI 应用在 Lenpitsu 中的操作，按从新到旧排列。
+ai-log-capped = 显示最新的 { $count } 条。
+log-head-time = 时间
+log-head-app = AI 应用
+log-head-action = 操作
+log-head-result = 结果
+log-did-documents = 查看了打开的文档
+log-did-outline = 查看了标题列表
+log-did-read = 读取了正文
+log-did-search = 搜索了正文
+log-did-layout = 查看了页面版式
+log-did-propose = 提出了改写建议
+log-did-title = 提出了标题建议
+log-did-status = 查看了建议的状态
+
+# Panel widths, and the check before saving over a file
+panel-width-save-failed = 无法将列表宽度保存到设置中：{ $error }
+outline-edge = 标题列表的宽度
+right-panel-edge = 右侧列表的宽度
+overwrite-title = 覆盖保存会丢失部分内容
+overwrite-body = “{ $file }”中有 Lenpitsu 尚不支持的内容。如果覆盖保存，以下内容将从文件中消失。
+overwrite-changed-title = 此文件在打开之后被更改过
+overwrite-changed-body = “{ $file }”在 Lenpitsu 中打开或保存之后，被其他应用或其他电脑更改过。如果覆盖保存，那些更改将会丢失。
+overwrite-hint = 换名保存时，原来的文件保持不变。
+overwrite-other-name = 换名保存
+overwrite-anyway = 覆盖保存
+loss-image = 图片和图形
+loss-math = 公式
+loss-aside = 注释和文本框
+loss-rule = 分隔线
+loss-text = 段落以外的文字
+loss-format = 换行、引用等格式（文字会保留）
+loss-style = 样式（CSS）和内嵌的字体
+loss-media = 正文以外的图片、音频和视频（封面等）
+loss-metadata = 出版社、日期等信息
+loss-vertical = 竖排（将变为横排）
+loss-chapters = 非文字的章节
+loss-links = 指向文档内部的链接
+
+# Tables
+
+table-size = { $cols } 列 × { $rows } 行
+table-cols = 列
+table-rows = 行
+table-insert = 插入
+table-paste-hint = Excel 或 CSV 的表格可以直接粘贴到正文中。
+table-header-row = 首行作为表头
+table-rows-cols = 行和列
+table-paste-as-text = 改为粘贴文字
+table-row-above = 在上方添加行
+table-row-below = 在下方添加行
+table-col-left = 在左侧添加列
+table-col-right = 在右侧添加列
+table-delete-row = 删除此行
+table-delete-col = 删除此列
+table-delete = 删除表格
+table-paste-too-big = 表格太大，已作为文字粘贴
+table-paste-broken = 无法识别为表格，已作为文字粘贴
+copy-text-only = 只选中了表格的一部分，因此仅复制了文字（不含格式、注音和图片）。选中整个表格即可完整复制
+table-not-in-genko = 表格可用于横排文档，不能放在稿纸上。
+
+# Equations
+
+math-insert-title = 插入公式
+math-edit-title = 修改公式
+math-result = 效果
+math-own-line = 单独成行
+math-in-text = 放在文字中
+math-source = 公式
+math-simple = 简易写法
+math-empty = 输入后，这里会显示公式的样子
+math-hint = 例如：a/b
+math-hint-latex = 例如：\frac{"{"}a{"}"}{"{"}b{"}"}
+math-ok = 确定
+math-ctrl-enter = 也可以按 Ctrl+Enter
+math-no-font = 未找到公式字体（{ $font }）。仍可插入公式，但在正文中会显示为普通字符。
+math-latex-only = 有些部分无法用简易写法表示，因此用 LaTeX 修改。
+math-letters = “{ $word }”已按一个个变量处理。如果要作为单词，请写成 "{ $word }"
+math-not-in-genko = 公式可用于横排文档，不能放在稿纸上。
+math-failed = 无法插入公式：{ $error }
+math-symbol-tip = { $name }　{ $how }
+math-eg-frac = 分数
+math-eg-sup = 上标
+math-eg-sub = 下标
+math-eg-sqrt = 平方根
+math-group-common = 常用
+math-group-greek = 希腊字母
+math-group-relations = 关系与运算
+math-group-arrows = 箭头
+math-group-brackets = 括号与矩阵
+math-err-command = 没有“{ $name }”这个命令
+math-err-command-name = 请在“\”后面输入命令名称
+math-err-needs = 请在这里加上“{ $what }”
+math-err-unclosed = “{ $open }”没有闭合。请加上“{ $close }”
+math-err-extra = 多了一个“{ $close }”。请删除它，或在前面加上对应的括号
+math-err-argument = 这里缺少内容。请在后面输入
+math-err-denominator = 缺少分母。请在“/”后面输入
+math-err-base = “{ $what }”前面没有内容
+math-err-script = 请在“{ $what }”后面输入要附加的内容
+math-err-double = 连续出现了两个上标或两个下标。请用括号括起来
+math-err-delimiter = 请在这里输入括号
+math-err-matrix = “&”和“\\”只能在矩阵中使用
+math-err-deep = 括号等嵌套得太深
+math-err-unexpected = 这个符号不能写在这里
+math-sym-frac = 分数
+math-sym-sup = 上标
+math-sym-sub = 下标
+math-sym-sqrt = 平方根
+math-sym-root = n 次方根
+math-sym-sum = 求和
+math-sym-prod = 求积
+math-sym-int = 积分
+math-sym-lim = 极限
+math-sym-paren = 圆括号
+math-sym-matrix = 矩阵
+math-sym-cases = 分段函数
+math-sym-pm = 正负号
+math-sym-times = 乘号
+math-sym-leq = 小于等于
+math-sym-geq = 大于等于
+math-sym-neq = 不等于
+math-sym-infty = 无穷大
+math-sym-alpha = Alpha
+math-sym-beta = Beta
+math-sym-gamma = Gamma
+math-sym-delta = Delta
+math-sym-epsilon = Epsilon
+math-sym-zeta = Zeta
+math-sym-eta = Eta
+math-sym-theta = Theta
+math-sym-iota = Iota
+math-sym-kappa = Kappa
+math-sym-lambda = Lambda
+math-sym-mu = Mu
+math-sym-nu = Nu
+math-sym-xi = Xi
+math-sym-pi = Pi
+math-sym-rho = Rho
+math-sym-sigma = Sigma
+math-sym-tau = Tau
+math-sym-upsilon = Upsilon
+math-sym-phi = Phi
+math-sym-chi = Chi
+math-sym-psi = Psi
+math-sym-omega = Omega
+math-sym-big-gamma = 大写 Gamma
+math-sym-big-delta = 大写 Delta
+math-sym-big-theta = 大写 Theta
+math-sym-big-lambda = 大写 Lambda
+math-sym-big-xi = 大写 Xi
+math-sym-big-pi = 大写 Pi
+math-sym-big-sigma = 大写 Sigma
+math-sym-big-upsilon = 大写 Upsilon
+math-sym-big-phi = 大写 Phi
+math-sym-big-psi = 大写 Psi
+math-sym-big-omega = 大写 Omega
+math-sym-approx = 约等于
+math-sym-equiv = 恒等于、同余
+math-sym-sim = 相似
+math-sym-propto = 成正比
+math-sym-in = 属于
+math-sym-notin = 不属于
+math-sym-subset = 真子集
+math-sym-subseteq = 子集
+math-sym-cup = 并集
+math-sym-cap = 交集
+math-sym-forall = 任意
+math-sym-exists = 存在
+math-sym-therefore = 所以
+math-sym-because = 因为
+math-sym-div = 除号
+math-sym-cdot = 点乘
+math-sym-partial = 偏导数
+math-sym-nabla = Nabla 算子
+math-sym-to = 右箭头
+math-sym-leftarrow = 左箭头
+math-sym-leftrightarrow = 左右箭头
+math-sym-implies = 推出
+math-sym-implied = 反向推出
+math-sym-iff = 等价
+math-sym-uparrow = 上箭头
+math-sym-downarrow = 下箭头
+math-sym-mapsto = 映射箭头
+math-sym-bracket = 方括号
+math-sym-brace = 花括号
+math-sym-abs = 绝对值
+math-sym-norm = 范数
+math-sym-floor = 向下取整
+math-sym-ceil = 向上取整
+math-sym-angle = 尖括号
+math-sym-pmatrix = 圆括号矩阵
+math-sym-vector = 列向量
+
+# Fonts
+
+font-role-body = 正文
+font-role-heading = 标题
+font-role-math = 公式
+font-mixed = 多种字体
+font-missing-tip = 这台电脑上没有 { $name }，现以 { $used } 显示。文档中的设置保持不变
+font-math-tip = 公式的字体可在“已用字体”中更改
+font-search = 查找字体
+font-follow-body = 与正文一致
+font-follow-heading = 与标题一致
+font-section-used = 本文档使用的字体
+font-section-added = 已添加的字体
+font-section-pc = 这台电脑上的字体
+font-latin-only = 仅英文和数字
+font-no-chinese = 不含中文
+font-none-found = 未找到
+font-add = 添加字体…
+font-auto = 自动
+font-with-name = { $choice }（{ $font }）
+find-title = 查找
+find-word = 查找内容
+find-count = 第 { $at } 处，共 { $count } 处
+find-none = 未找到
+find-back-to-start = 已回到开头
+find-moved-to-end = 已转到末尾
+find-options = 查找选项
+find-case = 区分大小写
+find-width = 区分全角和半角
+find-reading = 同时查找注音
+find-turn-off = 关闭“{ $option }”后，可找到 { $count } 处。
+find-prev = 上一处
+find-next = 下一处
+find-list = 查找结果
+find-with = 替换为
+find-replace = 替换
+find-replace-all = 全部替换
+find-delete = 删除
+find-delete-all = 全部删除
+find-start = 开头
+find-table = 表格
+find-suggestion = 有建议
+find-suggestion-warn = 此段落有待确认的建议。替换后，该建议将失效。
+find-replaced = 已替换 { $count } 处。按 Ctrl+Z 可撤销
+find-replaced-left = 已替换 { $count } 处，保留了 { $left } 处带有建议的文字。按 Ctrl+Z 可撤销
+find-replaced-ruby = 已替换 { $count } 处，并移除了 { $ruby } 个不再对应的注音。按 Ctrl+Z 可撤销
+find-replaced-left-ruby = 已替换 { $count } 处，保留了 { $left } 处带有建议的文字，并移除了 { $ruby } 个不再对应的注音。按 Ctrl+Z 可撤销
+find-refused = 会与前后的字符连在一起，因此不能放在这里
+
+font-panel-title = 已用字体
+font-use-body = 全部正文
+font-use-heading = 标题 { $count } 处
+font-use-text = 文字 { $count } 处
+font-use-math = 公式 { $count } 处
+font-replace = 替换…
+font-replace-with = 替换为
+font-replace-count = 替换 { $count } 处
+font-replace-all = 替换
+font-place-prev = 上一处
+font-place-next = 下一处
+font-place = 第 { $at } 处，共 { $count } 处
+font-missing-here = 这台电脑上没有，现以 { $used } 显示
+font-replaced = 已将 { $count } 处替换为 { $font }。按 Ctrl+Z 可撤销
+font-replaced-body = 正文字体已改为 { $font }。按 Ctrl+Z 可撤销
+font-replaced-body-and = 已将正文和其他 { $count } 处替换为 { $font }。按 Ctrl+Z 可撤销
+font-notice = 这台电脑上没有“{ $font }”，现以 { $used } 显示。文档中的设置没有改变。
+font-notice-open = 已用字体…
+font-none-mincho = 这台电脑上没有日文明朝体（宋体类）字体，正文现以 { $used } 显示。仍可保存和打印。
+font-none-japanese = 这台电脑上没有日文字体，因此页面和 PDF 中不会显示日文。文档仍可完整保存。
+font-none-song = 这台电脑上没有中文宋体类字体，正文现以 { $used } 显示。仍可保存和打印。
+font-none-chinese = 这台电脑上没有中文字体，因此页面和 PDF 中不会显示中文。文档仍可完整保存。
+doc-settings-fonts = 字体
+doc-fonts-intro = 选择本文档的基本字体。
+doc-fonts-body = 正文
+doc-fonts-heading = 标题
+doc-fonts-sample = 字体示例
+doc-fonts-sample-heading = 春天的图书馆
+doc-fonts-sample-1 = 我在窗边坐下，翻开读到一半的书。
+doc-fonts-sample-2 = 雨声渐渐远了。2026 年 4 月
+font-get-title = 添加字体
+font-get-google = 从 Google Fonts 获取
+font-get-noto = 从 Noto 官方项目获取
+font-get-free = 可免费使用
+font-get-note = 仅在获取字体时联网，不会发送文档内容
+font-get = 获取
+font-get-stop = 停止
+font-get-again = 重试
+font-get-progress = { $done } / { $total } MB
+font-got = 已获取
+font-on-pc = 这台电脑上已有
+font-remove = 移除
+font-removed = 已从 Lenpitsu 中移除 { $font }
+font-own = 使用自己的字体
+    .note = 安装在 Windows 中的字体会直接出现在列表中。其他字体可以从文件添加。
+font-add-file = 从文件添加…
+file-filter-font = 字体
+font-get-done = { $font } 已可使用
+font-get-failed = 无法获取 { $font }。{ $reason }
+font-add-failed = 无法添加“{ $file }”。{ $reason }
+font-get-network = 请检查网络连接
+font-get-status = 未能从网站收到字体（{ $status }）。请稍后重试
+font-get-mismatch = 收到的文件不正确，已丢弃
+font-get-not-a-font = 这不是字体文件
+font-get-disk = 无法写入这台电脑：{ $error }
+font-kind-size = { $kind }　{ $size } MB
+font-kind-mincho = 宋体
+font-kind-gothic = 黑体
+font-kind-maru-gothic = 圆体
+font-kind-ud-mincho = UD 宋体
+font-kind-ud-gothic = UD 黑体
+
+# Fonts to include
+font-embed-title = 选择要嵌入的字体
+font-embed-open = 选择要嵌入的字体…
+font-embed-intro = 以下是本文档使用的字体。请选择要放入 EPUB 的字体。
+font-embed-all = 选择所有可嵌入的字体
+font-embed-count = 将嵌入 { $count } 种字体
+font-embed-none = 不嵌入字体
+font-embed-done = 将嵌入 { $count } 种字体，下次保存时写入文件
+font-embed-done-none = 不嵌入字体
+font-embed-section = 嵌入字体
+font-embed-off = 未嵌入字体
+font-embed-on = { $fonts }
+font-embed-why = 嵌入后，即使读者的设备上没有这些字体，也能看到相同的字形。
+font-embed-replaced = { $from } → { $to }
+font-embed-undo = 撤销
+font-embed-part = 只嵌入用到的字符
+font-embed-part-replace = 单击“确定”后替换字体，并只嵌入用到的字符
+font-embed-whole = 嵌入完整字体（{ $size } MB）
+font-embed-whole-replace = 单击“确定”后替换字体，并嵌入完整字体（{ $size } MB）
+font-embed-check = 查看许可并选择类别后，即可嵌入
+font-embed-not-editable = 不能放入可编辑的文档（由字体厂商设定）
+font-embed-restricted = 禁止放入文档（由字体厂商设定）
+font-embed-get = 从 Google Fonts 获取…
+font-embed-get-hint = 这台电脑上的版本不能嵌入，但 Google Fonts 的版本可以
+font-embed-missing = 这台电脑上没有，无法嵌入
+font-embed-carried = 原样保留所打开文件中的字体
+font-license = 许可
+font-license-none = 字体中没有许可说明
+font-class = 类别
+font-class-free = 免费
+font-class-system = 系统
+font-class-commercial = 商业
+font-class-unknown = 待确认
+font-class-hint = 确认可以分发后，请选择“免费”或“商业”
+font-class-save-failed = 无法将字体类别保存到设置中：{ $error }
+file-exported-fonts = { $fonts } 禁止放入 PDF，因此改用其他字体导出
+
+# The small reading aid window. $text is the base text
+ruby-title = “{ $text }”的注音
+ruby-edit-title = 修改“{ $text }”的注音
+ruby-whole = 整体注音
+ruby-each = 逐字注音
+# Name for screen readers
+ruby-field = “{ $text }”的读音
+ruby-ok = 确定
+ruby-remove = 删除注音
+ruby-select-text = 请选择要注音的文字。
+ruby-select-shorter = 请在同一段落中选择不超过 20 个字。
+
+# Pictures
+picture-files = 图片
+picture-width = 宽度
+picture-small = 小
+picture-medium = 中
+picture-large = 大
+picture-full = 全宽
+picture-describe = 添加说明
+picture-edit-description = 修改说明
+picture-replace = 更换…
+picture-delete = 删除
+# Size shown while dragging a corner
+picture-size = 宽度 { $percent }%
+picture-coarse = 以此宽度打印会显得粗糙
+picture-title = 图片说明
+picture-note = 看不到图片的人会听到这段文字。请简短写明图片的内容。
+picture-decorative = 这是装饰图片，不需要说明
+picture-ok = 确定
+picture-cancel = 取消
+picture-drop-here = 放到横线处
+picture-unshown = 无法显示此图片
+picture-unshown-kept = 只要不删除，保存后仍会保留。
+picture-unsupported = 无法插入 { $file }。请先转换为 JPEG 或 PNG。
+picture-broken = { $file } 已损坏，未能插入。
+picture-too-big = { $file } 太大（上限为 1 亿像素）。请先缩小。
+picture-some-failed = { $total } 张图片中有 { $failed } 张未能插入：{ $files }
+picture-not-in-genko = 图片可用于横排文档，不能放在稿纸上。
+picture-not-in-table = 表格中不能放入图片。
+# Name for screen readers
+picture-spoken = 图片：{ $alt }
+picture-spoken-none = 图片（没有说明）
+file-exported-pictures = { $count } 张无法显示的图片只导出了边框
+
+# Page view
+page-view-back = 返回写作视图
+page-view-paper = { $name } { $side ->
+    [portrait] 纵向
+   *[landscape] 横向
+}
+page-view-of = / { $count } 页
+page-view-one = 单页
+page-view-two = 双页
+page-view-fit = 适合宽度
+page-view-whole = 整页
+page-view-prev = 上一页
+page-view-next = 下一页
+page-view-go = 页码（Ctrl+G）
+page-view-page = 第 { $page } 页
+page-view-read-only = 此处不能书写。请双击要修改的地方。
+page-view-holes = 有 { $count } 张图片无法显示（{ $count ->
+    [1] 第 { $page } 页
+   *[other] 首张在第 { $page } 页
+}）。
+page-view-holes-go = 转到该页
+page-view-making = 正在生成页面（已完成 { $count } 页）
+page-view-waiting = { $count } 条待确认的建议未包含在这些页面中。
+page-view-waiting-go = 查看建议
+page-view-reflow = 这里显示的是打印和 PDF 的效果。
+page-view-reflow-go = 文档设置
+page-view-as-text = 表格、公式或图片中有 { $count } 处以文字显示。
+page-view-as-text-go = 转到第一处
+page-view-failed = 无法生成页面。
+page-view-save-failed = 无法将页面查看方式保存到设置中：{ $error }
+# Shown when hovering over the button of a command that is not made yet
+not-yet = 此版本尚不能使用。
+only-in-writing = 可在写作视图中使用。
+only-in-genko = 可用于稿纸文档。
+# Why "Sideways in vertical" cannot be pressed
+tcy-select = 请先选中 2 到 3 个字符。
+tcy-in-ruby = 带注音的文字需要全部选中才能使用。
+
+# Printing
+print-title = 打印
+print-range = 打印范围
+print-all = { $count ->
+    [0] 全部
+   *[other] 全部（{ $count } 页）
+}
+print-current = { $page ->
+    [0] 当前页
+   *[other] 当前页（第 { $page } 页）
+}
+print-choose = 指定页
+print-choose-hint = 例如：1-3, 5
+print-choose-name = 要打印的页码
+print-choose-bad = 请输入 1 到 { $count } 之间的页码，例如 1-3, 5。
+print-paper = 纸张
+print-paper-name = 打印用的纸张大小
+print-same = 与文档相同（{ $paper }）
+print-actual-note = 按原始大小打印。
+print-two = 每张纸并排打印 2 页
+print-two-note = 在 { $paper } 上按原始大小并排 2 页
+print-larger = 放大以适合纸张
+print-smaller = 缩小到一张纸内
+print-percent = { $percent }%
+print-centre = 原始大小，居中
+print-too-big = 超出纸张，无法选择
+print-waiting = { $count } 条待确认的建议不会打印。
+print-next-note = 份数、双面和颜色在下一步选择。
+print-go = 选择打印机…
+print-cancel = 取消
+print-sheet-of = { $sheet } / { $count } 张
+print-prev = 上一张
+print-next = 下一张
+print-sent = 已发送到打印机（{ $count } 页）
+print-stopped = 已停止打印
+print-no-printer = 未找到可用的打印机。请在 Windows 设置中添加打印机，或导出为 PDF。
+print-pdf = 导出为 PDF…
+print-cut = 此打印机无法打印纸张边缘 { $mm } 毫米的范围，部分文字会被截掉。
+print-cut-smaller = 缩小打印
+print-cut-anyway = 仍然打印
+print-sending = 正在发送到打印机（{ $done } / { $count } 页）
+print-stop = 停止
+print-failed = 无法发送到打印机。
+print-back = 返回
+print-save-failed = 无法将纸张选择保存到设置中：{ $error }

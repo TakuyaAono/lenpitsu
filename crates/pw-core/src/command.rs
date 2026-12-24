@@ -341,10 +341,9 @@ mod tests {
 
     #[test]
     fn labels_differ_from_word_names() {
-        // Display names must be our own (never the names used in Word as they are), in both Japanese and
-        // English
+        // Display names must be our own (never the names used in Word as they are), in every language
         let cat = pw_i18n::Catalog::embedded();
-        for tag in ["ja", "en"] {
+        for (tag, _) in pw_i18n::EMBEDDED {
             let l = cat.localizer(tag);
             for c in COMMANDS {
                 let k = c.key();
@@ -360,9 +359,9 @@ mod tests {
     }
 
     #[test]
-    fn every_command_has_text_in_both_languages() {
+    fn every_command_has_text_in_every_language() {
         let cat = pw_i18n::Catalog::embedded();
-        for tag in ["ja", "en"] {
+        for (tag, _) in pw_i18n::EMBEDDED {
             let keys = cat.keys(tag);
             for c in COMMANDS {
                 let k = c.key();

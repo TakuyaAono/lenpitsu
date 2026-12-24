@@ -16,3 +16,4 @@ command = "{relay}"
 [note]
 ja = "LM Studio のチャットで、使うツールの一覧から「lenpitsu」をオンにすると使えます。"
 en = "In an LM Studio chat, turn on “lenpitsu” in the list of tools to use it."
+zh-Hans = "在 LM Studio 的聊天中，从工具列表打开“lenpitsu”即可使用。"

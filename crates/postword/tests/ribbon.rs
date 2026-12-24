@@ -60,6 +60,11 @@ fn every_button_is_reachable_ja() {
 }
 
 #[test]
+fn every_button_is_reachable_zh() {
+    every_button_is_reachable("zh-Hans");
+}
+
+#[test]
 fn every_button_is_reachable_en() {
     every_button_is_reachable("en");
 }
@@ -147,7 +152,7 @@ fn picking_a_font_keeps_the_selection_and_typing() {
 #[test]
 fn commands_not_made_yet_say_so() {
     let not_yet = [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
-    for lang in ["ja", "en"] {
+    for lang in ["ja", "en", "zh-Hans"] {
         let mut h = harness(Document::new(), lang, 1280.0);
         let why = tr("not-yet");
         assert_ne!(why, "not-yet");

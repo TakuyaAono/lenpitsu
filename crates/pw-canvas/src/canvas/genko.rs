@@ -1006,7 +1006,8 @@ impl Canvas {
                     let step = (all.height() / n).min(s.cell());
                     for (k, g) in text::graphemes(&t).into_iter().enumerate() {
                         let r = Rect::from_min_size(pos2(all.center().x - step / 2.0, all.top() + step * k as f32), Vec2::splat(step));
-                        put(&mut fonts, body, r.translate(o), step * 0.8, g, false, TAG.gamma_multiply(0.7));
+                        let font = fonts.grid.pick_char(g.chars().next().unwrap_or(' '));
+                        put(&mut fonts, font, r.translate(o), step * 0.8, g, false, TAG.gamma_multiply(0.7));
                     }
                 }
                 Some("sheet-picture")

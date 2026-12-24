@@ -33,7 +33,11 @@ impl Row {
 
 /// What is shown on the right for a font without characters for the language of the document.
 pub(super) fn note(f: &Family, t: &Typeset) -> String {
-    if f.covers(t) { String::new() } else { t!("font-latin-only") }
+    match f.covers(t) {
+        true => String::new(),
+        false if t.language.starts_with("zh") => t!("font-no-chinese"),
+        false => t!("font-latin-only"),
+    }
 }
 
 /// A group with a heading.
@@ -42,9 +46,12 @@ pub(super) struct Section {
     pub rows: Vec<Row>,
 }
 
-/// Font name shown on screen (the Japanese name in the Japanese UI).
+/// Name of a font shown on screen (Japanese names on the Japanese screen, and on the Chinese screen, Chinese
+/// names for Chinese fonts only).
 pub(super) fn shown(f: &Family) -> String {
-    if pw_i18n::language().starts_with("ja") { f.name.clone() } else { f.names[0].clone() }
+    let l = pw_i18n::language();
+    let own = l.starts_with("ja") || l.starts_with("zh") && f.covers(Typeset::of("zh-Hans"));
+    if own { f.name.clone() } else { f.names[0].clone() }
 }
 
 /// Turns a name written in the document into the name shown on screen (unchanged if the font is not on this

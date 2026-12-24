@@ -24,6 +24,7 @@ pub use fluent_bundle::FluentValue;
 pub const EMBEDDED: &[(&str, &str)] = &[
     ("ja", include_str!("../locales/ja/lenpitsu.ftl")),
     ("en", include_str!("../locales/en/lenpitsu.ftl")),
+    ("zh-Hans", include_str!("../locales/zh-Hans/lenpitsu.ftl")),
 ];
 
 /// The order in which missing text is filled in (after the chosen language).
@@ -66,7 +67,7 @@ pub struct Language {
 }
 
 impl Catalog {
-    /// Only the embedded Japanese and English.
+    /// Only the built-in languages.
     pub fn embedded() -> Self {
         let mut c = Self::default();
         for (tag, text) in EMBEDDED {

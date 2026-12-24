@@ -691,10 +691,12 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
     let flow = flow(doc, paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = f.typeset.options();
-    let Composer { reg, decos, objects, images, .. } = comp;
-    let set = reg.set;
+    let Composer { mut reg, decos, objects, images, .. } = comp;
     // Page numbers are 10pt whatever the size of the body text
     let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
+    let small = yk::ParaStyle { text: yk::TextStyle { size: 8.0, ..body.text }, line_height: 12.0, ..nombre.clone() };
+    let holes: Vec<_> = images.iter().map(|i| if i.data.size().is_none() { hole_lines(&mut reg, i.data.name(), &small) } else { Vec::new() }).collect();
+    let set = reg.set;
     let out = pw_page::Document { fonts: reg.page, missing: reg.missing, images, ..base };
     if !emit(Step::Start(out.clone())) {
         return;
@@ -723,9 +725,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                 Object::Formula(m) => place_formula(m, math_font.unwrap_or(0), o, &mut pg.items),
                 Object::Picture(i, w, h) => {
                     let at = (o.x, o.baseline - h, *w, *h);
-                    let small = yk::ParaStyle { text: yk::TextStyle { size: 8.0, ..body.text }, line_height: 12.0, ..nombre.clone() };
-                    let data = &out.images[*i].data;
-                    let instead = if data.size().is_none() { hole_text(&set, data.name(), at, &small, &out.fonts, &opts) } else { Vec::new() };
+                    let instead = hole_text(&set, &holes[*i], at, &small, &out.fonts, &opts);
                     pg.items.push(pw_page::Item::Image { x: at.0, y: at.1, w: *w, h: *h, image: *i, instead });
                 }
             }
@@ -749,13 +749,22 @@ fn source_offset(from: &[(usize, usize)], at: usize) -> usize {
     from.partition_point(|f| f.0 <= at).checked_sub(1).map_or(0, |i| from[i].1)
 }
 
-/// Text shown in the frame of a picture that cannot be shown (a notice and the file name). Placed at the
-/// center of the frame.
-fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk::ParaStyle, fonts: &[pw_page::Font], opts: &yk::Options) -> Vec<pw_page::GlyphRun> {
+/// The notice (in the UI language) and the file name shown in the frame of a picture that cannot be
+/// displayed. Characters missing from the font of the body text come from other fonts.
+fn hole_lines(reg: &mut Registry, name: &str, style: &yk::ParaStyle) -> Vec<yk::Paragraph> {
+    let line = |text: String| {
+        let other = |(at, c): (usize, char)| reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0 });
+        let spans = text.char_indices().filter_map(other).collect();
+        yk::Paragraph { id: None, text, spans, ruby: vec![], objects: vec![], marker: None, style: style.clone() }
+    };
+    [pw_i18n::tr("picture-unshown"), name.to_string()].map(line).into()
+}
+
+/// Places [`hole_lines`] at the center of the frame.
+fn hole_text(set: &yk::FontSet, hole: &[yk::Paragraph], at: (f32, f32, f32, f32), style: &yk::ParaStyle, fonts: &[pw_page::Font], opts: &yk::Options) -> Vec<pw_page::GlyphRun> {
     let mut lines = Vec::new();
-    for text in [pw_i18n::tr("picture-unshown"), name.to_string()] {
-        let p = yk::Paragraph { id: None, text, spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
-        lines.extend(yk::layout_paragraph(set, &p, (at.2 - 8.0).max(style.text.size), opts));
+    for p in hole {
+        lines.extend(yk::layout_paragraph(set, p, (at.2 - 8.0).max(style.text.size), opts));
     }
     let room = (at.3 / style.line_height) as usize;
     lines.truncate(room);
