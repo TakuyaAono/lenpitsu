@@ -32,7 +32,7 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 - The button that asks the AI to proofread (you can ask for proofreading from your AI app)
 - Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
-- Right-to-left languages. Documents in languages other than Japanese and Simplified Chinese are currently laid out by Japanese rules
+- Right-to-left languages. Documents in languages other than Japanese, Simplified Chinese and English are currently laid out by Japanese rules
 - Some table row and column commands cannot be reached with the keyboard alone
 - Screen readers have not been tested with actual speech
 
