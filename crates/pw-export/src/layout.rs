@@ -16,12 +16,11 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use genko_grid::geometry::{Geometry, Paper};
-use genko_grid::{GridSpec, KinsokuRules, SlotPosition, UnitKind};
-use pw_model::{Block, BlockKind, BodyText, Document, Grid, GridSetup, MarkKind, Mode, PageSetup, table_range};
+use pw_model::{Block, BlockKind, BodyText, Document, Grid, MarkKind, Mode, PageSetup, table_range};
 use yokogumi as yk;
 
 use crate::fonts::{FontBook, Loaded};
+use crate::genko as gk;
 
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
@@ -32,14 +31,14 @@ pub fn engine_name(mode: Mode) -> &'static str {
 }
 
 /// Base fonts used in the layout.
-struct Fonts {
-    book: Arc<FontBook>,
-    body: (Arc<Loaded>, Arc<Loaded>),
+pub(crate) struct Fonts {
+    pub book: Arc<FontBook>,
+    pub body: (Arc<Loaded>, Arc<Loaded>),
     heading: (Arc<Loaded>, Arc<Loaded>),
     math: Option<Arc<Loaded>>,
 }
 
-fn fonts(doc: &Document) -> Result<Fonts, String> {
+pub(crate) fn fonts(doc: &Document) -> Result<Fonts, String> {
     let book = crate::fonts::book();
     Ok(Fonts {
         body: book.body(&doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
@@ -62,23 +61,23 @@ pub(crate) fn page_font(l: &Loaded, generic: &str) -> pw_page::Font {
 }
 
 /// Registers the fonts used in the layout. The numbers in `yokogumi` and pw-page are the same.
-struct Registry {
-    book: Arc<FontBook>,
+pub(crate) struct Registry {
+    pub book: Arc<FontBook>,
     set: yk::FontSet,
-    page: Vec<pw_page::Font>,
+    pub page: Vec<pw_page::Font>,
     ids: HashMap<(PathBuf, u32), usize>,
     /// Results of checking whether a character exists (per font number and character).
     has: HashMap<(usize, char), bool>,
     /// Characters found in no font.
-    missing: String,
+    pub missing: String,
 }
 
 impl Registry {
-    fn new(book: Arc<FontBook>) -> Self {
+    pub fn new(book: Arc<FontBook>) -> Self {
         Self { book, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), has: HashMap::new(), missing: String::new() }
     }
 
-    fn add(&mut self, l: &Loaded, generic: &str) -> usize {
+    pub fn add(&mut self, l: &Loaded, generic: &str) -> usize {
         let key = (l.font.path.clone(), l.font.index);
         if let Some(id) = self.ids.get(&key) {
             return *id;
@@ -89,14 +88,14 @@ impl Registry {
         id
     }
 
-    fn has(&mut self, id: usize, c: char) -> bool {
+    pub fn has(&mut self, id: usize, c: char) -> bool {
         let page = &self.page;
         *self.has.entry((id, c)).or_insert_with(|| page[id].face().is_some_and(|f| f.has_char(c)))
     }
 
     /// Applies the font set on characters. If the font has no Japanese characters, Japanese text stays as it
     /// was.
-    fn apply(&mut self, base: yk::TextStyle, family: Option<&str>, bold: bool) -> yk::TextStyle {
+    pub fn apply(&mut self, base: yk::TextStyle, family: Option<&str>, bold: bool) -> yk::TextStyle {
         let weight = if bold { 700 } else { 400 };
         let mut st = base;
         if let Some(l) = family.and_then(|f| self.book.get(f, weight)) {
@@ -121,7 +120,7 @@ impl Registry {
     }
 
     /// The look for characters missing from the font of `st`. `None` if it has the character.
-    fn rescue(&mut self, st: yk::TextStyle, c: char) -> Option<yk::TextStyle> {
+    pub fn rescue(&mut self, st: yk::TextStyle, c: char) -> Option<yk::TextStyle> {
         if c.is_ascii() || c.is_whitespace() || c.is_control() || is_invisible(c) || self.has(st.cjk_font, c) || self.has(st.latin_font, c) {
             return None;
         }
@@ -223,60 +222,6 @@ pub fn text_area(p: PageSetup, t: BodyText) -> (f32, f32) {
 /// Line spacing of horizontal body text (mm). Used for the paper preview.
 pub fn yokogaki_pitch_mm(t: BodyText) -> f32 {
     body_pt(t).1 * 25.4 / 72.0
-}
-
-/// Margin around the manuscript paper (in units of 0.1mm). The grid is placed at the center of the paper, so
-/// it follows the widest side.
-pub fn genko_margin(p: PageSetup) -> u16 {
-    p.top.max(p.bottom).max(p.left).max(p.right).min(genko_max_margin(p))
-}
-
-/// Upper limit of [`genko_margin`].
-pub fn genko_max_margin(p: PageSetup) -> u16 {
-    p.width.min(p.height) / 3
-}
-
-/// Length of 1pt (mm).
-const PT_MM: f64 = 25.4 / 72.0;
-/// The side of a cell is 1.25 times the character, and the space between lines is 0.4 times the cell.
-const CELL: f64 = 1.25;
-const GAP: f64 = 0.4;
-
-fn grid_spec(g: GridSetup) -> GridSpec {
-    let kinsoku = if g.strict { KinsokuRules::strong() } else { KinsokuRules::default() };
-    GridSpec { chars_per_line: g.chars, lines_per_page: g.lines, burasage: g.hang, kinsoku }
-}
-
-/// Placement when it fills the paper.
-fn genko_fit(p: PageSetup, g: GridSetup) -> Geometry {
-    let mm10 = |v: u16| f64::from(v) / 10.0;
-    let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
-    Geometry::fit(&grid_spec(g), paper, mm10(genko_margin(p)), GAP)
-}
-
-/// The largest text that fits the paper (in units of 0.1pt, rounded down).
-pub fn genko_max_size(p: PageSetup, g: GridSetup) -> u16 {
-    (genko_fit(p, g).auto_font_size_pt() * 10.0 + 1e-6) as u16
-}
-
-/// Placement decided by the grid of the manuscript paper, the paper and the margins. If the chosen size does
-/// not fit the paper, it fills the paper.
-fn genko_geometry(p: PageSetup, g: GridSetup) -> Geometry {
-    let fit = genko_fit(p, g);
-    let cell = g.size.map(|s| f64::from(s) / 10.0 * CELL * PT_MM).filter(|c| *c < fit.cell_mm);
-    cell.map_or(fit, |c| Geometry::with_cell(&grid_spec(g), fit.paper, c, GAP))
-}
-
-/// The frame of each line of the manuscript paper (x, y, width, height; mm). Used for the paper preview.
-pub fn genko_columns_mm(p: PageSetup, g: GridSetup) -> Vec<[f32; 4]> {
-    let geo = genko_geometry(p, g);
-    let cell = geo.cell_mm as f32;
-    (0..u32::from(g.lines))
-        .map(|l| {
-            let (x, y) = geo.cell_origin(l, 0);
-            [x as f32, y as f32, cell, cell * f32::from(g.chars)]
-        })
-        .collect()
 }
 
 /// Text area. Makes the width a whole multiple of the character advance and adds half of the rest to the left
@@ -810,143 +755,62 @@ fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk
     items.into_iter().filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None }).collect()
 }
 
-/// Fonts and furigana of a manuscript paper paragraph (byte ranges of `text`).
-#[derive(Default)]
-struct GenkoPara {
-    text: String,
-    /// Byte position in `text`, and position in the original paragraph (grapheme number).
-    from: Vec<(usize, usize)>,
-    fonts: Vec<(std::ops::Range<usize>, String)>,
-    ruby: Vec<(std::ops::Range<usize>, String)>,
-}
-
-fn genko_para(b: &Block) -> GenkoPara {
-    let mut out = GenkoPara::default();
-    // Pictures cannot be placed on manuscript paper, so show the description as text
-    if let Some(p) = b.picture() {
-        out.text = p.alt.clone();
-        return out;
-    }
-    let mut ruby_from = 0;
-    for seg in crate::flow::segments(b) {
-        let start = out.text.len();
-        if seg.ruby_start {
-            ruby_from = start;
-        }
-        match seg.math {
-            // Math cannot be typeset on manuscript paper, so show the LaTeX as is
-            Some((latex, _)) => {
-                out.from.push((start, seg.at));
-                out.text.push_str(latex);
-            }
-            None => {
-                for (i, g) in pw_model::text::graphemes(&seg.text).into_iter().enumerate() {
-                    out.from.push((out.text.len(), seg.at + i));
-                    out.text.extend(g.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT)));
-                }
-            }
-        }
-        for k in &seg.kinds {
-            if let MarkKind::Font(f) = k {
-                out.fonts.push((start..out.text.len(), f.clone()));
-            }
-        }
-        if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
-            out.ruby.push((ruby_from..out.text.len(), rt.to_string()));
-        }
-    }
-    out
-}
-
 fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
     let setup = doc.grid_setup();
-    let spec = grid_spec(setup);
-    let sources: Vec<GenkoPara> = doc.blocks().iter().map(genko_para).collect();
-    let paras: Vec<genko_grid::Paragraph> = sources.iter().map(|s| genko_grid::Paragraph::new(s.text.clone())).collect();
-    let laid = genko_grid::layout(&spec, &paras);
-    let geo = genko_geometry(doc.page_setup(), setup);
-    let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
+    let spec = gk::grid_spec(setup);
+    let geo = gk::geometry(doc.page_setup(), setup);
+    let per_page = u32::from(spec.lines_per_page.max(1));
     let font_pt = geo.auto_font_size_pt() as f32;
-    let mut reg = Registry::new(f.book.clone());
-    let fid = reg.add(&f.body.0, "serif");
-    let base = yk::TextStyle { cjk_font: fid, latin_font: fid, size: font_pt };
     // Decide the fonts to use first (so that pages can be passed in order)
-    let mut pick = |p: &genko_grid::Placement, c: char| {
-        let family = sources[p.para].fonts.iter().find(|(r, _)| r.contains(&p.bytes.start)).map(|x| x.1.as_str());
-        let st = reg.apply(base, family, false);
-        let st = reg.rescue(st, c).unwrap_or(st);
-        if reg.has(st.cjk_font, c) && !c.is_ascii() { st.cjk_font } else { st.latin_font }
-    };
-    let fonts: Vec<[usize; 2]> = laid
-        .placements
+    let mut fonts = gk::GridFonts::with(f);
+    let mut lines = 0;
+    let paras: Vec<(u32, gk::ParaGrid, Vec<usize>)> = doc
+        .blocks()
         .iter()
-        .map(|p| {
-            let mut c = p.text.chars();
-            let first = pick(p, c.next().unwrap_or(' '));
-            [first, if p.kind == UnitKind::Pair { c.next().map_or(first, |c| pick(p, c)) } else { first }]
+        .map(|b| {
+            let g = gk::ParaGrid::new(b, &spec);
+            let picked = g.cells.iter().map(|c| fonts.pick(&g, c)).collect();
+            let first = lines;
+            lines += g.lines;
+            (first, g, picked)
         })
         .collect();
-    let out = pw_page::Document { fonts: reg.page, missing: reg.missing, ..head };
-    if !emit(Step::Start(out.clone())) {
+    let out = pw_page::Document { fonts: fonts.fonts().to_vec(), missing: fonts.missing().into(), ..head };
+    if !emit(Step::Start(out)) {
         return;
     }
     let grid = pw_page::Color(0xc8, 0x55, 0x3d);
-    let c = pt(geo.cell_mm);
-    let mut shaper = pw_page::CellShaper::default();
-    // Paragraphs with furigana, and their runs of characters (the characters are in paragraph order)
-    let ruby: Vec<(usize, &[genko_grid::Placement])> = sources
-        .iter()
-        .enumerate()
-        .filter(|(_, s)| !s.ruby.is_empty())
-        .map(|(i, _)| {
-            let at = |i: usize| laid.placements.partition_point(|p| p.para < i);
-            (i, &laid.placements[at(i)..at(i + 1)])
-        })
-        .collect();
-    for page in 0..laid.page_count {
-        let mut pg = pw_page::Page { width: pt(geo.paper.width_mm), height: pt(geo.paper.height_mm), ..Default::default() };
-        for line in 0..if setup.ruled { u32::from(spec.lines_per_page) } else { 0 } {
+    let c = gk::pt(geo.cell_mm);
+    for page in 0..lines.div_ceil(per_page) {
+        let mut pg = pw_page::Page { width: gk::pt(geo.paper.width_mm), height: gk::pt(geo.paper.height_mm), ..Default::default() };
+        for line in 0..if setup.ruled { per_page } else { 0 } {
             for slot in 0..spec.chars_per_line {
                 let (x, y) = geo.cell_origin(line, slot);
-                pg.items.push(pw_page::Item::Rect { x: pt(x), y: pt(y), w: c, h: c, stroke: Some((grid, 0.45)), fill: None });
+                pg.items.push(pw_page::Item::Rect { x: gk::pt(x), y: gk::pt(y), w: c, h: c, stroke: Some((grid, 0.45)), fill: None });
             }
         }
-        let on_page = laid.placements.partition_point(|p| p.page < page)..laid.placements.partition_point(|p| p.page <= page);
-        for at in on_page {
-            let p = &laid.placements[at];
-            let id = doc.blocks()[p.para].id.to_string();
-            if pg.block_ids.last() != Some(&id) {
-                pg.block_ids.push(id);
+        let here = page * per_page..(page + 1) * per_page;
+        let on = paras.partition_point(|p| p.0 + p.1.lines <= here.start)..paras.partition_point(|p| p.0 < here.end);
+        for i in on.clone() {
+            let (first, g, picked) = &paras[i];
+            let line = |l: u32| g.cells.partition_point(|c| first + c.line < l);
+            let cells = line(here.start)..line(here.end);
+            if !cells.is_empty() {
+                pg.block_ids.push(doc.blocks()[i].id.to_string());
             }
-            let (x, y, _, _) = geo.placement_rect(p);
-            let cells: Vec<(String, f64)> = if p.kind == UnitKind::Pair {
-                p.text.chars().enumerate().map(|(i, ch)| (ch.to_string(), y + geo.cell_mm * i as f64)).collect()
-            } else {
-                // Place a shared one toward the bottom of the last cell
-                let y = if p.position == SlotPosition::Shared { y + geo.cell_mm * 0.35 } else { y };
-                vec![(p.text.clone(), y)]
-            };
-            let offset = source_offset(&sources[p.para].from, p.bytes.start);
-            pg.spots.extend(cells.iter().enumerate().map(|(i, (_, y))| pw_page::Spot {
-                block: pg.block_ids.len() as u32 - 1,
-                offset: (offset + i) as u32,
-                x: pt(x),
-                y: pt(*y),
-                w: c,
-                h: c,
-            }));
-            for (i, (text, y)) in cells.into_iter().enumerate() {
-                // No font has a glyph for tabs (a box symbol would appear), so make it an empty cell
-                let text = text.replace('\t', " ");
-                let tcy = p.kind == UnitKind::Tcy;
-                let fs = if tcy { font_pt * 0.9 } else { font_pt };
-                let font = fonts[at][i];
-                pg.items.push(pw_page::Item::Cell(shaper.cell(font, &out.fonts[font], (pt(x), pt(y), c), fs, &text, tcy)));
+            for at in cells {
+                let cell = &g.cells[at];
+                let (x, y) = gk::cell_origin(&geo, first + cell.line, cell);
+                let (x, y) = (gk::pt(x), gk::pt(y));
+                pg.spots.push(pw_page::Spot { block: pg.block_ids.len() as u32 - 1, offset: cell.offset as u32, x, y, w: c, h: c });
+                pg.items.push(pw_page::Item::Cell(fonts.cell(picked[at], (x, y, c), font_pt, g.char(cell), cell.tcy)));
             }
         }
-        for (i, chars) in ruby.iter().filter(|(_, c)| c.iter().any(|p| p.page == page)) {
-            for (range, rt) in &sources[*i].ruby {
-                genko_ruby(&laid, chars, &geo, page, range, rt, &out.fonts[fid], fid, &mut shaper, &mut pg.items);
+        let body = fonts.body();
+        for (first, g, _) in &paras[on] {
+            for r in g.ruby(*first, &geo).into_iter().filter(|r| here.contains(&r.line)) {
+                let size = gk::pt(r.size);
+                pg.items.push(pw_page::Item::Cell(fonts.cell(body, (gk::pt(r.x), gk::pt(r.y), size), size, r.text, false)));
             }
         }
         if !emit(Step::Page(pg)) {
@@ -955,59 +819,10 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
     }
 }
 
-/// Furigana on manuscript paper. Placed in the space to the right of the cells (between lines), aligned with
-/// the height of the base characters. When the base characters span lines, the reading is divided in
-/// proportion to the number of base characters.
-#[allow(clippy::too_many_arguments)]
-fn genko_ruby(
-    laid: &genko_grid::GridLayout,
-    chars: &[genko_grid::Placement],
-    geo: &Geometry,
-    page: u32,
-    range: &std::ops::Range<usize>,
-    reading: &str,
-    font: &pw_page::Font,
-    font_id: usize,
-    shaper: &mut pw_page::CellShaper,
-    out: &mut Vec<pw_page::Item>,
-) {
-    let base: Vec<_> = chars.iter().filter(|p| p.bytes.start < range.end && range.start < p.bytes.end).collect();
-    let chars: Vec<&str> = pw_model::text::graphemes(reading);
-    let (total, mut done) = (base.len().max(1), 0);
-    let mut i = 0;
-    while i < base.len() {
-        let same = base[i..].iter().take_while(|p| laid.global_line(p) == laid.global_line(base[i])).count();
-        let part = &base[i..i + same];
-        i += same;
-        let to = chars.len() * i / total;
-        let text = &chars[done..to];
-        done = to;
-        if part[0].page != page || text.is_empty() {
-            continue;
-        }
-        let (x, top, w, _) = geo.placement_rect(part[0]);
-        let (_, last, _, h) = geo.placement_rect(part[part.len() - 1]);
-        let height = last + h - top;
-        // The size is half that of the base characters. A long reading may extend up to half a cell above and
-        // below; if it still does not fit, it is shrunk
-        let half = geo.cell_mm * 0.8 * 0.5;
-        let n = text.len() as f64;
-        let size = half.min((height + geo.cell_mm) / n).min(geo.gap_mm);
-        let step = (height / n).max(size);
-        let start = top + (height - step * n) / 2.0 + (step - size) / 2.0;
-        let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
-        let left = x + w + (geo.gap_mm - size) / 2.0;
-        for (k, t) in text.iter().enumerate() {
-            let square = (pt(left), pt(start + step * k as f64), pt(size));
-            out.push(pw_page::Item::Cell(shaper.cell(font_id, font, square, pt(size), t, false)));
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pw_model::{BlockAttrs, IdGen};
+    use pw_model::{BlockAttrs, GridSetup, IdGen};
 
     fn doc(lines: &[(BlockKind, &str)]) -> Document {
         let mut maker = Document::with_id_gen(IdGen::fixed(1));
@@ -1286,7 +1101,7 @@ mod tests {
         let g = GridSetup { chars: 30, lines: 15, size: Some(105), ..GridSetup::default() };
         let p = make(&mut e, g);
         assert!((p.spots[0].h - 10.5 * 1.25).abs() < 0.01);
-        let cols = genko_columns_mm(e.page_setup(), g);
+        let cols = gk::columns_mm(e.page_setup(), g);
         let (left, right) = (cols[14][0], 364.0 - cols[0][0] - cols[0][2]);
         assert!(cols.len() == 15 && (left - right).abs() < 0.01, "{left} {right}");
         let size = p.items.iter().find_map(|i| if let pw_page::Item::Cell(c) = i { Some(c.run.size) } else { None });
@@ -1294,11 +1109,11 @@ mod tests {
         // A size that does not fit the paper fills the paper
         let fit = make(&mut e, GridSetup { size: None, ..g }).spots[0].h;
         assert_eq!(make(&mut e, GridSetup { size: Some(5000), ..g }).spots[0].h, fit);
-        let max = genko_max_size(e.page_setup(), g);
+        let max = gk::max_size(e.page_setup(), g);
         let near = make(&mut e, GridSetup { size: Some(max), ..g }).spots[0].h;
         assert!(near <= fit && fit - near < 0.13, "{near} {fit}");
         // The default margin is 12 mm
-        assert_eq!((genko_margin(e.page_setup()), genko_max_margin(e.page_setup())), (120, 856));
+        assert_eq!((gk::margin(e.page_setup()), gk::max_margin(e.page_setup())), (120, 856));
     }
 
     fn glyph_text(p: &pw_page::Document) -> String {

@@ -3521,10 +3521,13 @@ name = "pw-canvas"
 version = "0.1.0"
 dependencies = [
  "egui",
+ "genko-grid",
  "parley",
+ "pw-export",
  "pw-i18n",
  "pw-image",
  "pw-model",
+ "pw-page",
  "suushiki",
  "swash",
  "tsf-ime",

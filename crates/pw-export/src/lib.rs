@@ -3,6 +3,7 @@
 //! - [`flow`] — converts between the XHTML of the reflowable version (manuscript) and the document model
 //! - [`epub`] — writes and reads the saved file (EPUB)
 //! - [`layout`] — layout of the author's layout version. PDF is made from it too
+//! - [`genko`] — layout of manuscript paper (the pages and the view for writing on the grid use the same one)
 //! - [`fonts`] — finds the fonts used in the layout and on screen
 //! - [`math`] — MathML and OMML for math
 //! - [`docx`], [`markdown`] — export to other formats
@@ -12,6 +13,7 @@ pub mod embed;
 pub mod epub;
 pub mod flow;
 pub mod fonts;
+pub mod genko;
 pub mod images;
 pub mod layout;
 pub mod markdown;

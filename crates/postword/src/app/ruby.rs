@@ -11,7 +11,7 @@ use pw_ui::widgets::{self, ButtonKind};
 use pw_ui::{fonts, theme};
 
 use super::App;
-use super::popup::{finish, frame, place_near, title_row};
+use super::popup::{finish, frame, place_beside, place_near, title_row};
 
 /// Number of base characters that can be selected at once.
 const MAX: usize = 20;
@@ -268,7 +268,11 @@ impl App {
         }
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.range_rect(self.session.doc(), &w.target.block, w.target.range.clone());
-        let at = place_near(base, view, vec2(WIDTH, w.height));
+        let size = vec2(WIDTH, w.height);
+        let at = match base.filter(|_| self.canvas.is_vertical()) {
+            Some(b) => place_beside(b, view, size),
+            None => place_near(base, view, size),
+        };
         let whole = w.chars.concat();
         let short = text::slice(&whole, 0..8).filter(|s| s.len() < whole.len()).map_or(whole.clone(), |s| format!("{s}…"));
         let title = if w.target.had { t!("ruby-edit-title", text = short) } else { t!("ruby-title", text = short) };

@@ -60,7 +60,7 @@ pub(super) struct MathFonts {
     text: Option<(FontFile, FontData)>,
 }
 
-fn font_data(d: &FontFile) -> FontData {
+pub(super) fn font_data(d: &FontFile) -> FontData {
     let shared: Arc<dyn AsRef<[u8]> + Send + Sync> = d.0.clone();
     FontData::new(parley::fontique::Blob::new(shared), d.1)
 }
@@ -268,6 +268,9 @@ impl Canvas {
 
     /// The object at a point on the screen (math, or the small characters of furigana).
     pub(super) fn object_at(&self, doc: &pw_model::Document, p: Pos2) -> Option<OpenObject> {
+        if self.sheets.on {
+            return self.genko_object(doc, p);
+        }
         for (i, g) in self.geom.iter().enumerate() {
             let Some(c) = self.cache.get(&g.id) else { continue };
             let q = p - vec2(g.x, g.top);
@@ -354,7 +357,7 @@ impl Pen<'_> {
 
     /// Math. `origin` is the left end of the baseline.
     pub fn math(&mut self, b: &MathBox, f: &MathFonts, origin: Pos2, color: Color32) {
-        let synth = Synth { skew_deg: 0, embolden: false };
+        let synth = Synth::default();
         for it in &b.items {
             match *it {
                 MathItem::Glyph { id, x, y, size, text, .. } => {

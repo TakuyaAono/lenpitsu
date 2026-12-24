@@ -130,18 +130,16 @@ fn switching_shows_the_pages_and_back() {
 
     run(&mut h, ids::GENKO);
     click(&mut h, "決定");
-    wait(&mut h);
     assert_eq!(doc(&h).mode, Mode::Genko);
     assert_eq!(checked(&h), [false, true]);
     assert!(h.state().cmd_state(ids::GRID).enabled && h.state().is_dirty());
-    assert!(h.state().page_view_open() && shows(&h, &tr("status-mode-pages-genko")));
-    assert!(shows(&h, &tr("page-view-now-genko")));
-    click(&mut h, "閉じる");
-    assert!(!shows(&h, &tr("page-view-now-genko")));
-
-    // When only the characters per line were changed, the view does not change
-    run(&mut h, ids::VIEW_EDIT);
+    // Becomes a grid while staying in the writing view
+    assert!(!h.state().page_view_open() && h.state().canvas().is_vertical());
     assert!(shows(&h, &tr("status-mode-genko")));
+    run(&mut h, ids::VIEW_PAGE);
+    wait(&mut h);
+    assert!(shows(&h, &tr("status-mode-pages-genko")));
+    run(&mut h, ids::VIEW_EDIT);
     run(&mut h, ids::GRID);
     number(&mut h, "1 枚", "10");
     click(&mut h, "決定");
@@ -207,11 +205,9 @@ fn things_shown_as_text_are_told() {
     click(&mut h, "原稿用紙（縦書き）");
     assert!(shows(&h, note));
     click(&mut h, "決定");
+    run(&mut h, ids::VIEW_PAGE);
     wait(&mut h);
-    // One bar at a time. The more serious one comes first
-    assert!(shows(&h, &t!("page-view-as-text", count = 5)) && !shows(&h, &tr("page-view-now-genko")));
-    click(&mut h, "最初の場所へ");
-    wait(&mut h);
+    assert!(shows(&h, &t!("page-view-as-text", count = 5)));
     run(&mut h, ids::YOKOGAKI);
     wait(&mut h);
     assert!(!shows(&h, &t!("page-view-as-text", count = 5)));
@@ -221,7 +217,7 @@ fn things_shown_as_text_are_told() {
     assert!(h.query_by_label_contains("横書きに戻すと元どおり").is_none());
 }
 
-/// "Go to the first" moves to the page of the first place that has characters.
+/// "Go to the first" moves to the first place with characters in the writing view.
 #[test]
 fn going_to_the_first_thing_shown_as_text() {
     let mut blocks: Vec<Block> = (0..60).map(|i| block(&format!("n{i}"), BlockKind::Paragraph, &"長い文。".repeat(10))).collect();
@@ -233,10 +229,16 @@ fn going_to_the_first_thing_shown_as_text() {
     let mut h = harness(Document::from_blocks(blocks, IdGen::new()).unwrap());
     run(&mut h, ids::GENKO);
     click(&mut h, "決定");
+    run(&mut h, ids::VIEW_PAGE);
     wait(&mut h);
     let (at, all) = h.state().page_position().unwrap();
     assert!(at == 0 && all > 3, "{at} / {all}");
     click(&mut h, "最初の場所へ");
+    assert!(!h.state().page_view_open());
+    assert_eq!(h.state().canvas().selection().focus, pw_model::Position::new(BlockId::new("c").unwrap(), 0));
+    assert_eq!(h.state().canvas().sheet_counts(doc(&h)).unwrap().2 as usize, all);
+    // Opens at the page where the caret is
+    run(&mut h, ids::VIEW_PAGE);
     wait(&mut h);
     assert_eq!(h.state().page_position().unwrap().0, all - 1);
     // A grid changed while viewing pages shows on the pages too
@@ -268,7 +270,7 @@ fn a_grid_of_your_own() {
     assert_eq!(chosen(&h), "自由な字数");
     assert!(shows(&h, &t!("page-capacity", chars = 30, lines = 15)));
     // A size that does not fit the paper is corrected on leaving the box
-    let largest = pw_export::layout::genko_max_size(PageSetup::default_for(Mode::Genko), GridSetup { chars: 30, lines: 15, ..GridSetup::default() });
+    let largest = pw_export::genko::max_size(PageSetup::default_for(Mode::Genko), GridSetup { chars: 30, lines: 15, ..GridSetup::default() });
     let warn = t!("grid-too-large", max = f64::from(largest) / 10.0);
     number(&mut h, "文字の大きさ", "10");
     leave(&mut h);
@@ -291,7 +293,7 @@ fn a_grid_of_your_own() {
     h.get_by_label_contains("A5（").click();
     h.run_steps(3);
     click(&mut h, "決定");
-    let small = pw_export::layout::genko_max_size(doc(&h).page_setup(), grid(&h));
+    let small = pw_export::genko::max_size(doc(&h).page_setup(), grid(&h));
     assert!(small < largest);
     assert_eq!(grid(&h).size, Some(small));
     // The limits of the characters per line. If too small it says so, but it can be confirmed

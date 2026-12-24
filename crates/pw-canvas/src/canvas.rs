@@ -15,6 +15,7 @@ use pw_model::{
 };
 
 mod a11y;
+mod genko;
 mod inline;
 mod picture;
 mod suggest;
@@ -269,6 +270,8 @@ pub struct Canvas {
     picture_geoms: Vec<picture::PictureGeom>,
     resize: Option<picture::Resize>,
     width_preview: Option<(BlockId, u16)>,
+    /// State for writing on the grid of manuscript paper.
+    sheets: genko::Sheets,
     /// Pointer position while something is being dragged (screen coordinates).
     dropping: Option<Pos2>,
     warn_mark: Option<fn(&Ui, Rect)>,
@@ -281,7 +284,7 @@ pub struct Canvas {
 pub(crate) struct ImeMouse {
     /// The character under the pointer (grapheme position within the paragraph being composed in).
     pub grapheme: usize,
-    /// Which quarter of the character it is on, from the left (0 to 3).
+    /// Which quarter of the character it is, from the left (from the top in vertical writing), 0 to 3.
     pub quarter: u32,
     pub pressed: bool,
 }
@@ -360,6 +363,7 @@ impl Canvas {
             picture_geoms: Vec::new(),
             resize: None,
             width_preview: None,
+            sheets: genko::Sheets::new(),
             dropping: None,
             warn_mark: None,
             view: Rect::NOTHING,
@@ -375,6 +379,7 @@ impl Canvas {
         self.sel = edit::clamp_sel(doc, &sel);
         self.pending_marks = None;
         self.preferred_x = None;
+        self.sheets.moved();
         self.scroll_to_caret = true;
         self.reveal = None;
     }
@@ -385,11 +390,15 @@ impl Canvas {
         self.spots = (places, current);
     }
 
+    /// The current zoom (kept separately for horizontal and manuscript paper).
     pub fn zoom(&self) -> f32 {
-        self.zoom
+        if self.sheets.on { self.sheets.zoom() } else { self.zoom }
     }
 
     pub fn set_zoom(&mut self, z: f32) {
+        if self.sheets.on {
+            return self.sheets.set_zoom(z);
+        }
         self.zoom = z.clamp(0.5, 3.0);
     }
 
@@ -441,6 +450,9 @@ impl Canvas {
         // Look slightly lower, so that the line placed at the top by `Reveal::Top` is not mistaken for the
         // one before it (egui leaves about 4 extra)
         let y = self.seen.top() + TOP_GAP + 10.0;
+        if self.sheets.on {
+            return self.genko_top(doc, y).unwrap_or_else(|| self.sel.focus.clone());
+        }
         let top = self.geom.iter().find(|g| g.top + g.height > y).filter(|g| doc.block(&g.id).is_some());
         let Some(g) = top else { return self.sel.focus.clone() };
         let start = Position::new(g.id.clone(), 0);
@@ -456,6 +468,12 @@ impl Canvas {
     /// Display of the composition (`block` is `None` when not composing).
     pub fn composition(&self) -> &Composition {
         &self.composition
+    }
+
+    /// Sets what is shown during conversion (for screenshots and tests that do not use Japanese input.
+    /// Normally [`crate::ImeBridge`] sets it).
+    pub fn set_composition(&mut self, c: Composition) {
+        self.composition = c;
     }
 
     /// The latest caret rectangle (screen coordinates).
@@ -503,7 +521,7 @@ impl Canvas {
         let mut out = CanvasOutput::default();
         self.atlas.begin_frame(ui.ctx());
         self.begin_pictures(ui.ctx());
-        self.view = ui.available_rect_before_wrap();
+        let was = std::mem::replace(&mut self.view, ui.available_rect_before_wrap());
         self.sel = edit::clamp_sel(session.doc(), &self.sel);
         let avail = ui.available_size();
         self.viewport_h = avail.y;
@@ -514,16 +532,39 @@ impl Canvas {
         let side = ((avail.x - column_w) / 2.0).max(0.0);
 
         // Layout (only changed blocks are laid out again)
-        self.build_ghosts(ui, text_w);
-        let y = self.place(session.doc(), text_w, side, pad);
-        let total_h = (y + pad).max(avail.y);
+        let genko = self.begin_genko(session.doc());
+        let size = if genko {
+            self.update_card(session.doc());
+            let before = self.sheets.zoom();
+            let size = self.place_genko(session.doc(), avail);
+            // Does not lose sight of a visible caret when the window or the zoom changes
+            if (was.size() != self.view.size() || before != self.sheets.zoom()) && self.caret_rect.is_some_and(|r| was.intersects(r)) {
+                self.scroll_to_caret = true;
+            }
+            size
+        } else {
+            self.build_ghosts(ui, text_w);
+            let y = self.place(session.doc(), text_w, side, pad);
+            vec2(avail.x, (y + pad).max(avail.y))
+        };
+        let place = |c: &mut Self, doc: &Document| {
+            if genko {
+                c.place_genko(doc, avail);
+            } else {
+                c.place(doc, text_w, side, pad);
+            }
+        };
 
         let id = ui.make_persistent_id("pw-canvas");
-        egui::ScrollArea::vertical()
-            .id_salt("pw-canvas-scroll")
+        let mut area = egui::ScrollArea::new([genko, true]);
+        if genko && !std::mem::replace(&mut self.sheets.placed, true) {
+            // When the sheet does not fit, starts from the right edge, where writing begins
+            area = area.horizontal_scroll_offset(size.x - avail.x);
+        }
+        area.id_salt(if genko { "pw-canvas-sheets" } else { "pw-canvas-scroll" })
             .auto_shrink(false)
             .show_viewport(ui, |ui, vp| {
-                let (rect, _) = ui.allocate_exact_size(vec2(avail.x, total_h), Sense::hover());
+                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
                 let resp = ui.interact(rect, id, Sense::click_and_drag());
                 self.origin = rect.min;
                 if self.suspended {
@@ -567,24 +608,28 @@ impl Canvas {
                 let mut resized = false;
                 if self.suspended {
                     self.resize = None;
-                } else if self.composition.block.is_some() || !self.handle_resize(ui, &resp, session, text_w, now_ms, &mut resized) {
+                } else if genko || self.composition.block.is_some() || !self.handle_resize(ui, &resp, session, text_w, now_ms, &mut resized) {
                     self.handle_pointer(ui, &resp, session.doc());
                 }
                 if resized || self.resize.is_some() {
                     out.changed |= resized;
-                    self.place(session.doc(), text_w, side, pad);
+                    place(self, session.doc());
                 }
                 if self.focused && self.composition.block.is_none() {
                     out.changed |= self.handle_keys(ui, session, now_ms, &mut out);
                     if out.changed {
                         // Paragraphs were added or removed, so lay out again before drawing
                         self.sel = edit::clamp_sel(session.doc(), &self.sel);
-                        self.place(session.doc(), text_w, side, pad);
+                        place(self, session.doc());
                     }
                 }
-                self.paint(ui, session.doc(), rect, vp, column_w, side);
-                self.paint_drop(ui, session.doc(), side + pad, text_w);
-                out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
+                if genko {
+                    self.paint_genko(ui, session.doc(), rect, vp);
+                } else {
+                    self.paint(ui, session.doc(), rect, vp, column_w, side);
+                    self.paint_drop(ui, session.doc(), side + pad, text_w);
+                    out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
+                }
                 resp.widget_info(|| {
                     egui::WidgetInfo::labeled(egui::Role::MultilineTextInput, true, pw_i18n::tr("canvas-name"))
                 });
@@ -598,6 +643,7 @@ impl Canvas {
                     self.scroll_to_caret = false;
                     let at = match &r {
                         Reveal::Caret => self.caret_rect.map(|r| (r, egui::Align::Center)),
+                        Reveal::Top(p) if genko => self.genko_reveal(session.doc(), p).map(|(r, a)| (r.translate(rect.min.to_vec2()), a)),
                         Reveal::Top(p) => self.caret_box(session.doc(), p).map(|b| {
                             let top = rect.top() + b.top() - TOP_GAP;
                             (Rect::from_min_size(pos2(rect.left(), top), vec2(1.0, 1.0)), egui::Align::TOP)
@@ -624,7 +670,7 @@ impl Canvas {
                     if let Some(r) = self.caret_rect {
                         // Move to distant places at once without showing the way (pressing PageDown
                         // repeatedly does not lag)
-                        let away = (self.view.top() - r.top()).max(r.bottom() - self.view.bottom());
+                        let away = (self.view.top() - r.top()).max(r.bottom() - self.view.bottom()).max(self.view.left() - r.left()).max(r.right() - self.view.right());
                         if rolling || away > avail.y / 4.0 {
                             ui.scroll_to_rect_animation(r.expand(24.0), None, egui::style::ScrollAnimation::none());
                         } else {
@@ -890,6 +936,9 @@ impl Canvas {
 
     /// The caret rectangle of a position (grapheme within the block) (text coordinates).
     fn caret_box(&self, doc: &Document, p: &Position) -> Option<Rect> {
+        if self.sheets.on {
+            return self.genko_caret(doc, p);
+        }
         let g = self.geom_of(&p.block)?;
         let c = self.cache.get(&p.block)?;
         if c.key.kind == BlockKind::Picture && self.composition.block.as_ref() != Some(&p.block) {
@@ -932,6 +981,18 @@ impl Canvas {
         ))
     }
 
+    /// The position that was pressed. On manuscript paper, also remembers whether to show it at the end of
+    /// the line.
+    fn point(&mut self, doc: &Document, p: Pos2) -> Option<Position> {
+        if !self.sheets.on {
+            return self.hit(doc, p);
+        }
+        let (p, end) = self.genko_hit(doc, p)?;
+        self.sheets.moved();
+        self.sheets.at_end = end;
+        Some(p)
+    }
+
     fn handle_pointer(&mut self, ui: &Ui, resp: &egui::Response, doc: &Document) {
         if let Some(block) = self.composition.block.clone() {
             // If it is on the text being composed, pass it to the IME (for choosing a clause and so on). If
@@ -965,7 +1026,8 @@ impl Canvas {
             return;
         }
         self.ime_mouse_down = false;
-        let to_content = |p: Pos2| p - self.origin.to_vec2();
+        let origin = self.origin.to_vec2();
+        let to_content = |p: Pos2| p - origin;
         let shift = ui.input(|i| i.modifiers.shift);
         if resp.drag_started() || (resp.clicked() && !resp.dragged()) {
             // A drag is recognized only after some movement, so start the selection from where the button was
@@ -973,7 +1035,7 @@ impl Canvas {
             let at = if resp.drag_started() { ui.input(|i| i.pointer.press_origin()) } else { None };
             if let Some(p) = at
                 .or(resp.interact_pointer_pos())
-                .and_then(|p| self.hit(doc, to_content(p)))
+                .and_then(|p| self.point(doc, to_content(p)))
             {
                 if shift {
                     self.sel.focus = p.clone();
@@ -991,7 +1053,7 @@ impl Canvas {
             self.sel = Selection::caret(Position::new(id.clone(), 0));
             self.open = Some(OpenObject::Picture(id));
         } else if resp.double_clicked()
-            && let Some(p) = resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p)))
+            && let Some(p) = resp.interact_pointer_pos().and_then(|p| self.point(doc, to_content(p)))
         {
             let object = resp.interact_pointer_pos().and_then(|p| self.object_at(doc, to_content(p)));
             self.sel = match &object {
@@ -999,6 +1061,7 @@ impl Canvas {
                     anchor: Position::new(b.clone(), *at),
                     focus: Position::new(b.clone(), at + 1),
                 },
+                Some(OpenObject::Picture(b)) => Selection::caret(Position::new(b.clone(), 0)),
                 _ => word_at(doc, &p),
             };
             self.open = object;
@@ -1007,13 +1070,22 @@ impl Canvas {
         if (resp.dragged() || resp.drag_stopped())
             && let (Some(a), Some(p)) = (
                 self.drag_anchor.clone(),
-                resp.interact_pointer_pos().and_then(|p| self.hit(doc, to_content(p))),
+                resp.interact_pointer_pos().and_then(|p| self.point(doc, to_content(p))),
             )
         {
             self.sel = Selection {
                 anchor: a,
                 focus: p,
             };
+        }
+        if resp.dragged() && self.sheets.on && let Some(p) = resp.interact_pointer_pos() {
+            // Dragging to the edge of the window moves in that direction
+            let v = self.view.shrink(8.0);
+            let by = vec2(p.x - p.x.clamp(v.left(), v.right()), p.y - p.y.clamp(v.top(), v.bottom()));
+            if by != Vec2::ZERO {
+                ui.scroll_with_delta_animation(-by.clamp(Vec2::splat(-60.0), Vec2::splat(60.0)) * 0.5, egui::style::ScrollAnimation::none());
+                ui.ctx().request_repaint();
+            }
         }
         if resp.drag_stopped() {
             self.drag_anchor = None;
@@ -1112,6 +1184,7 @@ impl Canvas {
 
     fn after_edit(&mut self, s: Selection) {
         self.sel = s;
+        self.sheets.moved();
         self.pending_marks = None;
         self.preferred_x = None;
         self.scroll_to_caret = true;
@@ -1129,7 +1202,28 @@ impl Canvas {
         let ext = m.shift;
         let word = m.command;
         let on_picture = self.selected_picture(doc).map(|b| b.id.clone());
+        if self.sheets.on {
+            let in_cell = table::cell_at(doc, &self.sel).is_some();
+            match key {
+                K::Enter if !m.command && !m.shift && on_picture.is_some() => {
+                    self.open = on_picture.map(OpenObject::Picture);
+                    return false;
+                }
+                // Cells are not split and rows are not added (do that in horizontal writing)
+                K::Enter if !m.command && in_cell && self.selected_math(doc).is_none() => return false,
+                K::Tab if !m.command && !m.alt && in_cell => {
+                    self.genko_tab(doc, m.shift);
+                    return false;
+                }
+                _ if self.genko_key(doc, key, m) => return false,
+                _ => {}
+            }
+        }
         let r = match key {
+            K::Escape if self.sheets.on && self.sheets.has_card() => {
+                self.close_card();
+                return false;
+            }
             // Deselect the picture and go to the paragraph below (or else to the end of the paragraph above)
             K::Escape if on_picture.is_some() => {
                 let is_text = |p: &Position| doc.block(&p.block).is_some_and(|b| b.picture().is_none());
@@ -1323,6 +1417,7 @@ impl Canvas {
             self.sel = Selection::caret(p);
         }
         self.pending_marks = None;
+        self.sheets.moved();
         self.scroll_to_caret = true;
     }
 
@@ -1546,6 +1641,10 @@ impl Canvas {
     /// Character rectangles passed to the IME (screen coordinates; per grapheme of the shown text of block
     /// `id`).
     pub(crate) fn char_rects(&self, doc: &Document, id: &BlockId) -> Vec<Rect> {
+        if self.sheets.on {
+            let o = self.origin.to_vec2();
+            return self.genko_char_rects(doc, id).into_iter().map(|r| r.translate(o)).collect();
+        }
         let (Some(g), Some(c)) = (self.geom_of(id), self.cache.get(id)) else {
             return Vec::new();
         };
@@ -1562,8 +1661,8 @@ impl Canvas {
         self.char_rects(doc, id).get(r)?.iter().copied().reduce(|a, b| a.union(b))
     }
 
-    /// The character of the text being composed that is under the screen point `p`, and which quarter of it,
-    /// from the left.
+    /// The character of the composition string under the point `p` on the screen, and which quarter of it
+    /// that is, from the left (from the top in vertical writing).
     fn composition_hit(&self, doc: &Document, block: &BlockId, p: Pos2) -> Option<(usize, u32)> {
         let rects = self.char_rects(doc, block);
         self.composition.range.clone().find_map(|gi| {
@@ -1571,13 +1670,17 @@ impl Canvas {
             if !r.contains(p) || r.width() <= 0.0 {
                 return None;
             }
-            let q = ((p.x - r.left()) / r.width() * 4.0).floor().clamp(0.0, 3.0) as u32;
+            let part = if self.sheets.on { (p.y - r.top()) / r.height().max(1.0) } else { (p.x - r.left()) / r.width() };
+            let q = (part * 4.0).floor().clamp(0.0, 3.0) as u32;
             Some((gi, q))
         })
     }
 
     /// The rectangle of the canvas (screen coordinates).
     pub(crate) fn editor_rect(&self) -> Rect {
+        if self.sheets.on {
+            return self.genko_area().translate(self.origin.to_vec2());
+        }
         let h = self.geom.last().map(|g| g.top + g.height).unwrap_or(0.0);
         Rect::from_min_size(self.origin, vec2(2000.0, h))
     }

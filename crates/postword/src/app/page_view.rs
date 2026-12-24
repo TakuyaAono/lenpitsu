@@ -160,8 +160,6 @@ pub(super) struct PageView {
     marks: HashMap<String, Vec<(std::ops::Range<usize>, bool)>>,
     /// What is shown as text only on manuscript paper.
     lost: Lost,
-    /// It was just switched to manuscript paper.
-    switched: bool,
 }
 
 /// What happened in the page view.
@@ -186,8 +184,6 @@ enum Notice {
     Making(usize, f32),
     Waiting(usize),
     Reflow,
-    /// Switched to manuscript paper.
-    Switched,
 }
 
 /// Facts about the document, passed from outside.
@@ -374,7 +370,6 @@ impl PageView {
             toast: None,
             marks: HashMap::new(),
             lost: Lost::default(),
-            switched: false,
         }
     }
 
@@ -389,11 +384,6 @@ impl PageView {
     /// Go to the page with this paragraph.
     pub(super) fn go_to(&mut self, block: BlockId) {
         self.go_to_place(Position::new(block, 0));
-    }
-
-    /// Whether it was just switched to manuscript paper (the notice bar is shown).
-    pub(super) fn set_switched(&mut self, on: bool) {
-        self.switched = on;
     }
 
     /// Moves to the page with this character (once it is ready, if it is not yet).
@@ -544,7 +534,7 @@ impl PageView {
         if a.reflow_only {
             return Some(Notice::Reflow);
         }
-        self.switched.then_some(Notice::Switched)
+        None
     }
 
     /// One frame.
@@ -730,7 +720,6 @@ impl PageView {
             Notice::Making(c, _) => (t!("page-view-making", count = *c), None),
             Notice::Waiting(c) => (t!("page-view-waiting", count = *c), Some(t!("page-view-waiting-go"))),
             Notice::Reflow => (t!("page-view-reflow"), Some(t!("page-view-reflow-go"))),
-            Notice::Switched => (t!("page-view-now-genko"), None),
         };
         let inner = r.shrink2(vec2(12.0, 0.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
@@ -740,15 +729,12 @@ impl PageView {
                 let done = Rect::from_min_size(b.min, vec2(b.width() * part.clamp(0.0, 1.0), b.height()));
                 ui.painter().rect_filled(done, CornerRadius::same(2), theme::AI_BLUE);
             }
-            if *n == Notice::Switched && widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked() {
-                self.switched = false;
-            }
             if let Some(b) = &button
                 && widgets::small_button(ui, b).clicked()
             {
                 match n {
                     Notice::Holes(_, p) => self.go_page(*p),
-                    Notice::AsText(_) => self.target = self.lost.first.clone().map(Target::Place),
+                    Notice::AsText(_) => *action = self.lost.first.clone().map(PageAction::Edit),
                     Notice::Waiting(_) => *action = Some(PageAction::ShowProposals),
                     _ => *action = Some(PageAction::DocSettings),
                 }

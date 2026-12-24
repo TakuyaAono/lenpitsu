@@ -322,7 +322,7 @@ impl ImeBridge {
             .caret_rect()
             .map(px)
             .unwrap_or(PxRect::new(0, 0, 1, 16));
-        self.tsf.set_vertical(false);
+        self.tsf.set_vertical(canvas.is_vertical());
         self.tsf.set_layout(Layout {
             char_rects,
             caret,

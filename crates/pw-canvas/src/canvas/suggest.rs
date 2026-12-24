@@ -17,11 +17,11 @@ use pw_model::{BlockId, Document, text};
 
 use super::Canvas;
 
-const DELETE_RED: Color32 = Color32::from_rgb(0x9B, 0x2A, 0x22);
-const INSERT_GREEN: Color32 = Color32::from_rgb(0x1F, 0x6B, 0x45);
+pub(super) const DELETE_RED: Color32 = Color32::from_rgb(0x9B, 0x2A, 0x22);
+pub(super) const INSERT_GREEN: Color32 = Color32::from_rgb(0x1F, 0x6B, 0x45);
 const GHOST_FILL: Color32 = Color32::from_rgb(0xF2, 0xF8, 0xF4);
 const GHOST_RULE: Color32 = Color32::from_rgb(0xB9, 0xD9, 0xC6);
-const AI_BLUE: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
+pub(super) const AI_BLUE: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 /// Padding of the frame, and the heights of its heading row and button row.
 const PAD: f32 = 8.0;
 const HEAD_H: f32 = 18.0;
@@ -38,6 +38,9 @@ pub struct Suggestion {
     pub block: BlockId,
     /// Ranges to delete in the paragraph (grapheme positions).
     pub strike: Vec<Range<usize>>,
+    /// Place to add without deleting (a grapheme position). On manuscript paper a line is shown between the
+    /// characters.
+    pub insert: Vec<usize>,
     /// Heading of the frame inserted below the paragraph (for example 「AI の提案 #1 置き換え」).
     pub label: String,
     /// The proposed text shown in the frame, as a sequence of `(string, whether it was added)`. Line breaks
@@ -73,6 +76,35 @@ pub fn keep_underlines(ui: &Ui, job: &mut LayoutJob) {
     }
 }
 
+impl Suggestion {
+    /// Lays out the proposed text to the width `width`.
+    pub fn layout(&self, ui: &Ui, width: f32, zoom: f32) -> Arc<Galley> {
+        let font = FontId::proportional(14.0 * zoom);
+        let mut job = LayoutJob::default();
+        job.wrap.max_width = width;
+        for (t, added) in &self.after {
+            let f = if *added {
+                TextFormat {
+                    font_id: font.clone(),
+                    color: INSERT_GREEN,
+                    underline: Stroke::new(1.0, INSERT_GREEN),
+                    background: Color32::from_rgb(0xDD, 0xF0, 0xE3),
+                    ..Default::default()
+                }
+            } else {
+                TextFormat { font_id: font.clone(), color: Color32::from_rgb(0x3B, 0x39, 0x34), ..Default::default() }
+            };
+            job.append(t, 0.0, f);
+        }
+        if self.after.is_empty() {
+            let f = TextFormat { font_id: FontId::proportional(12.0 * zoom), color: DELETE_RED, ..Default::default() };
+            job.append(&pw_i18n::tr("suggest-delete-paragraph"), 0.0, f);
+        }
+        keep_underlines(ui, &mut job);
+        ui.fonts_mut(|f| f.layout_job(job))
+    }
+}
+
 impl Ghost {
     pub fn height(&self) -> f32 {
         PAD * 2.0 + HEAD_H + self.galley.size().y + BUTTONS_H
@@ -95,45 +127,12 @@ impl Canvas {
     /// Lays out the contents of the frame (width `width`).
     pub(super) fn build_ghosts(&mut self, ui: &Ui, width: f32) {
         let z = self.zoom;
-        let font = FontId::proportional(14.0 * z);
         self.ghosts = self
             .suggestions
             .iter()
             .enumerate()
             .map(|(index, s)| {
-                let mut job = LayoutJob::default();
-                job.wrap.max_width = (width - PAD * 2.0).max(40.0);
-                for (t, added) in &s.after {
-                    let f = if *added {
-                        TextFormat {
-                            font_id: font.clone(),
-                            color: INSERT_GREEN,
-                            underline: Stroke::new(1.0, INSERT_GREEN),
-                            background: Color32::from_rgb(0xDD, 0xF0, 0xE3),
-                            ..Default::default()
-                        }
-                    } else {
-                        TextFormat {
-                            font_id: font.clone(),
-                            color: Color32::from_rgb(0x3B, 0x39, 0x34),
-                            ..Default::default()
-                        }
-                    };
-                    job.append(t, 0.0, f);
-                }
-                if s.after.is_empty() {
-                    job.append(
-                        &pw_i18n::tr("suggest-delete-paragraph"),
-                        0.0,
-                        TextFormat {
-                            font_id: FontId::proportional(12.0 * z),
-                            color: DELETE_RED,
-                            ..Default::default()
-                        },
-                    );
-                }
-                keep_underlines(ui, &mut job);
-                let galley = ui.fonts_mut(|f| f.layout_job(job));
+                let galley = s.layout(ui, (width - PAD * 2.0).max(40.0), z);
                 Ghost {
                     index,
                     galley,

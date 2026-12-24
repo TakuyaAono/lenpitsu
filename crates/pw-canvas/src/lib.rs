@@ -5,8 +5,7 @@
 //! - [`find`] — finding and replacing (independent of the UI)
 //! - [`table`] — editing tables, and reading pasted text as a table (independent of the UI)
 //! - [`picture`] — editing picture paragraphs (independent of the UI)
-//! - [`Canvas`] — the canvas widget (horizontal writing. Vertical manuscript paper will be added later with
-//!   `genko-grid`)
+//! - [`Canvas`] — the canvas widget (horizontal writing, and the grid of manuscript paper)
 //! - [`ImeBridge`] — connection with TSF of Windows (`tsf-ime`)
 
 mod atlas;

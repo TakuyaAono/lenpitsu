@@ -1,0 +1,329 @@
+//! Layout of manuscript paper. The pages (the author's layout version and PDF) and the view for writing on
+//! the grid use the same one.
+//!
+//! Laid out per paragraph ([`ParaGrid`]). Lines within a paragraph are counted from 0, and adding the first
+//! line of the paragraph gives the line in the document.
+
+use std::ops::Range;
+
+use genko_grid::geometry::{Geometry, Paper};
+use genko_grid::{GridSpec, KinsokuRules, SlotPosition, UnitKind};
+use pw_model::{Block, Document, GridSetup, MarkKind, PageSetup};
+use yokogumi as yk;
+
+use crate::layout::{Fonts, Registry, fonts};
+
+/// Length of 1 pt (mm).
+const PT_MM: f64 = 25.4 / 72.0;
+/// Side of a cell (relative to the text size), and line gap (relative to the cell).
+const CELL: f64 = 1.25;
+const GAP: f64 = 0.4;
+
+fn mm10(v: u16) -> f64 {
+    f64::from(v) / 10.0
+}
+
+/// Turns mm into pt.
+pub fn pt(mm: f64) -> f32 {
+    (mm / PT_MM) as f32
+}
+
+/// Margin of the manuscript paper (0.1 mm). The grid is placed at the center of the paper, so there is only
+/// one: the widest of the four margins.
+pub fn margin(p: PageSetup) -> u16 {
+    p.top.max(p.bottom).max(p.left).max(p.right).min(max_margin(p))
+}
+
+/// Upper limit of [`margin`].
+pub fn max_margin(p: PageSetup) -> u16 {
+    p.width.min(p.height) / 3
+}
+
+/// Turns the grid settings into the form used for layout.
+pub fn grid_spec(g: GridSetup) -> GridSpec {
+    let kinsoku = if g.strict { KinsokuRules::strong() } else { KinsokuRules::default() };
+    GridSpec { chars_per_line: g.chars, lines_per_page: g.lines, burasage: g.hang, kinsoku }
+}
+
+/// A grid that fills the paper.
+fn fit(p: PageSetup, g: GridSetup) -> Geometry {
+    let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
+    Geometry::fit(&grid_spec(g), paper, mm10(margin(p)), GAP)
+}
+
+/// The largest text that fits the paper (0.1 pt).
+pub fn max_size(p: PageSetup, g: GridSetup) -> u16 {
+    (fit(p, g).auto_font_size_pt() * 10.0 + 1e-6) as u16
+}
+
+/// Dimensions of the grid. If the size does not fit the paper, it fills the paper.
+pub fn geometry(p: PageSetup, g: GridSetup) -> Geometry {
+    let fit = fit(p, g);
+    let cell = g.size.map(|s| f64::from(s) / 10.0 * CELL * PT_MM).filter(|c| *c < fit.cell_mm);
+    cell.map_or(fit, |c| Geometry::with_cell(&grid_spec(g), fit.paper, c, GAP))
+}
+
+/// Columns of the grid drawn in the sample (mm. x and y of the top left, width, height).
+pub fn columns_mm(p: PageSetup, g: GridSetup) -> Vec<[f32; 4]> {
+    let geo = geometry(p, g);
+    (0..u32::from(g.lines))
+        .map(|line| {
+            let (x, y) = geo.cell_origin(line, 0);
+            let cell = geo.cell_mm as f32;
+            [x as f32, y as f32, cell, cell * f32::from(g.chars)]
+        })
+        .collect()
+}
+
+/// Characters of a paragraph to put in cells, with typefaces and furigana (byte ranges in `text`).
+#[derive(Clone, Debug, Default)]
+pub struct GridText {
+    pub text: String,
+    /// Byte position in `text`, and position in the original paragraph (grapheme number).
+    from: Vec<(usize, usize)>,
+    fonts: Vec<(Range<usize>, String)>,
+    ruby: Vec<(Range<usize>, String)>,
+}
+
+impl GridText {
+    pub fn of(b: &Block) -> Self {
+        let mut out = Self::default();
+        // Pictures cannot be placed on manuscript paper, so show the description as text
+        if let Some(p) = b.picture() {
+            out.text = p.alt.clone();
+            return out;
+        }
+        let mut ruby_from = 0;
+        for seg in crate::flow::segments(b) {
+            let start = out.text.len();
+            if seg.ruby_start {
+                ruby_from = start;
+            }
+            match seg.math {
+                // Math cannot be typeset on manuscript paper, so show the LaTeX as is
+                Some((latex, _)) => {
+                    out.from.push((start, seg.at));
+                    out.text.push_str(latex);
+                }
+                None => {
+                    for (i, g) in pw_model::text::graphemes(&seg.text).into_iter().enumerate() {
+                        out.from.push((out.text.len(), seg.at + i));
+                        out.text.extend(g.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT)));
+                    }
+                }
+            }
+            for k in &seg.kinds {
+                if let MarkKind::Font(f) = k {
+                    out.fonts.push((start..out.text.len(), f.clone()));
+                }
+            }
+            if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
+                out.ruby.push((ruby_from..out.text.len(), rt.to_string()));
+            }
+        }
+        out
+    }
+
+    /// Position in the original paragraph (grapheme number) for a byte position in `text`.
+    fn offset(&self, at: usize) -> usize {
+        self.from.partition_point(|f| f.0 <= at).checked_sub(1).map_or(0, |i| self.from[i].1)
+    }
+}
+
+/// One character to put in a cell.
+#[derive(Clone, Debug, PartialEq)]
+pub struct GridCell {
+    /// Line within the paragraph (from 0), and cell within the line. A character outside the line has the
+    /// same number as the characters per line.
+    pub line: u32,
+    pub slot: u16,
+    pub place: SlotPosition,
+    /// Byte range in [`GridText::text`].
+    pub bytes: Range<usize>,
+    /// Position in the original paragraph (grapheme number), and the number of characters this cell stands
+    /// for (for math, every cell points to the same one character).
+    pub offset: usize,
+    pub len: usize,
+    /// Characters set side by side in vertical text.
+    pub tcy: bool,
+}
+
+/// A paragraph that has been laid out.
+#[derive(Clone, Debug, Default)]
+pub struct ParaGrid {
+    pub text: GridText,
+    /// In the order of the characters.
+    pub cells: Vec<GridCell>,
+    /// Number of lines (an empty paragraph has one line too).
+    pub lines: u32,
+}
+
+/// One character of furigana (line in the document, and place within the grid of that line. mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct RubyCell<'a> {
+    pub line: u32,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    pub text: &'a str,
+    /// Base characters (range of grapheme clusters in the paragraph).
+    pub base: Range<usize>,
+}
+
+impl ParaGrid {
+    pub fn new(b: &Block, spec: &GridSpec) -> Self {
+        let text = GridText::of(b);
+        let laid = genko_grid::layout(spec, &[genko_grid::Paragraph::new(text.text.clone())]);
+        let mut cells = Vec::with_capacity(laid.placements.len());
+        for p in &laid.placements {
+            let line = laid.global_line(p);
+            let offset = text.offset(p.bytes.start);
+            if p.kind == UnitKind::Pair {
+                // Pairs that take two cells also become one cell per character
+                for (i, (at, g)) in pw_model::text::graphemes(&p.text).into_iter().scan(p.bytes.start, |at, g| {
+                    let here = *at;
+                    *at += g.len();
+                    Some((here, g))
+                }).enumerate() {
+                    let bytes = at..at + g.len();
+                    cells.push(GridCell { line, slot: p.slot + i as u16, place: p.position, offset: text.offset(at), len: 1, tcy: false, bytes });
+                }
+                continue;
+            }
+            let tcy = p.kind == UnitKind::Tcy;
+            let len = if tcy { pw_model::text::grapheme_len(&p.text) } else { 1 };
+            cells.push(GridCell { line, slot: p.slot, place: p.position, bytes: p.bytes.clone(), offset, len, tcy });
+        }
+        Self { text, cells, lines: laid.line_count }
+    }
+
+    /// Continues with `more` lines.
+    pub fn append(&mut self, more: ParaGrid) {
+        let at = self.text.text.len();
+        let moved = |r: Range<usize>| r.start + at..r.end + at;
+        self.text.text.push_str(&more.text.text);
+        self.text.from.extend(more.text.from.into_iter().map(|(b, o)| (b + at, o)));
+        self.text.fonts.extend(more.text.fonts.into_iter().map(|(r, f)| (moved(r), f)));
+        self.text.ruby.extend(more.text.ruby.into_iter().map(|(r, t)| (moved(r), t)));
+        let lines = self.lines;
+        self.cells.extend(more.cells.into_iter().map(|c| GridCell { line: c.line + lines, bytes: moved(c.bytes.clone()), ..c }));
+        self.lines += more.lines;
+    }
+
+    /// Numbers of the characters on line `line`.
+    pub fn line_cells(&self, line: u32) -> Range<usize> {
+        self.cells.partition_point(|c| c.line < line)..self.cells.partition_point(|c| c.line <= line)
+    }
+
+    /// Characters in cells.
+    pub fn char(&self, c: &GridCell) -> &str {
+        &self.text.text[c.bytes.clone()]
+    }
+
+    /// Places of the furigana. Put in the space to the right of the cells of the base characters (between the
+    /// lines), aligned with the height of the base characters. When the base characters span lines, the
+    /// reading is divided in proportion to the number of base characters. `first` is the first line of this
+    /// paragraph.
+    pub fn ruby(&self, first: u32, geo: &Geometry) -> Vec<RubyCell<'_>> {
+        let mut out = Vec::new();
+        for (range, reading) in &self.text.ruby {
+            let from = self.cells.partition_point(|c| c.bytes.end <= range.start);
+            let base = &self.cells[from..self.cells.partition_point(|c| c.bytes.start < range.end).max(from)];
+            let whole = base.first().map_or(0, |c| c.offset)..base.last().map_or(0, |c| c.offset + c.len);
+            let chars: Vec<&str> = pw_model::text::graphemes(reading);
+            let (mut done, mut i) = (0, 0);
+            while i < base.len() {
+                let same = base[i..].iter().take_while(|p| p.line == base[i].line).count();
+                let part = &base[i..i + same];
+                i += same;
+                let to = chars.len() * i / base.len();
+                let text = &chars[done..to];
+                done = to;
+                if text.is_empty() {
+                    continue;
+                }
+                let line = first + part[0].line;
+                let (x, top) = cell_origin(geo, line, &part[0]);
+                let height = cell_origin(geo, line, &part[part.len() - 1]).1 + geo.cell_mm - top;
+                // The size is half that of the base characters. A long reading may extend up to half a cell
+                // above and below; if it still does not fit, it is shrunk
+                let half = geo.cell_mm * 0.8 * 0.5;
+                let n = text.len() as f64;
+                let size = half.min((height + geo.cell_mm) / n).min(geo.gap_mm);
+                let step = (height / n).max(size);
+                let start = top + (height - step * n) / 2.0 + (step - size) / 2.0;
+                let left = x + geo.cell_mm + (geo.gap_mm - size) / 2.0;
+                out.extend(text.iter().enumerate().map(|(k, t)| RubyCell { line, x: left, y: start + step * k as f64, size, text: t, base: whole.clone() }));
+            }
+        }
+        out
+    }
+}
+
+/// Top left of the cell of a character on line `line` of the document (place within the sheet that has the
+/// line. mm).
+pub fn cell_origin(geo: &Geometry, line: u32, c: &GridCell) -> (f64, f64) {
+    let (x, y) = geo.cell_origin(line % u32::from(geo.lines_per_page.max(1)), c.slot);
+    // Place a shared one toward the bottom of the last cell
+    (x, if c.place == SlotPosition::Shared { y + geo.cell_mm * 0.35 } else { y })
+}
+
+/// Fonts used for the characters of manuscript paper, and glyphs to put in cells.
+pub struct GridFonts {
+    reg: Registry,
+    body: usize,
+    shaper: pw_page::CellShaper,
+}
+
+impl GridFonts {
+    /// If no font for the body text is found, the reason.
+    pub fn new(doc: &Document) -> Result<Self, String> {
+        Ok(Self::with(&fonts(doc)?))
+    }
+
+    pub(crate) fn with(f: &Fonts) -> Self {
+        let mut reg = Registry::new(f.book.clone());
+        let body = reg.add(&f.body.0, "serif");
+        Self { reg, body, shaper: pw_page::CellShaper::default() }
+    }
+
+    /// Whether the list of available fonts is still the one it was made with (made again when fonts are
+    /// added).
+    pub fn is_current(&self) -> bool {
+        std::sync::Arc::ptr_eq(&self.reg.book, &crate::fonts::book())
+    }
+
+    /// Number of the font for the body text.
+    pub fn body(&self) -> usize {
+        self.body
+    }
+
+    /// Number of the font used for the cell of a character.
+    pub fn pick(&mut self, p: &ParaGrid, c: &GridCell) -> usize {
+        let ch = p.char(c).chars().next().unwrap_or(' ');
+        let family = p.text.fonts.iter().find(|(r, _)| r.contains(&c.bytes.start)).map(|x| x.1.as_str());
+        let base = yk::TextStyle { cjk_font: self.body, latin_font: self.body, size: 1.0 };
+        let st = self.reg.apply(base, family, false);
+        let st = self.reg.rescue(st, ch).unwrap_or(st);
+        if self.reg.has(st.cjk_font, ch) && !ch.is_ascii() { st.cjk_font } else { st.latin_font }
+    }
+
+    /// Fonts used by [`GridFonts::pick`] (in the order of their numbers).
+    pub fn fonts(&self) -> &[pw_page::Font] {
+        &self.reg.page
+    }
+
+    /// Characters found in no font.
+    pub fn missing(&self) -> &str {
+        &self.reg.missing
+    }
+
+    /// Glyphs to put in a cell. `square` is x and y of the top left of the cell and its side length, and
+    /// `size` is the text size (in the same unit).
+    pub fn cell(&mut self, font: usize, square: (f32, f32, f32), size: f32, text: &str, tcy: bool) -> pw_page::Cell {
+        // No font has a glyph for tabs (a box symbol would appear), so make it an empty cell
+        let text = text.replace('\t', " ");
+        let size = if tcy { size * 0.9 } else { size };
+        self.shaper.cell(font, &self.reg.page[font], square, size, &text, tcy)
+    }
+}

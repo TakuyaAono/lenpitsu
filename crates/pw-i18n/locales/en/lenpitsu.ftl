@@ -308,6 +308,25 @@ status-paragraphs = { $count ->
     [one] { $count } paragraph
    *[other] { $count } paragraphs
 }
+# Writing on manuscript paper: with a selection, lines in use, the sheet with the cursor
+status-selected = { $selected } / { $count } characters
+status-lines = { $count ->
+    [one] { $count } line
+   *[other] { $count } lines
+}
+status-sheet = Sheet { $page } of { $total }
+# Small tags above the squares on manuscript paper
+sheet-table = Table
+sheet-picture = Picture
+sheet-picture-no-alt = (no description)
+# Tags for AI suggestions (spoken, and the short one above the squares), and the corner of the card
+sheet-suggestion = Suggestion { $n }
+sheet-suggestions = Suggestions { $from } to { $to }
+sheet-suggestion-tag = { $n }
+sheet-suggestions-tag = { $from }–{ $to }
+sheet-suggestion-of = { $n } of { $total }
+# The first time a heading, bold and so on is applied in a manuscript document
+sheet-same-look = Looks the same on manuscript paper. Switch to horizontal to see it
 status-mode-yokogaki = Horizontal (writing view)
 status-mode-genko = Manuscript paper (writing view)
 status-mode-pages = Horizontal (page view)
@@ -1190,7 +1209,6 @@ page-view-as-text = { $count ->
    *[other] { $count } tables, equations or pictures are shown as text.
 }
 page-view-as-text-go = Go to the first
-page-view-now-genko = This is now manuscript paper. To write, choose Back to writing.
 page-view-failed = The pages could not be made.
 page-view-save-failed = The page view choice could not be saved: { $error }
 only-in-writing = Available in the writing view.

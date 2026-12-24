@@ -35,6 +35,9 @@ impl Canvas {
                 b.set_label(pw_i18n::tr("canvas-name"));
             })
             .is_some();
+        if on && self.sheets.on {
+            return self.genko_accesskit(ui, id, doc, vp);
+        }
         if !on || self.geom.is_empty() {
             return;
         }

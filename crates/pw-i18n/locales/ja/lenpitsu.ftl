@@ -301,6 +301,23 @@ window-title = { $dirty }{ $title } - { -brand }
 proposal-apply-failed = 提案を入れられない: { $error }
 status-chars = { $count } 字
 status-paragraphs = { $count } 段落
+# Writing view of manuscript paper: when characters are selected, number of lines with characters, the sheet
+# with the caret
+status-selected = { $selected } / { $count } 字
+status-lines = { $count } 行
+status-sheet = { $total } 枚のうち { $page } 枚目
+# Tags shown above the cells in the writing view of manuscript paper
+sheet-table = 表
+sheet-picture = 画像
+sheet-picture-no-alt = （説明のない画像）
+# Tags of AI proposals (spoken, and the short characters above the cells), and the top right of the card
+sheet-suggestion = 提案 { $n }
+sheet-suggestions = 提案 { $from }〜{ $to }
+sheet-suggestion-tag = 提案 { $n }
+sheet-suggestions-tag = 提案 { $from }〜{ $to }
+sheet-suggestion-of = { $total } 件のうち { $n } 件目
+# When a heading, bold and so on is first applied in a manuscript document
+sheet-same-look = 原稿用紙では同じ見た目で出ます。横書きに戻すと、付けた見た目で出ます
 status-mode-yokogaki = 横書き（書く画面）
 status-mode-genko = 原稿用紙（書く画面）
 status-mode-pages = 横書き（ページで見る）
@@ -1072,7 +1089,6 @@ page-view-reflow = ここに出るのは、印刷と PDF の見え方です。
 page-view-reflow-go = 文書の設定
 page-view-as-text = 表、数式、画像の { $count } か所は、文字で出ています。
 page-view-as-text-go = 最初の場所へ
-page-view-now-genko = 原稿用紙にしました。書くときは「書く画面に戻る」を押します。
 page-view-failed = ページを作れませんでした。
 page-view-save-failed = ページの見方を設定に残せない: { $error }
 only-in-writing = 書く画面で使えます。

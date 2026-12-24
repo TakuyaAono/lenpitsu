@@ -7,7 +7,7 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
-use pw_export::layout::{genko_margin, genko_max_margin, genko_max_size};
+use pw_export::genko;
 use pw_model::{BaseFonts, BodyText, Document, GridSetup, MarkKind, Mode, PAPERS, PageSetup, Position};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
@@ -154,7 +154,7 @@ impl Draft {
 
     /// The largest text that fits the paper.
     fn max_size(&self) -> u16 {
-        genko_max_size(self.pages[slot(Mode::Genko)], self.grid)
+        genko::max_size(self.pages[slot(Mode::Genko)], self.grid)
     }
 
     /// If the chosen size does not fit the paper, corrects it to one that does.
@@ -242,11 +242,6 @@ impl App {
     /// that layout.
     pub fn set_mode(&mut self, mode: Mode) {
         self.session.doc_for_ops().set_mode(mode);
-        if mode == Mode::Yokogaki
-            && let Some(v) = &mut self.page_view
-        {
-            v.set_switched(false);
-        }
     }
 
     /// Changes the grid of the manuscript paper. If it equals the default, goes back to "not specified".
@@ -341,7 +336,7 @@ impl App {
         })
     }
 
-    fn apply_doc_settings(&mut self, mut d: Draft, ctx: &egui::Context) {
+    fn apply_doc_settings(&mut self, mut d: Draft) {
         let was = self.session.doc().mode;
         d.fit_size();
         // The paper of each layout is put in while that layout is on
@@ -355,11 +350,6 @@ impl App {
             self.make_horizontal();
         } else if was != Mode::Genko {
             self.set_mode(Mode::Genko);
-            // The writing view stays horizontal, so the pages are shown to make the change visible
-            self.open_page_view(ctx);
-            if let Some(v) = &mut self.page_view {
-                v.set_switched(true);
-            }
         }
         self.set_body_text(d.text);
         self.session.doc_for_ops().fonts = d.fonts.clone();
@@ -431,7 +421,7 @@ impl App {
         // Also look at a language tag edited in the same frame (when confirmed with Enter)
         if out.button == Some(0) && pw_i18n::normalize_tag(&draft.language).is_some() {
             self.doc_settings = None;
-            self.apply_doc_settings(draft, ctx);
+            self.apply_doc_settings(draft);
         } else if out.cancelled || out.button == Some(1) {
             self.doc_settings = None;
         } else {
@@ -648,8 +638,8 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft) {
         if mode == Mode::Genko {
             // The grid is placed at the center of the paper, so there is only one margin
             let name = t!("page-all-sides");
-            let mut v = f32::from(genko_margin(*p)) / 10.0;
-            let max = f32::from(genko_max_margin(*p)) / 10.0;
+            let mut v = f32::from(genko::margin(*p)) / 10.0;
+            let max = f32::from(genko::max_margin(*p)) / 10.0;
             let w = widgets::number_width(ui, &name, "mm").max(col);
             if widgets::number(ui, w, &name, &mut v, 0.0..=max, "mm") {
                 let v = tenths(v);
@@ -724,7 +714,7 @@ fn preview(ui: &mut egui::Ui, area: Rect, d: &Draft) {
             // Even without lines, the grid is shown faintly so that its place can be seen
             let color = if g.ruled { Color32::from_rgb(0xD9, 0x9A, 0x8C) } else { Color32::from_rgb(0xEE, 0xE2, 0xDE) };
             let line = Stroke::new(0.7, color);
-            for [x, y, w, h] in pw_export::layout::genko_columns_mm(p, g) {
+            for [x, y, w, h] in genko::columns_mm(p, g) {
                 let col = Rect::from_min_size(sheet.min + vec2(x, y) * k, vec2(w, h) * k);
                 paint.rect_stroke(col, 0, line, StrokeKind::Middle);
                 for i in 1..g.chars {

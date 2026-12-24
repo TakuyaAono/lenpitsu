@@ -12,7 +12,7 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
-use super::popup::{finish, frame, place_near, title_row};
+use super::popup::{finish, frame, place_beside, place_near, title_row};
 use super::table::{BAR_H, bar_button, bar_button_with, separator};
 
 /// Extensions shown in the open dialog.
@@ -363,7 +363,11 @@ impl App {
         };
         let opened = std::mem::take(&mut w.opened);
         let base = self.canvas.picture_rect(&w.id).map(|r| r.intersect(view)).filter(|r| r.is_positive());
-        let at = place_near(base, view, vec2(NOTE_WIDTH, w.height));
+        let size = vec2(NOTE_WIDTH, w.height);
+        let at = match self.canvas.caret_rect().filter(|_| self.canvas.is_vertical()) {
+            Some(b) => place_beside(b, view, size),
+            None => place_near(base, view, size),
+        };
         let title = t!("picture-title");
         let mut done = None;
         let area = egui::Area::new(Id::unique("pw-picture-note")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
@@ -387,7 +391,8 @@ impl App {
                         ui.ctx().request_repaint();
                     }
                 }
-                if r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
+                // The Enter that opened it does not confirm it
+                if !opened && r.has_focus() && ui.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Enter)) {
                     done = Some(true);
                 }
                 if widgets::checkbox(ui, w.decorative, &t!("picture-decorative")).clicked() {

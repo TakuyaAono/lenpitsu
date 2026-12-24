@@ -351,11 +351,15 @@ impl Ai {
                 }
                 let n = b.len();
                 let mut strike = Vec::new();
+                let mut insert = Vec::new();
                 let mut after = Vec::new();
                 match e.edit.kind {
                     EditKind::Delete => strike.push(0..n),
                     EditKind::Title => continue,
-                    EditKind::InsertAfter => after.push((e.edit.text.clone(), true)),
+                    EditKind::InsertAfter => {
+                        insert.push(n);
+                        after.push((e.edit.text.clone(), true));
+                    }
                     EditKind::Replace => {
                         let (_, first, lines) = split_replace(e.base_kind, &e.edit.text);
                         let d = cached_diff(&e.base_text, first);
@@ -366,8 +370,11 @@ impl Ai {
                             let ng = text::graphemes(first);
                             let mut pos = 0;
                             for h in &d.hunks {
-                                if !h.old.is_empty() {
-                                    strike.push(source.to_block(&h.old));
+                                let old = source.to_block(&h.old);
+                                if h.old.is_empty() {
+                                    insert.push(old.start);
+                                } else {
+                                    strike.push(old);
                                 }
                                 after.push((ng[pos..h.new.start].concat(), false));
                                 after.push((h.new_text.clone(), true));
@@ -376,6 +383,9 @@ impl Ai {
                             after.push((ng[pos..].concat(), false));
                         }
                         for l in lines {
+                            if insert.last() != Some(&n) {
+                                insert.push(n);
+                            }
                             after.push(("\n".into(), false));
                             after.push((l.to_string(), true));
                         }
@@ -388,6 +398,7 @@ impl Ai {
                     key: (p.id.clone(), i),
                     block: target.clone(),
                     strike,
+                    insert,
                     label: format!("{} #{} {}{change}{summary}", t!("ai-proposal"), i + 1, kind_label(e.edit.kind)),
                     after,
                 });

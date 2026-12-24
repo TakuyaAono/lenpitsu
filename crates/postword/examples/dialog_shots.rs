@@ -834,6 +834,105 @@ fn find_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 }
 
 /// "Layout", and the pages after switching to manuscript paper.
+fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_canvas::Composition;
+    use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, GridSetup, IdGen, ImageData, Mark, MarkKind, Mode, Picture, Position, Selection, text};
+    let id = |s: &str| BlockId::new(s).unwrap();
+    for name in ["", "-things", "-ime", "-ai", "-select", "-find", "-ruby", "-own", "-60", "-small"] {
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        let block = |n: &str, kind, t: &str| Block::new(id(n), BlockAttrs::new(kind), t);
+        let long = "夏の図書室は、朝の九時から夕方の五時まで開いています。窓の大きい部屋なので、午前中は本を読む人でいっぱいになります。「静かに過ごしたい」という人には、二階の奥の席をおすすめします。";
+        let ruby = |t: &str, r: std::ops::Range<usize>| Mark::new(MarkKind::Ruby { text: t.into(), alt: false }, r);
+        let mut blocks = vec![
+            block("title", BlockKind::Heading(1), "　　夏の図書室だより"),
+            block("name", BlockKind::Paragraph, "　　　　　　　　　　　　　中村　はる"),
+            block("a", BlockKind::Paragraph, &format!("　{long}")).with_marks([ruby("としょしつ", 3..6), ruby("まど", 28..29)]),
+            block("b", BlockKind::Paragraph, "　本は一人十冊まで、二週間借りられます。返す日が休みに重なるときは、次の開いている日までに返してください。"),
+        ];
+        if name == "-things" {
+            let cell = |n: &str, row, col, t: &str| block(n, BlockKind::Cell(Cell { table: 1, row, col, header: row == 0, rows: 1, cols: 1 }), t);
+            let picture = |n: &str, alt: &str| {
+                let mut b = block(n, BlockKind::Picture, "");
+                let mut p = Picture::new(ImageData::new("a.png", "image/png", vec![1], Some((10, 10))), 500);
+                p.alt = alt.into();
+                b.attrs.picture = Some(p);
+                b
+            };
+            blocks.extend([
+                cell("c1", 0, 0, "曜日"),
+                cell("c2", 0, 1, "開いている時間"),
+                cell("c3", 1, 0, "月曜日"),
+                cell("c4", 1, 1, "九時から五時"),
+                picture("p1", "二階の窓ぎわの席"),
+                picture("p2", ""),
+                block("m", BlockKind::Paragraph, "　面積は\u{fffc}です。").with_marks([Mark::new(MarkKind::Math { latex: "S=ab".into(), display: false }, 4..5)]),
+            ]);
+        }
+        if name == "-small" || name == "-60" {
+            blocks.extend((0..12).map(|i| block(&format!("n{i}"), BlockKind::Paragraph, &format!("　{long}"))));
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.set_mode(Mode::Genko);
+        doc.grid = match name {
+            "-own" => Some(GridSetup { chars: 30, lines: 15, ruled: false, ..GridSetup::default() }),
+            "-60" => Some(GridSetup { chars: 60, lines: 60, ..GridSetup::default() }),
+            _ => None,
+        };
+        doc.meta.title = "夏の図書室だより".into();
+        app.replace_document(doc, None);
+        let mut h = harness(app, scale);
+        if name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.run_steps(4);
+        let doc = h.state().session().doc().clone();
+        let at = |b: &str, o| Position::new(id(b), o);
+        let select = |h: &mut Harness<'static, App>, a, f| h.state_mut().canvas_mut().set_selection(&doc, Selection { anchor: a, focus: f });
+        match name {
+            "-things" => select(&mut h, at("c3", 1), at("c3", 1)),
+            "-select" => select(&mut h, at("a", 15), at("b", 8)),
+            "-ruby" => {
+                select(&mut h, at("a", 49), at("a", 51));
+                h.run_steps(2);
+                let ctx = h.ctx.clone();
+                h.state_mut().run(pw_core::ids::INSERT_RUBY, &ctx);
+            }
+            "-find" => {
+                let ctx = h.ctx.clone();
+                h.state_mut().run(pw_core::ids::FIND, &ctx);
+                h.run_steps(4);
+                h.event(egui::Event::Text("図書室".into()));
+                h.run_steps(2);
+                std::thread::sleep(std::time::Duration::from_millis(200));
+                h.run_steps(4);
+            }
+            "-ai" => {
+                let (session, ai) = h.state_mut().session_and_ai();
+                let (rev, a) = (session.doc().rev(), session.doc().block(&id("a")).unwrap().source());
+                let edits = vec![
+                    Edit::block(id("a"), EditKind::Replace, a.replace("朝の九時から夕方の五時まで", "午前九時から午後五時まで")),
+                    Edit::block(id("b"), EditKind::InsertAfter, "　夏休みの間は、土曜日も開いています。"),
+                ];
+                ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, edits, "", "", 0).expect("提案");
+                h.run_steps(4);
+                h.state_mut().canvas_mut().open_card_at(&id("a"));
+            }
+            "-ime" => {
+                let b = doc.block(&id("a")).unwrap().text().to_string();
+                let from = 2;
+                let typed = "毎日朝早くから";
+                let t = format!("{}{typed}{}", text::slice(&b, 0..from).unwrap(), text::slice(&b, from..text::grapheme_len(&b)).unwrap());
+                let clauses = vec![(from..from + 2, false), (from + 2..from + 5, true), (from + 5..from + 7, false)];
+                h.state_mut().canvas_mut().set_composition(Composition { block: Some(id("a")), text: t, range: from..from + 7, clauses, caret: from + 5 });
+            }
+            _ => {}
+        }
+        h.run_steps(6);
+        save(&mut h, dir, &format!("{lang}-sheet{name}{suffix}.png"));
+    }
+}
+
 fn genko_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::ids;
     use pw_i18n::tr;
@@ -1195,6 +1294,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("genko") {
                 genko_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("sheets") {
+                sheet_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("find") {
                 find_shots(&dir, lang, scale, suffix);
             }
@@ -1209,7 +1311,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

@@ -33,6 +33,8 @@ pub struct Synth {
     pub skew_deg: i8,
     /// Embolden.
     pub embolden: bool,
+    /// Shrinks horizontally (a percentage. 0 does not shrink).
+    pub squeeze: u8,
 }
 
 impl Synth {
@@ -41,6 +43,7 @@ impl Synth {
         Self {
             skew_deg: s.skew().map(|d| d.round() as i8).unwrap_or(0),
             embolden: s.embolden() || thin(run),
+            squeeze: 0,
         }
     }
 }
@@ -185,6 +188,9 @@ impl GlyphAtlas {
                 Angle::from_degrees(synth.skew_deg as f32),
                 Angle::from_degrees(0.0),
             )));
+        }
+        if synth.squeeze != 0 {
+            render.transform(Some(Transform::scale(f32::from(synth.squeeze) / 100.0, 1.0)));
         }
         if synth.embolden {
             render.embolden(size_px / 40.0);

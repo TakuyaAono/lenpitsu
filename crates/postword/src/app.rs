@@ -16,6 +16,7 @@ use pw_ui::{CmdState, Ribbon, theme};
 
 pub(crate) mod files;
 pub use files::{Export, write_atomic};
+mod card;
 mod doc_settings;
 pub use doc_settings::DocFormat;
 mod find_panel;
@@ -85,6 +86,7 @@ pub struct App {
     ruby: Option<ruby::RubyWindow>,
     /// The small "Picture description" window.
     picture_note: Option<picture::PictureNote>,
+    card: Option<card::Card>,
     /// Width being typed in the picture bar (%).
     picture_width: Option<(pw_model::BlockId, f32)>,
     /// Size of the picture bar (previous frame), and its width when laid out in one row.
@@ -145,6 +147,8 @@ pub struct App {
     /// Save this document with the reflowable version only (document format settings. New documents default
     /// to both versions; opened documents keep the form of the file).
     reflow_only: bool,
+    /// Whether it was said in this document that text formatting looks the same on manuscript paper.
+    told_same_look: bool,
     /// Documents that ended without being saved last time (looked for at startup).
     recoverable: Vec<recover::Recoverable>,
     /// The document for which "Discard" was pressed and is being asked about again (its autosave file).
@@ -246,6 +250,7 @@ impl App {
             table_picker: None,
             ruby: None,
             picture_note: None,
+            card: None,
             picture_width: None,
             picture_bar_size: egui::vec2(480.0, 46.0),
             picture_bar_wide: 0.0,
@@ -278,6 +283,7 @@ impl App {
             autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
             layout_cache: pw_export::LayoutCache::default(),
             reflow_only: false,
+            told_same_look: false,
             recoverable: Vec::new(),
             discarding: None,
             recover_error: None,
@@ -474,6 +480,7 @@ impl App {
             } else if doc.block(id).is_some() {
                 self.canvas
                     .set_selection(doc, Selection::caret(Position::new(id.clone(), 0)));
+                self.canvas.open_card_at(id);
                 self.canvas.focus();
             }
             return;
@@ -611,9 +618,20 @@ impl App {
             .show(ui, |ui| {
                 ui.horizontal(|ui| {
                     let small = |s: String| RichText::new(s).size(12.0).color(theme::INK_SOFT);
-                    ui.label(small(t!("status-chars", count = chars)));
+                    let sheets = self.canvas.sheet_counts(doc).filter(|_| self.page_view.is_none());
+                    let selected = sheets.map_or(0, |_| pw_canvas::edit::selected_len(doc, self.canvas.selection()));
+                    ui.label(small(if selected > 0 { t!("status-selected", selected = selected, count = chars) } else { t!("status-chars", count = chars) }));
                     ui.separator();
-                    ui.label(small(t!("status-paragraphs", count = doc.blocks().len())));
+                    match sheets {
+                        Some((lines, total, page)) => {
+                            ui.label(small(t!("status-lines", count = lines)));
+                            ui.separator();
+                            ui.label(small(t!("status-sheet", total = total, page = page)));
+                        }
+                        None => {
+                            ui.label(small(t!("status-paragraphs", count = doc.blocks().len())));
+                        }
+                    }
                     ui.separator();
                     ui.label(small(mode));
                     ui.separator();
@@ -807,6 +825,7 @@ impl App {
         self.table_picker_window(ui.ctx());
         self.ruby_window(ui.ctx(), view);
         self.picture_note_window(ui.ctx(), view);
+        self.suggestion_card(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.math_window(ui.ctx());
@@ -1076,6 +1095,12 @@ impl App {
         }
         let now = self.now_ms();
         let sel = self.canvas.selection().clone();
+        let looks = [
+            ids::BOLD, ids::ITALIC, ids::UNDERLINE, ids::STRIKE, ids::SUPERSCRIPT, ids::SUBSCRIPT, ids::BULLETS, ids::NUMBERING, ids::HEADING1, ids::HEADING2, ids::HEADING3,
+        ];
+        if self.canvas.is_vertical() && looks.contains(&c) && !std::mem::replace(&mut self.told_same_look, true) {
+            self.notify(t!("sheet-same-look"));
+        }
         let mark = |k: MarkKind| Some(k);
         let toggle = match c {
             ids::BOLD => mark(MarkKind::Bold),

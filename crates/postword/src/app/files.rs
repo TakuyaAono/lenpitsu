@@ -294,6 +294,7 @@ impl App {
         self.canvas_fonts = None;
         // Always start in the writing view when opening
         self.page_view = None;
+        self.told_same_look = false;
         self.font_panel = None;
         self.find.next_document();
         self.session = Session::new(doc);

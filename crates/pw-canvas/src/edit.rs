@@ -56,6 +56,16 @@ pub fn marks_at(doc: &Document, p: &Position) -> Vec<MarkKind> {
         .collect()
 }
 
+/// Number of selected characters (counted in the same way as for the document).
+pub fn selected_len(doc: &Document, sel: &Selection) -> usize {
+    let (s, e) = ordered(doc, sel);
+    let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
+        return 0;
+    };
+    let before = doc.blocks()[i0..i1].iter().map(|b| b.len()).sum::<usize>();
+    (before + e.offset).saturating_sub(s.offset)
+}
+
 /// Text of the selection (line breaks between blocks, tabs between cells of the same row). Cells with line
 /// breaks, tabs or quotes are quoted the way Excel does (so that pasting gives the same table back).
 pub fn selected_text(doc: &Document, sel: &Selection) -> String {

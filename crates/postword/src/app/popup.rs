@@ -15,6 +15,20 @@ pub(super) fn frame(margin: f32, radius: u8) -> egui::Frame {
         .shadow(egui::Shadow { offset: [0, 8], blur: 28, spread: 0, color: theme::INK.gamma_multiply(0.22) })
 }
 
+/// Where to put a popup in vertical writing. Just to the left of the line of the selected characters, or if
+/// it does not fit, to the right (leaving room for furigana), or if that does not fit either, below.
+pub(super) fn place_beside(base: Rect, view: Rect, size: egui::Vec2) -> egui::Pos2 {
+    let ruby = base.width().min(40.0) * 0.5;
+    let y = base.top().min(view.bottom() - 4.0 - size.y).max(view.top() + 4.0);
+    if base.left() - 8.0 - size.x >= 0.0 {
+        pos2(base.left() - 8.0 - size.x, y)
+    } else if base.right() + ruby + 8.0 + size.x <= view.right() {
+        pos2(base.right() + ruby + 8.0, y)
+    } else {
+        pos2(base.left().min(view.right() - 4.0 - size.x).max(view.left() + 4.0), base.bottom() + 8.0)
+    }
+}
+
 /// Where to put the small window: right below the selected text, above it if that does not fit (leaving room
 /// for the furigana), or else beside it. If the window is too small for any of these, below (it may cover the
 /// text).
