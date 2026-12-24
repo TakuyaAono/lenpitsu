@@ -13,6 +13,8 @@ A word processor for Windows that connects to the AI app you already use, so tha
 ## What it does
 
 - Headings, lists, text formatting, tables (including paste from Excel and CSV), math, ruby (furigana) and pictures
+- Vertical writing on Japanese manuscript paper: you write on the grid, and can set the characters per line, lines per sheet and text size. Horizontal-in-vertical text is supported
+- Find and replace
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
 - Autosave, and recovery after a crash
@@ -22,9 +24,10 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 
 ## What it does not do yet
 
-- Find and replace in the text
-- Switching a document to vertical Japanese manuscript paper
-- Footnotes, table of contents, page breaks, columns, horizontal-in-vertical text and themes
+- Footnotes, table of contents, page breaks and columns
+- Changing the theme, color set or styles
+- The button that asks the AI to proofread (you can ask for proofreading from your AI app)
+- Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
 - Right-to-left languages. Text in every language is currently laid out by Japanese rules
 - Some table row and column commands cannot be reached with the keyboard alone
