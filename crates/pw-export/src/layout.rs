@@ -866,7 +866,9 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
 #[cfg(test)]
 mod tests {
     use super::*;
-    use pw_model::{BlockAttrs, GridSetup, IdGen};
+    #[cfg(windows)]
+    use pw_model::GridSetup;
+    use pw_model::{BlockAttrs, IdGen};
 
     fn doc(lines: &[(BlockKind, &str)]) -> Document {
         let mut maker = Document::with_id_gen(IdGen::fixed(1));
