@@ -265,3 +265,49 @@ fn type_number(h: &mut Harness<'static, App>, label: &str, text: &str) {
         h.run_steps(3);
     }
 }
+
+/// The lists in "Document settings" come out above the window even after it is reopened. The same holds when
+/// a click is so fast that the press and the release fall in one frame.
+#[test]
+fn lists_open_above_a_reopened_window() {
+    let (_g, mut h) = harness();
+    let ctx = h.ctx.clone();
+    let click = |h: &mut Harness<'static, App>, at: egui::Pos2| {
+        h.hover_at(at);
+        h.run_steps(1);
+        for pressed in [true, false] {
+            // `event` puts each event in a frame of its own, so it is not used here
+            h.input_mut().events.push(Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(4);
+    };
+    for round in 0..3 {
+        for (tab, lists) in [("保存の形と言語", 1), ("用紙と余白", 1), ("フォント", 2)] {
+            h.state_mut().run(ids::PAPER, &ctx);
+            h.run_steps(3);
+            let at = h.query_all_by_role_and_label(Role::Tab, tab).last().unwrap().rect().center();
+            click(&mut h, at);
+            let window = ctx.layer_id_at(at);
+            // The one near the top is the field in the ribbon
+            let boxes: Vec<_> = h.query_all_by_role(Role::ComboBox).map(|n| n.rect()).filter(|r| r.top() > 200.0).collect();
+            assert_eq!(boxes.len(), lists, "{tab}");
+            for r in boxes {
+                assert_eq!(ctx.layer_id_at(r.center()), window);
+                click(&mut h, r.center());
+                assert_ne!(ctx.layer_id_at(r.center_bottom() + egui::vec2(0.0, 20.0)), window, "{round} 回目の {tab}");
+                key(&mut h, Key::Escape);
+            }
+            // The same for a window that opens above a window
+            if lists == 2 {
+                let add = h.query_all_by_label("フォントを足す…").last().unwrap().rect().center();
+                click(&mut h, add);
+                h.get_by_role_and_label(Role::Dialog, "フォントを足す");
+                assert_ne!(ctx.layer_id_at(add), window, "{round} 回目");
+                key(&mut h, Key::Escape);
+            }
+            let ok = h.get_by_role_and_label(Role::Button, "決定").rect().center();
+            click(&mut h, ok);
+            assert_eq!(h.query_all_by_label("文書の設定").count(), 0);
+        }
+    }
+}

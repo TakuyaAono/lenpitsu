@@ -735,10 +735,22 @@ pub fn select_face(ui: &mut Ui, width: f32, shown: &str, name: &str, open: bool)
     r
 }
 
+/// Keeps the list `list` right above the window its field is in (`parent`). Called every time the list is
+/// drawn. Both the window and the list move to the top of their layer when clicked. With a quick click both
+/// move at once, the order from the last time they were open (the reopened window on top) remains, and the
+/// list is hidden behind.
+pub fn keep_above(ctx: &egui::Context, parent: egui::LayerId, list: egui::LayerId) {
+    if parent.order == list.order && parent != list {
+        ctx.set_sublayer(parent, list);
+    }
+}
+
 /// Combo box (pressing it opens a list). Returns the chosen number.
 pub fn select(ui: &mut Ui, id: &str, width: f32, shown: &str, name: &str, items: &[(bool, String)]) -> Option<usize> {
     let mut picked = None;
+    let window = ui.layer_id();
     let r = egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
+        keep_above(ui.ctx(), window, ui.layer_id());
         for (i, (on, text)) in items.iter().enumerate() {
             if ui.selectable_label(*on, text).clicked() {
                 picked = Some(i);

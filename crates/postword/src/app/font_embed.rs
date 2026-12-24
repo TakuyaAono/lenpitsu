@@ -302,7 +302,7 @@ impl App {
                             {
                                 let u = &e.lines[i].used;
                                 let s = font_use::targets(u, &e.doc, Some(""), &pw_export::fonts::book()).1;
-                                picked = list.popup(ui.ctx(), "pw-font-embed-list", button, &s, None).map(|o| (i, o));
+                                picked = list.popup(ui.ctx(), "pw-font-embed-list", ui.layer_id(), button, &s, None).map(|o| (i, o));
                             }
                         }
                     });

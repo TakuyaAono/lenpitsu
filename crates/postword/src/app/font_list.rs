@@ -169,8 +169,9 @@ impl FontList {
         picked
     }
 
-    /// Shows the small window below `anchor`. If there is a `footer`, it goes at the very bottom.
-    pub fn popup(&mut self, ctx: &egui::Context, id: &str, anchor: Rect, sections: &[Section], footer: Option<&str>) -> Option<Outcome> {
+    /// Shows the small window below `anchor` and above `parent` (the window the field is in). If there is a
+    /// `footer`, it goes at the very bottom.
+    pub fn popup(&mut self, ctx: &egui::Context, id: &str, parent: egui::LayerId, anchor: Rect, sections: &[Section], footer: Option<&str>) -> Option<Outcome> {
         let first = !self.drawn;
         let screen = ctx.content_rect();
         let at = pos2(anchor.left().min(screen.right() - WIDTH - 8.0).max(4.0), anchor.bottom() + 3.0);
@@ -196,8 +197,8 @@ impl FontList {
                 }
             });
         });
-        // Show it above the window even when opened from a box inside a window
         ctx.move_to_top(area.response.layer_id);
+        widgets::keep_above(ctx, parent, area.response.layer_id);
         let esc = ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         let outside = !first
             && ctx.input(|i| {
@@ -222,7 +223,7 @@ pub(super) fn select(
     if r.clicked() {
         *list = if list.is_some() { None } else { Some(FontList::default()) };
     }
-    let out = list.as_mut()?.popup(ui.ctx(), "pw-font-select", r.rect, &sections(), footer);
+    let out = list.as_mut()?.popup(ui.ctx(), "pw-font-select", ui.layer_id(), r.rect, &sections(), footer);
     if out.is_some() {
         *list = None;
         r.request_focus();

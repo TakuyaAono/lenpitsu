@@ -148,7 +148,7 @@ impl ImeBridge {
         if let Some(c) = self.tsf.composition() {
             let sel = self.tsf.selection();
             self.again = t.encode_utf16().count() < self.pushed.encode_utf16().count() + c.len();
-            canvas.composition = Composition {
+            canvas.set_composition(Composition {
                 block: Some(block),
                 range: g_range(&t, c),
                 clauses: self
@@ -159,7 +159,7 @@ impl ImeBridge {
                     .collect(),
                 caret: utf16_to_grapheme(&t, sel.end),
                 text: t,
-            };
+            });
             return false;
         }
         canvas.composition = Composition::default();

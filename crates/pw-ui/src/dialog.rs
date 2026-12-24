@@ -73,6 +73,13 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
     let opened = opened_at == frame;
     widgets::track_keyboard(ctx, opened);
 
+    // To the very top once more in the frame after opening. If the window below is clicked in the same frame,
+    // the order from the last time it was open remains
+    if frame <= opened_at + 1 {
+        ctx.move_to_top(egui::LayerId::new(egui::Order::Foreground, d.id));
+        ctx.request_repaint();
+    }
+
     let mut button_hit = None;
     let mut closed = false;
     let screen = ctx.content_rect();

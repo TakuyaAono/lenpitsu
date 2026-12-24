@@ -483,9 +483,11 @@ impl Canvas {
         &self.composition
     }
 
-    /// Sets what is shown during conversion (for screenshots and tests that do not use Japanese input.
-    /// Normally [`crate::ImeBridge`] sets it).
+    /// Places the display of the composition string. When the composition string or the caret moves, scrolls
+    /// until it can be seen.
     pub fn set_composition(&mut self, c: Composition) {
+        let old = &self.composition;
+        self.scroll_to_caret |= c.block.is_some() && (&c.block, &c.text, c.caret) != (&old.block, &old.text, old.caret);
         self.composition = c;
     }
 

@@ -130,7 +130,7 @@ impl App {
         // Symbol fonts with no Japanese, Chinese or alphanumeric characters are not shown
         all.extend(font_list::sections(on, |f| !f.languages.is_empty() || f.latin, |f| font_list::note(f, t)));
         let anchor = self.ribbon.font_field_rect().unwrap_or(Rect::from_min_size(pos2(10.0, 146.0), vec2(1.0, 1.0)));
-        match list.popup(ctx, "pw-font-picker", anchor, &all, Some(&t!("font-add"))) {
+        match list.popup(ctx, "pw-font-picker", egui::LayerId::background(), anchor, &all, Some(&t!("font-add"))) {
             None => {
                 self.font_picker = Some(list);
                 return;

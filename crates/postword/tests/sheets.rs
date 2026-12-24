@@ -454,6 +454,50 @@ fn the_caret_stays_in_view() {
     }
 }
 
+/// The view also scrolls when text that is not yet committed grows out of sight (manuscript paper and
+/// horizontal writing). If the person scrolls, it does not go back until the next character.
+#[test]
+fn composing_letters_stay_in_view() {
+    for genko in [true, false] {
+        let body = "あいうえおかきくけこ".repeat(50);
+        let mut h = sheets(vec![text("a", &body)], 40, 30);
+        if !genko {
+            let mut d = doc(&h).clone();
+            d.set_mode(Mode::Yokogaki);
+            h.state_mut().replace_document(d, None);
+        }
+        h.set_size(vec2(640.0, 400.0));
+        put(&mut h, "a", 0);
+        h.run_steps(30);
+        let seen = |h: &Harness<'_, App>| {
+            let r = h.state().canvas().caret_rect().unwrap();
+            r.left() > 0.0 && r.right() < 640.0 && r.top() > 0.0 && r.bottom() < 400.0
+        };
+        let compose = |h: &mut Harness<'_, App>, n: usize| {
+            let typed = "かな".repeat(n);
+            let c = Composition { block: Some(BlockId::new("a").unwrap()), text: format!("{typed}{body}"), range: 0..n * 2, clauses: vec![], caret: n * 2 };
+            h.state_mut().canvas_mut().set_composition(c);
+            h.run_steps(30);
+        };
+        for n in [1, 30, 200, 260] {
+            compose(&mut h, n);
+            assert!(seen(&h), "原稿用紙 {genko} {n}: {:?}", h.state().canvas().caret_rect());
+        }
+        // With the same text, scroll back up to look
+        h.hover_at(egui::pos2(400.0, 330.0));
+        for _ in 0..40 {
+            h.event(egui::Event::MouseWheel { unit: egui::MouseWheelUnit::Line, delta: vec2(0.0, 5.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
+            h.run_steps(2);
+        }
+        h.run_steps(30);
+        let away = h.state().canvas().caret_rect();
+        compose(&mut h, 260);
+        assert_eq!(h.state().canvas().caret_rect(), away, "原稿用紙 {genko}");
+        compose(&mut h, 261);
+        assert!(seen(&h));
+    }
+}
+
 /// Characters being converted go into cells as if already there, and push what follows. The same across lines
 /// and sheets.
 #[test]
@@ -469,7 +513,8 @@ fn composing_in_the_squares() {
             caret: from + n,
         };
         h.state_mut().canvas_mut().set_composition(c);
-        h.run_steps(3);
+        // Until the view has finished scrolling to where it can be seen
+        h.run_steps(30);
     };
     let place = |h: &Harness<'_, App>, id: &str, i: usize| h.state().canvas().range_rect(doc(h), &BlockId::new(id).unwrap(), i..i + 1).unwrap();
     // From the middle of a line to the next
@@ -483,7 +528,10 @@ fn composing_in_the_squares() {
     assert_eq!(place(&h, "c", 0), square(&h, 5, 0));
     // At the end of a sheet, to the next sheet
     compose(&mut h, "c", "なにぬねの", "はひふ", "。");
-    assert_eq!((place(&h, "c", 4), place(&h, "c", 5)), (square(&h, 4, 4), square(&h, 5, 0)));
+    for (i, row, slot) in [(4, 4, 4), (5, 5, 0)] {
+        let (a, b) = (place(&h, "c", i), square(&h, row, slot));
+        assert!(a.min.distance(b.min) < 0.01 && a.max.distance(b.max) < 0.01, "{a:?} {b:?}");
+    }
     assert_eq!(caret(&h), (5, 3));
     // A character that cannot start a line is pushed out during conversion too
     compose(&mut h, "b", "たちつてと", "。な", "");

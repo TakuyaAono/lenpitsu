@@ -129,15 +129,19 @@ impl Canvas {
     }
 
     /// Family list of a paragraph (in CSS notation).
-    pub(super) fn family(&self, kind: pw_model::BlockKind) -> Cow<'static, str> {
+    pub(super) fn family(&self, kind: pw_model::BlockKind) -> String {
         // Table headings use the heading font too, as in the layout
         let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.cell().is_some_and(|c| c.header);
         let out = &self.typeset.output;
         let (base, rest) = if heading { (&self.fonts.heading, &out.editor_sans) } else { (&self.fonts.body, &out.editor_serif) };
-        match base {
-            Some(f) => Cow::Owned(format!("{}, {}", quote(f), rest)),
-            None => Cow::Borrowed(rest.as_str()),
-        }
+        let mut names: Vec<_> = base.iter().map(|f| quote(f)).collect();
+        names.push(rest.clone());
+        // Adds the same substitute fonts as typesetting, for Chinese characters missing from the fonts of
+        // this language (such as simplified characters in a Japanese document). Symbols and emoji are left to
+        // parley, so only fonts used for the body text of one of the languages
+        let text_font = |n: &&String| pw_export::typeset::all().iter().any(|t| t.fonts.serif.contains(n) || t.fonts.sans.contains(n));
+        names.extend(self.typeset.fonts.fallback.iter().filter(text_font).map(|f| quote(f)));
+        names.join(", ")
     }
 
     /// Typesets math. Shrinks it if wider than `width`.
@@ -476,6 +480,32 @@ mod tests {
             .flatten()
             .collect();
         assert!(ids.len() == 3 && !ids.contains(&0), "{ids:?}");
+    }
+
+    /// Simplified characters in a Japanese document, and Japanese characters in a Simplified Chinese
+    /// document, do not turn into boxes in the writing view either (on pages, typesetting chooses the
+    /// substitute font).
+    #[test]
+    fn letters_of_the_other_language_have_glyphs() {
+        for (tag, s) in [("ja", "他说这们图书馆"), ("zh-Hans", "図書館の働く峠")] {
+            let mut d = pw_model::Document::new();
+            d.meta.language = tag.into();
+            let mut c = Canvas::new(&d);
+            c.follow_language(&d);
+            for kind in [pw_model::BlockKind::Paragraph, pw_model::BlockKind::Heading(1)] {
+                for body in [None, Some("BIZ UDMincho".to_string())] {
+                    c.fonts.body = body;
+                    let family = c.family(kind);
+                    let l = c.small_layout(s, &family, 16.0, INK);
+                    for line in l.lines() {
+                        for i in line.items() {
+                            let PositionedLayoutItem::GlyphRun(r) = i else { continue };
+                            assert!(r.positioned_glyphs().all(|g| g.id != 0), "{tag} {s} {family}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     /// Bold text looks bold even with a font that has no bold face (BIZ UDMincho of Windows has weight 500).
