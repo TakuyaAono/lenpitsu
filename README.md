@@ -14,24 +14,27 @@ A word processor for Windows that connects to the AI app you already use, so tha
 
 - Headings, lists, text formatting, tables (including paste from Excel and CSV), math, ruby (furigana) and pictures
 - Vertical writing on Japanese manuscript paper: you write on the grid, and can set the characters per line, lines per sheet and text size. Horizontal-in-vertical text is supported
+- Page breaks
 - Find and replace
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
 - Autosave, and recovery after a crash
-- Japanese and English display. Other languages can be added with a [language file](docs/locales.md)
+- Japanese, English and Simplified Chinese, both on screen and in documents. Other display languages can be added with a [language file](docs/locales.md)
 
 The AI gets tools to read your document and to propose edits or a title. For each document you choose whether the AI can only read, needs your approval, or can edit directly. You can also see a record of what the AI did.
 
 ## What it does not do yet
 
-- Footnotes, table of contents, page breaks and columns
+- Footnotes, table of contents and columns
 - Changing the theme, color set or styles
 - The button that asks the AI to proofread (you can ask for proofreading from your AI app)
 - Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
-- Right-to-left languages. Text in every language is currently laid out by Japanese rules
+- Right-to-left languages. Documents in languages other than Japanese and Simplified Chinese are currently laid out by Japanese rules
 - Some table row and column commands cannot be reached with the keyboard alone
 - Screen readers have not been tested with actual speech
+
+The Chinese translation has not been checked by a native speaker yet. Corrections are welcome.
 
 Other EPUB readers may show a document differently or fail to open it.
 
@@ -84,8 +87,8 @@ Development takes place in a separate repository with comments in Japanese. This
 
 ## Reporting problems
 
-Please use the Issues of this repository. Do not include private document text or tokens for your AI apps.
+Please use the Issues of this repository. "About Lenpitsu" on the File tab lets you copy the version and other details to include. Do not include private document text or tokens for your AI apps.
 
 ## License
 
-[MIT License](LICENSE)
+[MIT License](LICENSE). The licenses of the other software used can be read in "About Lenpitsu".
