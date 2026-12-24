@@ -975,7 +975,7 @@ impl Canvas {
                     let step = (all.height() / n).min(s.cell());
                     for (k, g) in text::graphemes(&t).into_iter().enumerate() {
                         let r = Rect::from_min_size(pos2(all.center().x - step / 2.0, all.top() + step * k as f32), Vec2::splat(step));
-                        put(&mut fonts, body, r.translate(o), step * 0.8, vertical(g), false, TAG.gamma_multiply(0.7));
+                        put(&mut fonts, body, r.translate(o), step * 0.8, g, false, TAG.gamma_multiply(0.7));
                     }
                 }
                 Some("sheet-picture")
@@ -1094,13 +1094,4 @@ impl Canvas {
 fn end_of(doc: &Document) -> Position {
     let b = doc.blocks().last().expect("段落は 1 つ以上ある");
     Position::new(b.id.clone(), b.len())
-}
-
-/// Brackets when set vertically (uses the characters for vertical writing, for fonts without `vert` glyphs).
-fn vertical(g: &str) -> &str {
-    match g {
-        "（" => "︵",
-        "）" => "︶",
-        g => g,
-    }
 }

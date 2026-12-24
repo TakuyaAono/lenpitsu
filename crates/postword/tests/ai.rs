@@ -471,6 +471,54 @@ fn compare_window_accepts_from_the_keyboard() {
     assert_eq!(h.state().session().doc().blocks()[1].text(), new);
 }
 
+/// A proposal for a paragraph with furigana shows no tags in the card, the panel or the side-by-side window,
+/// but the form 「記録（きろく）」. In the accepted text, it goes in as furigana.
+#[test]
+fn readings_in_a_proposal_are_shown_without_tags() {
+    let old = "今日の記録を机の上に置いて帰った。";
+    let small = "今日の<ruby>記録<rt>きろく</rt></ruby>を机の上に置いて帰った。";
+    let big = "<ruby>図書館<rt>としょかん</rt></ruby>では、静かに過ごしてください。\n<ruby>朝<rt>あさ</rt></ruby>は九時からです。";
+    let cases = [(old, pw_core::EditKind::Replace, small), (small, pw_core::EditKind::Replace, "今日の<ruby>記録<rt>きろく</rt></ruby>を棚の上に置いて帰った。"), (small, pw_core::EditKind::Replace, big), (small, pw_core::EditKind::InsertAfter, big), (small, pw_core::EditKind::Delete, "")];
+    for (from, kind, to) in cases {
+        let (t, marks) = pw_model::read_source(from);
+        let id = pw_model::BlockId::new("a").unwrap();
+        let block = pw_model::Block::new(id.clone(), pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), &t).with_marks(marks);
+        let mut app = App::new(pw_model::Document::from_blocks(vec![block], pw_model::IdGen::fixed(1)).unwrap(), None);
+        app.set_autosave_root(None);
+        {
+            let (session, ai) = app.session_and_ai();
+            let edit = pw_core::Edit::block(id.clone(), kind, to);
+            let rev = session.doc().rev();
+            ai.queue.propose(session, ai.policy, pw_core::DeleteGuard::default(), "x", rev, vec![edit], "", "", 0).unwrap();
+            ai.arrived = true;
+        }
+        let mut h = common::show(app, (1280.0, 800.0), 1.0 / 60.0, 4);
+        let texts = |h: &Harness<'_, App>| -> Vec<String> {
+            h.output().shapes.iter().filter_map(|s| if let egui::Shape::Text(t) = &s.shape { Some(t.galley.text().to_string()) } else { None }).collect()
+        };
+        let check = |all: &[String], n: usize| {
+            assert!(all.iter().all(|t| !t.contains("<r") && !t.contains("</r")), "{kind:?} {to}: {all:?}");
+            assert_eq!(all.iter().filter(|t| t.contains("（きろく）") || t.contains("（としょかん）")).count(), n, "{kind:?} {to}: {all:?}");
+        };
+        // Lines in the text are drawn only on the characters that change
+        if to.contains("棚") {
+            assert_eq!(h.state().canvas().suggestions()[0].strike, vec![6..8]);
+        }
+        // For the deletion of a paragraph, the card only says that it is deleted
+        check(&texts(&h), if kind == pw_core::EditKind::Delete { 1 } else { 2 });
+        if to == big && kind == pw_core::EditKind::Replace {
+            h.state_mut().ai_mut().comparing = Some(("pr_1".into(), 0));
+            h.run_steps(3);
+            check(&texts(&h), 4);
+            h.state_mut().ai_mut().comparing = None;
+        }
+        if kind == pw_core::EditKind::Replace {
+            h.state_mut().ai_action(postword::ai::PanelAction::Accept("pr_1".into(), None));
+            assert_eq!(h.state().session().doc().blocks()[0].source(), to.split('\n').next().unwrap());
+        }
+    }
+}
+
 /// Even in a proposal of many lines, the underline of insertions is not painted over by the background of the
 /// next line (both in the frame in the text and in the proposal panel).
 #[test]

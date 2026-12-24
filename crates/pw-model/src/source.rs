@@ -19,18 +19,32 @@ pub struct Source {
     spans: Vec<Range<usize>>,
 }
 
+/// The notation.
+#[derive(Clone, Copy, PartialEq)]
+enum Style {
+    Plain,
+    /// Marks each `$` and `<ruby>` in the text that is not markup.
+    Escaped,
+    Shown,
+}
+
 impl Source {
     pub fn of(b: &Block) -> Self {
-        let plain = Self::write(b, false);
+        let plain = Self::write(b, Style::Plain);
         if b.is_plain() && !b.text().contains(['$', '<']) {
             return plain;
         }
         let (t, m) = read_source(&plain.text);
         let content: Vec<Mark> = b.marks().iter().filter(|m| m.kind.is_content()).cloned().collect();
-        if t == b.text() && same_content(&m, &content) { plain } else { Self::write(b, true) }
+        if t == b.text() && same_content(&m, &content) { plain } else { Self::write(b, Style::Escaped) }
     }
 
-    fn write(b: &Block, escape: bool) -> Self {
+    /// The form shown to people. Uses no markup, and adds furigana in brackets, as in 「記録（きろく）」.
+    pub fn shown(b: &Block) -> Self {
+        Self::write(b, Style::Shown)
+    }
+
+    fn write(b: &Block, style: Style) -> Self {
         let g = text::graphemes(b.text());
         let marks: Vec<&Mark> = b.marks().iter().filter(|m| m.kind.is_content()).collect();
         let mut s = Self::default();
@@ -41,7 +55,7 @@ impl Source {
             let ruby = marks.iter().find(|m| m.range.contains(&i) && !m.kind.is_object());
             let mut w = String::new();
             if ruby.is_some_and(|m| m.range.start == i) && !in_ruby {
-                w.push_str("<ruby>");
+                w.push_str(if style == Style::Shown { "" } else { "<ruby>" });
                 in_ruby = true;
             }
             match math.map(|m| &m.kind) {
@@ -58,7 +72,7 @@ impl Source {
                     }
                 }
                 _ => {
-                    if escape && (*c == "$" || (*c == "<" && g[i..].concat().starts_with("<ruby>"))) {
+                    if style == Style::Escaped && (*c == "$" || (*c == "<" && g[i..].concat().starts_with("<ruby>"))) {
                         w.push('\\');
                     }
                     w.push_str(c);
@@ -67,10 +81,14 @@ impl Source {
             if let Some(m) = ruby.filter(|m| m.range.end == i + 1)
                 && let MarkKind::Ruby { text, .. } = &m.kind
             {
-                w.push_str(&format!("<rt>{}</rt>", hide_tags(text)));
+                if style == Style::Shown {
+                    w.push_str(&format!("（{text}）"));
+                } else {
+                    w.push_str(&format!("<rt>{}</rt>", hide_tags(text)));
+                }
                 // If the next character has furigana too, continue in the same ruby
                 if !marks.iter().any(|m| matches!(m.kind, MarkKind::Ruby { .. }) && m.range.start == i + 1) {
-                    w.push_str("</ruby>");
+                    w.push_str(if style == Style::Shown { "" } else { "</ruby>" });
                     in_ruby = false;
                 }
             }
@@ -103,6 +121,17 @@ fn same_content(a: &[Mark], b: &[Mark]) -> bool {
         m
     }));
     set(a) == set(b)
+}
+
+/// Turns text written only in characters (any number of lines) into the form shown to people, the same as
+/// [`Source::shown`].
+pub fn shown_source(s: &str) -> String {
+    let id = crate::BlockId::new("shown").expect("正しい ID");
+    let line = |l: &str| {
+        let (t, m) = read_source(l);
+        Source::shown(&Block::new(id.clone(), crate::BlockAttrs::new(crate::BlockKind::Paragraph), &t).with_marks(m)).text
+    };
+    s.split('\n').map(line).collect::<Vec<_>>().join("\n")
 }
 
 /// Reads text written with characters only. Returns the original text (math as [`OBJECT`]) and the marks for
@@ -248,6 +277,21 @@ mod tests {
     fn block(src: &str) -> Block {
         let (t, m) = read_source(src);
         Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m)
+    }
+
+    /// The form shown to people adds furigana in brackets and uses no markup. How it maps to the original
+    /// characters can be found in that form too.
+    #[test]
+    fn shown_to_people_without_tags() {
+        let raw = r"<ruby>記録<rt>きろく</rt></ruby>を\$5で<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>$x$";
+        assert_eq!(shown_source(raw), "記録（きろく）を$5で図（と）書（しょ）$x$");
+        assert_eq!(shown_source("甲\n<ruby>乙<rt>おつ</rt></ruby>"), "甲\n乙（おつ）");
+        let (t, m) = read_source(raw);
+        let b = Block::new(crate::BlockId::new("p").unwrap(), crate::BlockAttrs::new(crate::BlockKind::Paragraph), &t).with_marks(m);
+        let s = Source::shown(&b);
+        assert_eq!(s.text, shown_source(raw));
+        assert_eq!(s.to_block(&(1..7)), 1..2);
+        assert_eq!(s.to_block(&(7..8)), 2..3);
     }
 
     #[test]

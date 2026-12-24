@@ -426,3 +426,27 @@ fn a_long_document_keeps_the_place() {
 fn a_long_manuscript_keeps_the_place() {
     long_document_keeps_the_place(Mode::Genko);
 }
+
+/// Even on a PC set to a light screen, it opens at the page that was being looked at and does not move by
+/// itself. The window starts with the look for dark screens and switches to the light one when the OS setting
+/// arrives (the window in tests stays dark).
+#[test]
+fn the_place_is_kept_on_a_light_desktop() {
+    for mode in [Mode::Yokogaki, Mode::Genko] {
+        let d = long(mode, 3, 50);
+        let made = pw_export::layout::layout(&d, "").unwrap();
+        let last = made.pages.iter().position(|p| p.block_ids.iter().any(|b| b == d.blocks()[4].id.as_str())).unwrap() + 1;
+        let mut h = harness(d);
+        h.ctx.set_theme(egui::Theme::Light);
+        h.run_steps(3);
+        for turn in 0..2 {
+            caret(&mut h, 4, 0);
+            open(&mut h);
+            assert_eq!(page(&h), last, "{mode:?} {turn}");
+            h.run_steps(120);
+            assert_eq!(page(&h), last, "{mode:?} {turn}: 何もしていない");
+            plain(&mut h, Key::Escape);
+            h.run_steps(10);
+        }
+    }
+}

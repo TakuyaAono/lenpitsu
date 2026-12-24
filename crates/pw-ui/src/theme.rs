@@ -110,13 +110,16 @@ pub fn apply_dialog(style: &mut egui::Style) {
 }
 
 /// Sets the look of egui for the whole application.
+///
+/// egui keeps separate looks for light and dark screens, and switches when the OS setting arrives after the
+/// window has opened. It is set in both, so that it looks and works the same either way.
 pub fn apply(ctx: &egui::Context) {
-    ctx.set_visuals(egui::Visuals::light());
     // egui does not count a press longer than 0.8 seconds as a click. A click is also lost when drawing is
     // slow and leaves a gap between press and release, so make it a click however long the press was, as with
     // Windows buttons
     ctx.options_mut(|o| o.input_options.max_click_duration = f64::INFINITY);
-    let mut style = (*ctx.global_style()).clone();
+    let mut style = (*ctx.style_of(egui::Theme::Light)).clone();
+    style.visuals = egui::Visuals::light();
     let v = &mut style.visuals;
     v.panel_fill = KINARI;
     v.window_fill = PAPER;
@@ -130,5 +133,7 @@ pub fn apply(ctx: &egui::Context) {
     // Stop at the end without bouncing (as in other Windows applications. Even when a position is specified,
     // the bounce pulls it back based on the height of the contents in the previous frame)
     style.spacing.scroll.kinetic.rubber_band = false;
-    ctx.set_global_style(style);
+    let style = std::sync::Arc::new(style);
+    ctx.set_style_of(egui::Theme::Light, style.clone());
+    ctx.set_style_of(egui::Theme::Dark, style);
 }

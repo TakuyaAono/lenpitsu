@@ -279,7 +279,7 @@ impl App {
         let Some(h) = self.find.hits.get(self.find.at) else { return };
         let p = Position::new(h.block.clone(), h.range.start);
         match &mut self.page_view {
-            Some(v) => v.go_to_place(p),
+            Some(v) => v.show_place(p),
             None => self.canvas.reveal(Reveal::Near(p)),
         }
     }

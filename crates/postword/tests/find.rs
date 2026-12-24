@@ -112,6 +112,44 @@ fn propose(h: &mut Harness<'_, App>, block: usize, kind: EditKind, text: &str) {
     h.run_steps(2);
 }
 
+/// Rectangle of the frame around the current place in "See as pages" (where it is on screen).
+fn page_mark(h: &Harness<'_, App>) -> Option<egui::Rect> {
+    h.output().shapes.iter().find_map(|s| match &s.shape {
+        egui::Shape::Rect(r) if r.stroke.color == pw_ui::theme::AI_BLUE && r.fill == egui::Color32::TRANSPARENT && r.corner_radius == egui::CornerRadius::ZERO => {
+            s.clip_rect.contains_rect(r.rect).then_some(r.rect)
+        }
+        _ => None,
+    })
+}
+
+/// In "See as pages", characters low on a page are also brought into view.
+#[test]
+fn a_hit_low_on_the_page_is_brought_into_view() {
+    for mode in [Mode::Yokogaki, Mode::Genko] {
+        let texts: Vec<String> = (0..150).map(|i| format!("{i}番目。雨の音が遠くなる。窓ぎわの席で、読みかけの本を開いた。")).collect();
+        let blocks: Vec<_> = texts.iter().map(|t| (BlockKind::Paragraph, t.as_str())).collect();
+        let mut d = doc(&blocks);
+        d.mode = mode;
+        let mut h = harness(d);
+        h.set_size(egui::vec2(700.0, 500.0));
+        run(&mut h, ids::VIEW_PAGE);
+        for n in ["31番目", "44番目", "58番目", "77番目", "93番目", "149番目"] {
+            // Each press selects the characters in the box again
+            key(&mut h, Modifiers::COMMAND, Key::F);
+            write(&mut h, n);
+            for _ in 0..400 {
+                h.run_steps(2);
+                if h.state().pages_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            h.run_steps(5);
+            assert!(page_mark(&h).is_some(), "{mode:?} {n}: {:?}", h.state().page_position());
+        }
+    }
+}
+
 #[test]
 fn typing_shows_the_nearest_and_enter_goes_on() {
     let mut h = harness(sample());

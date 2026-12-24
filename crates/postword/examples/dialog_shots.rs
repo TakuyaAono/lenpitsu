@@ -273,6 +273,23 @@ fn sample_log() -> Vec<(&'static str, u64, pw_mcp::LogResult)> {
 
 /// The proposal panel and the side-by-side window.
 fn proposal_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    // A proposal for a paragraph with furigana
+    let rich = |s: &str| {
+        let (t, marks) = pw_model::read_source(s);
+        pw_model::Block::new(pw_model::BlockId::new("a").unwrap(), pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), &t).with_marks(marks)
+    };
+    let block = rich("今日の<ruby>記録<rt>きろく</rt></ruby>を机の上に置いて帰った。明日の朝、また続きを書く。");
+    let mut a = App::new(pw_model::Document::from_blocks(vec![block], pw_model::IdGen::fixed(1)).unwrap(), None);
+    a.set_autosave_root(None);
+    let (session, ai) = a.session_and_ai();
+    let to = "今日の<ruby>記録<rt>きろく</rt></ruby>を<ruby>棚<rt>たな</rt></ruby>の上に置いて帰った。明日の朝、また続きを書く。";
+    let edit = Edit::block(pw_model::BlockId::new("a").unwrap(), EditKind::Replace, to);
+    let rev = session.doc().rev();
+    ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![edit], "", "", 0).unwrap();
+    ai.arrived = true;
+    let mut h = harness(a, scale);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-proposals-ruby{suffix}.png"));
     let ja = lang == "ja";
     let pick = |j: &'static str, e: &'static str| if ja { j } else { e };
     let old = pick(

@@ -26,5 +26,5 @@ pub use marks::{Mark, MarkKind, MarkSet, OBJECT};
 pub use op::{Op, Origin, Position, Selection, Transaction};
 pub use page::{BaseFonts, BodyText, GridSetup, PAPERS, PageSetup};
 pub use picture::{ImageData, Picture};
-pub use source::{Source, read_source, ruby_mark};
+pub use source::{Source, read_source, ruby_mark, shown_source};
 pub use table::{Cell, Grid, GridCell, table_blocks, table_range};

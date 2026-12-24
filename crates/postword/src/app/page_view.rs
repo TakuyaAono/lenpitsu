@@ -120,8 +120,9 @@ enum Zoom {
 enum Target {
     /// From the top of this page.
     Page(usize),
-    /// The page with this character.
-    Place(Position),
+    /// From the top of the page with this character. If `true` and the character would then be outside the
+    /// view, so that the character comes to the middle.
+    Place(Position, bool),
     /// A page and a relative position in it, at the center of the screen.
     Keep(usize, Vec2),
     /// Scroll position (remaining attempts).
@@ -256,6 +257,14 @@ impl Book {
         found
     }
 
+    /// Rectangle of the character within the page (points from the top left of the sheet).
+    fn spot(&self, page: usize, at: &Position) -> Option<Rect> {
+        let p = self.pages.get(page)?;
+        let here = |s: &&pw_page::Spot| p.block_ids.get(s.block as usize).is_some_and(|b| b == at.block.as_str()) && s.offset as usize <= at.offset;
+        let s = p.spots.iter().filter(here).max_by_key(|s| s.offset)?;
+        Some(Rect::from_min_size(pos2(s.x, s.y), vec2(s.w, s.h)))
+    }
+
     /// On the page with the character, the position of the first character.
     fn first_place(&self, page: usize) -> Option<Position> {
         let p = self.pages.get(page)?;
@@ -356,7 +365,7 @@ impl PageView {
             book: None,
             making: None,
             failed: None,
-            target: Some(Target::Place(at)),
+            target: Some(Target::Place(at, false)),
             current: 0,
             anchor: (0, Vec2::ZERO),
             offset: Vec2::ZERO,
@@ -381,14 +390,20 @@ impl PageView {
         self.zoom = Zoom::Free(z.clamp(0.25, 3.0));
     }
 
-    /// Go to the page with this paragraph.
+    /// Moves to the page with this paragraph. Makes the start of the paragraph visible.
     pub(super) fn go_to(&mut self, block: BlockId) {
-        self.go_to_place(Position::new(block, 0));
+        self.show_place(Position::new(block, 0));
     }
 
-    /// Moves to the page with this character (once it is ready, if it is not yet).
+    /// Moves to the page with this character and makes the character visible (once it is ready, if it is not
+    /// yet).
+    pub(super) fn show_place(&mut self, at: Position) {
+        self.target = Some(Target::Place(at, true));
+    }
+
+    /// Moves to the top of the page with this character (once it is ready, if it is not yet).
     pub(super) fn go_to_place(&mut self, at: Position) {
-        self.target = Some(Target::Place(at));
+        self.target = Some(Target::Place(at, false));
     }
 
     /// Places to show in color. `current` is the one being looked at.
@@ -882,14 +897,24 @@ impl PageView {
                 jump = Some(to);
                 tries = left;
             }
-            Some(Target::Place(at)) => {
+            Some(Target::Place(at, show)) => {
                 // More is still coming for pages in the middle of layout
                 match self.shown().and_then(|b| b.page_of(&at)).filter(|p| done || p + 1 < n) {
                     Some(p) => {
                         self.current = row_start(p, spread);
-                        jump = Some(vec2(middle, place(self.current).top() - MARGIN));
+                        let mut j = vec2(middle, place(self.current).top() - MARGIN);
+                        if let Some(r) = self.shown().filter(|_| show).and_then(|b| b.spot(p, &at)) {
+                            let r = Rect::from_min_size(place(p).min + r.min.to_vec2() * k, r.size() * k);
+                            let seen = vec2(view.width() - bar, view.height() - bar);
+                            for d in 0..2 {
+                                if r.min[d] < j[d] || r.max[d] > j[d] + seen[d] - MARGIN {
+                                    j[d] = r.center()[d] - seen[d] / 2.0;
+                                }
+                            }
+                        }
+                        jump = Some(j);
                     }
-                    None if !done || self.source.as_ref().is_some_and(|_| self.making.is_some()) => self.target = Some(Target::Place(at)),
+                    None if !done || self.source.as_ref().is_some_and(|_| self.making.is_some()) => self.target = Some(Target::Place(at, show)),
                     None => {}
                 }
             }

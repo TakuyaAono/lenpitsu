@@ -362,6 +362,8 @@ impl Ai {
                 if source.text != e.base_text {
                     continue;
                 }
+                // People are not shown the markup (the diff is taken in that form too)
+                let source = pw_model::Source::shown(b);
                 let n = b.len();
                 let mut strike = Vec::new();
                 let mut insert = Vec::new();
@@ -371,16 +373,17 @@ impl Ai {
                     EditKind::Title => continue,
                     EditKind::InsertAfter => {
                         insert.push(n);
-                        after.push((e.edit.text.clone(), true));
+                        after.push((shown(&e.edit.text).into_owned(), true));
                     }
                     EditKind::Replace => {
                         let (_, first, lines) = split_replace(e.base_kind, &e.edit.text);
-                        let d = cached_diff(&e.base_text, first);
+                        let first = shown(first);
+                        let d = cached_diff(&source.text, &first);
                         if d.rewrite {
                             strike.push(0..n);
                             after.push((first.to_string(), true));
                         } else {
-                            let ng = text::graphemes(first);
+                            let ng = text::graphemes(&first);
                             let mut pos = 0;
                             for h in &d.hunks {
                                 let old = source.to_block(&h.old);
@@ -400,7 +403,7 @@ impl Ai {
                                 insert.push(n);
                             }
                             after.push(("\n".into(), false));
-                            after.push((l.to_string(), true));
+                            after.push((shown(l).into_owned(), true));
                         }
                         after.retain(|(s, _)| !s.is_empty());
                     }
@@ -857,7 +860,7 @@ fn proposal_card(
                             *editing = Some((p.id.clone(), i, e.edit.text.clone()));
                         }
                         let big = e.edit.kind == EditKind::Replace
-                            && cached_diff(&e.base_text, split_replace(e.base_kind, &e.edit.text).1).rewrite;
+                            && cached_diff(&shown(&e.base_text), &shown(split_replace(e.base_kind, &e.edit.text).1)).rewrite;
                         if big && button(ui, ButtonKind::Quiet, &t!("panel-compare")).on_hover_text(t!("panel-compare.tip")).clicked() {
                             *comparing = Some((p.id.clone(), i));
                         }
@@ -883,6 +886,11 @@ fn proposal_card(
             }
         });
     out
+}
+
+/// Turns text exchanged with the AI into the form shown to people (furigana as 「記録（きろく）」).
+fn shown(s: &str) -> std::borrow::Cow<'_, str> {
+    if s.contains("<ruby>") || s.contains('\\') { pw_model::shown_source(s).into() } else { s.into() }
 }
 
 /// Shows a diff (deletions with a red strikethrough, additions with a green underline). Unchanged parts are
@@ -957,6 +965,7 @@ fn compare_jobs(base: pw_model::BlockKind, old: &str, new: &str, width: f32) -> 
         ..plain.clone()
     };
     let (_, first, lines) = split_replace(base, new);
+    let (old, first) = (&*shown(old), &*shown(first));
     let d = cached_diff(old, first);
     let build = |text: &str, marks: Vec<std::ops::Range<usize>>, mark: &TextFormat| {
         let g = text::graphemes(text);
@@ -975,7 +984,7 @@ fn compare_jobs(base: pw_model::BlockKind, old: &str, new: &str, width: f32) -> 
     let mut right = build(first, d.hunks.iter().map(|h| h.new.clone()).collect(), &ins);
     for l in lines {
         right.append("\n", 0.0, plain.clone());
-        right.append(l, 0.0, ins.clone());
+        right.append(&shown(l), 0.0, ins.clone());
     }
     (left, right)
 }
@@ -1036,8 +1045,8 @@ pub fn diff_job(kind: EditKind, base: pw_model::BlockKind, old: &str, new: &str,
         }
     };
     match kind {
-        EditKind::Delete => job.append(&cut(old, 120), 0.0, del),
-        EditKind::InsertAfter => job.append(&cut(new, 200), 0.0, ins),
+        EditKind::Delete => job.append(&cut(&shown(old), 120), 0.0, del),
+        EditKind::InsertAfter => job.append(&cut(&shown(new), 200), 0.0, ins),
         EditKind::Title => {
             if !old.is_empty() {
                 job.append(old, 0.0, del);
@@ -1047,6 +1056,7 @@ pub fn diff_job(kind: EditKind, base: pw_model::BlockKind, old: &str, new: &str,
         }
         EditKind::Replace => {
             let (_, first, lines) = split_replace(base, new);
+            let (old, first) = (&*shown(old), &*shown(first));
             let d = cached_diff(old, first);
             if d.rewrite {
                 job.append(&cut(old, 120), 0.0, del);
@@ -1078,7 +1088,7 @@ pub fn diff_job(kind: EditKind, base: pw_model::BlockKind, old: &str, new: &str,
             }
             for l in lines {
                 job.append("\n", 0.0, plain.clone());
-                job.append(&cut(l, 160), 0.0, ins.clone());
+                job.append(&cut(&shown(l), 160), 0.0, ins.clone());
             }
         }
     }
