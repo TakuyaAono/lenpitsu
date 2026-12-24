@@ -738,7 +738,7 @@ impl App {
 
     fn save_options(&self, reflow_only: bool, draft: bool, untitled: String) -> pw_export::SaveOptions {
         pw_export::SaveOptions {
-            app_version: env!("CARGO_PKG_VERSION").into(),
+            app_version: env!("LENPITSU_VERSION").into(),
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
             reflow_only,
             draft,

@@ -1,6 +1,6 @@
 [package]
 name = "postword"
-version = "0.1.0"
+version.workspace = true
 description = "Lenpitsu (連筆): word processor with a built-in MCP server"
 publish = false
 edition.workspace = true

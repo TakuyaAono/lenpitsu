@@ -11,7 +11,7 @@ fn main() {
     let reflow_only = std::env::args().any(|a| a == "--reflow-only");
     let mut doc = postword::sample_document();
     doc.meta.title = "連筆の見本".into();
-    let bytes = pw_export::save(&mut doc, &pw_export::SaveOptions { app_version: env!("CARGO_PKG_VERSION").into(), reflow_only, ..Default::default() })
+    let bytes = pw_export::save(&mut doc, &pw_export::SaveOptions { app_version: env!("LENPITSU_VERSION").into(), reflow_only, ..Default::default() })
         .expect("保存");
     std::fs::write(&path, bytes).expect("書き込み");
     println!("{path}");

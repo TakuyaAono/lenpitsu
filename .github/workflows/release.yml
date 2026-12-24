@@ -1,4 +1,4 @@
-# A version tag (such as v0.1.0) builds the packages and attaches them to a draft release.
+# A version tag (such as v2026.12.25.01) builds the packages and attaches them to a draft release.
 # Nothing is published automatically: a person checks the draft and presses "Publish release".
 # Tags of single crates (such as genko-grid-v0.1.0) do not start it.
 # Started by hand from the Actions page, it only builds and makes no release.
@@ -63,15 +63,21 @@ jobs:
       - name: Check that the tag matches the version
         if: github.ref_type == 'tag'
         run: |
-          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[] | select(.name == "postword") | .version')
+          version=$(cargo metadata --format-version 1 --no-deps --locked | jq -r '.packages[] | select(.name == "postword") | .version' | tr -d '\r')
+          # 2026.1225.1 is shown as 2026.12.25.01
+          IFS=. read -r year day number <<< "$version"
+          version=$(printf '%s.%02d.%02d.%02d' "$year" $((day / 100)) $((day % 100)) "$number")
           if [ "$GITHUB_REF_NAME" != "v$version" ]; then
-            echo "::error::The tag is $GITHUB_REF_NAME but the version is $version. Update crates/postword/Cargo.toml and tag again."
+            echo "::error::The tag is $GITHUB_REF_NAME but the version is $version. Update version in Cargo.toml and tag again."
             exit 1
           fi
 
       # make-dist fails if folder or user names of the build machine are left in any file
       - name: Build the package
-        run: cargo run --locked -p make-dist
+        run: |
+          cargo run --locked -p make-dist
+          # The name of the zip must carry the same version as the tag
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ls out/dist/Lenpitsu-"${GITHUB_REF_NAME#v}"-*.zip; fi
 
       - name: Check that the relay answers
         if: runner.os == 'Windows'

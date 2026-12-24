@@ -3529,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "postword"
-version = "0.1.0"
+version = "2026.1225.1"
 dependencies = [
  "arboard",
  "eframe",
@@ -3564,7 +3564,7 @@ dependencies = [
 
 [[package]]
 name = "postword-mcp"
-version = "0.1.0"
+version = "2026.1225.1"
 dependencies = [
  "pw-core",
  "pw-mcp",

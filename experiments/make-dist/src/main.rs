@@ -15,6 +15,8 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 
 mod licenses;
+#[path = "../../../crates/postword/version.rs"]
+mod version;
 
 /// Build target, and the name of the OS used in the name of the zip.
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -62,6 +64,7 @@ fn main() -> Res<()> {
     }
     let built = target.join("release");
     let version = package(&meta, "postword").and_then(|p| p["version"].as_str()).ok_or("postword がない")?;
+    let version = version::shown(version).ok_or("版の番号の形が違う")?;
     let name = format!("Lenpitsu-{version}-{}", TARGET.1);
     let dir = dist.join(&name);
     if dir.exists() {
@@ -240,6 +243,16 @@ fn pack(dir: &Path, top: &str, to: &Path) -> Res<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn versions_are_dates() {
+        for (cargo, shown) in [("2026.1225.1", "2026.12.25.01"), ("2027.105.12", "2027.01.05.12")] {
+            assert_eq!(version::shown(cargo).as_deref(), Some(shown));
+        }
+        for bad in ["0.1.0", "2026.1325.1", "2026.1200.1", "2026.1225.0", "2026.1225.100", "2026.12.25.1", "2026.1225.1-a"] {
+            assert_eq!(version::shown(bad), None, "{bad}");
+        }
+    }
 
     #[test]
     fn folder_names_are_found_in_every_form() {

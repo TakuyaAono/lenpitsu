@@ -63,7 +63,7 @@ fn three_tabs_in_every_language() {
     for lang in ["ja", "en", "zh-Hans"] {
         for size in [(1280.0, 820.0), (640.0, 400.0)] {
             let mut h = open(lang, size);
-            for s in [&t!("app-title"), env!("CARGO_PKG_VERSION"), "TakuyaAono", &tr("about-license-mit"), &tr("about-build-dev")] {
+            for s in [&t!("app-title"), env!("LENPITSU_VERSION"), "TakuyaAono", &tr("about-license-mit"), &tr("about-build-dev")] {
                 assert!(shows(&h, s), "{lang} {s}");
             }
             tab(&mut h, "about-tab-license");
@@ -100,7 +100,7 @@ fn the_copied_text_is_english_and_has_nothing_personal() {
         assert!(shows(&h, &tr("about-copied")));
         assert!(got.is_ascii(), "{got}");
         let heads: Vec<&str> = got.lines().map(|l| l.split(": ").next().unwrap()).collect();
-        assert_eq!(heads, [&format!("Lenpitsu {}", env!("CARGO_PKG_VERSION")), "Build", "OS", "Display language", "Display", "Graphics"]);
+        assert_eq!(heads, [&format!("Lenpitsu {}", env!("LENPITSU_VERSION")), "Build", "OS", "Display language", "Display", "Graphics"]);
         assert!(got.contains(&format!("Display language: {lang}\n")) && got.contains("Graphics: Direct3D 12, Test GPU"), "{got}");
         #[cfg(windows)]
         assert!(got.contains("OS: Windows 1") && !got.contains("unknown"), "{got}");

@@ -24,7 +24,7 @@ pub enum Tab {
 }
 
 const TABS: [Tab; 3] = [Tab::Version, Tab::License, Tab::Software];
-const VERSION: &str = env!("CARGO_PKG_VERSION");
+const VERSION: &str = env!("LENPITSU_VERSION");
 const AUTHOR: &str = "TakuyaAono";
 const LICENSE: &str = include_str!("../../../../LICENSE");
 /// Height of a row in the list.

@@ -61,7 +61,7 @@ mod relay {
     pub async fn run() -> io::Result<()> {
         let log = pw_mcp::calllog::CallLog::open_default().map(Arc::new);
         if let Some(log) = &log {
-            log.started(env!("CARGO_PKG_VERSION"));
+            log.started(env!("LENPITSU_VERSION"));
         }
         let name = pw_mcp::pipe::pipe_name()?;
         let launch_log = log.clone();
