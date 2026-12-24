@@ -18,6 +18,7 @@ pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod doc_settings;
 pub use doc_settings::DocFormat;
+mod find_panel;
 mod font_embed;
 mod font_get;
 mod font_list;
@@ -95,6 +96,8 @@ pub struct App {
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
     font_panel: Option<font_panel::FontPanel>,
+    /// The "Find" list on the right.
+    find: find_panel::Find,
     /// The "Add fonts" window and downloads in progress.
     font_get: font_get::FontGet,
     /// The "Choose fonts to include" window.
@@ -249,6 +252,7 @@ impl App {
             paste_key: Default::default(),
             font_picker: None,
             font_panel: None,
+            find: Default::default(),
             font_get: Default::default(),
             font_embed: None,
             font_classes: Default::default(),
@@ -437,8 +441,8 @@ impl App {
         let title = self.title.clone();
         let busy = self.busy_block(now);
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
-        // If a font was being replaced, show it when closed
-        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() {
+        // If fonts or characters are being replaced, it is shown after that closes
+        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
@@ -521,6 +525,11 @@ impl App {
     /// the text stays visible.
     fn popup_open(&self) -> bool {
         self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.picture_note.is_some()
+    }
+
+    /// Whether one of the lists on the right (AI proposals, fonts in use, Find) is shown.
+    fn right_shown(&self) -> bool {
+        self.show_proposals || self.fonts_shown() || self.find_shown()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -646,7 +655,7 @@ impl App {
                 auto: self.outline_width(ui),
                 min: 110.0,
                 // If the right panel is open too, leave room for it
-                reserve: BODY_RESERVE + if self.show_proposals || self.fonts_shown() { 200.0 } else { 0.0 },
+                reserve: BODY_RESERVE + if self.right_shown() { 200.0 } else { 0.0 },
             };
             let mut width = self.panels.outline;
             let resized = panel.show(ui, &mut width, |ui| {
@@ -702,7 +711,7 @@ impl App {
                 self.canvas.focus();
             }
         }
-        if self.show_proposals || self.fonts_shown() {
+        if self.right_shown() {
             let mut action = None;
             let edge = t!("right-panel-edge");
             let panel = SidePanel {
@@ -715,7 +724,9 @@ impl App {
             };
             let mut width = self.panels.right;
             let resized = panel.show(ui, &mut width, |ui| {
-                if self.fonts_shown() {
+                if self.find_shown() {
+                    self.find_panel_body(ui);
+                } else if self.fonts_shown() {
                     self.font_panel_body(ui);
                 } else {
                     action = self.ai.panel(ui);
@@ -786,7 +797,7 @@ impl App {
             self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
-            if !matches!(c, ids::COMMAND_SEARCH) && !self.popup_open() {
+            if !matches!(c, ids::COMMAND_SEARCH | ids::FIND | ids::REPLACE) && !self.popup_open() {
                 self.canvas.focus();
             }
         }
@@ -886,12 +897,26 @@ impl App {
             .collect();
         // Those with more modifiers first (Ctrl+Shift+X before Ctrl+X)
         list.sort_by_key(|(_, s)| std::cmp::Reverse(s.ctrl as u8 + s.shift as u8 + s.alt as u8));
+        if self.find_shown() {
+            for (m, on) in [(Modifiers::SHIFT, false), (Modifiers::NONE, true)] {
+                if ctx.input_mut(|i| i.consume_key(m, Key::F3)) {
+                    self.commit_ime();
+                    self.step_find(on);
+                }
+            }
+        }
         for (id, sc) in list {
             // Copy, cut and paste reach the canvas as egui events
             if matches!(id, ids::COPY | ids::CUT | ids::PASTE) {
                 continue;
             }
-            if text_edit_focused && id != ids::COMMAND_SEARCH {
+            let through = match id {
+                ids::COMMAND_SEARCH => true,
+                ids::FIND | ids::REPLACE => self.find_shown(),
+                ids::UNDO | ids::REDO => self.on_find_button(ctx),
+                _ => false,
+            };
+            if text_edit_focused && !through {
                 continue;
             }
             let Some(key) = egui_key(sc.key) else { continue };
@@ -970,6 +995,8 @@ impl App {
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
             ids::USED_FONTS => on(self.fonts_shown()),
+            ids::FIND => on(self.find_shown() && !self.find.replacing()),
+            ids::REPLACE => on(self.find.replacing()),
             ids::FONTS => on(false),
             ids::NEW
             | ids::OPEN
@@ -1148,6 +1175,10 @@ impl App {
                 self.show_fonts(!self.fonts_shown());
                 return;
             }
+            ids::FIND | ids::REPLACE => {
+                self.open_find(c == ids::REPLACE);
+                return;
+            }
             ids::HOME_FONT => {
                 // Show it below the box even when chosen through search
                 self.ribbon.set_active_tab("home");
@@ -1177,6 +1208,7 @@ impl App {
             ids::VIEW_PROPOSALS => {
                 let on = !self.show_proposals;
                 self.show_fonts(false);
+                self.close_find(false);
                 self.show_proposals = on;
                 return;
             }

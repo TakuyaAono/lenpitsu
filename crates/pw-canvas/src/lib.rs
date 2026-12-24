@@ -2,6 +2,7 @@
 //! the IME).
 //!
 //! - [`edit`] — editing on a selection (independent of the UI)
+//! - [`find`] — finding and replacing (independent of the UI)
 //! - [`table`] — editing tables, and reading pasted text as a table (independent of the UI)
 //! - [`picture`] — editing picture paragraphs (independent of the UI)
 //! - [`Canvas`] — the canvas widget (horizontal writing. Vertical manuscript paper will be added later with
@@ -11,6 +12,7 @@
 mod atlas;
 mod canvas;
 pub mod edit;
+pub mod find;
 #[cfg(windows)]
 mod ime;
 pub mod picture;

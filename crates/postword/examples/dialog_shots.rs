@@ -729,6 +729,110 @@ fn page_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// The "Find" and "Replace" lists on the right.
+fn find_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::ids;
+    use pw_i18n::tr;
+    use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, IdGen, Mark, MarkKind, Mode};
+    let ja = lang == "ja";
+    let texts = library_texts(ja);
+    let (word, with, other) = if ja { ("図書", "書籍", "図書室だよ") } else { ("book", "volume", "BOOK") };
+    for name in ["", "-replace", "-replaced", "-none", "-reading", "-pages", "-genko", "-small", "-start"] {
+        if !ja && matches!(name, "-reading" | "-genko") {
+            continue;
+        }
+        let mut n = 0;
+        let mut make = |kind, t: &str| {
+            n += 1;
+            Block::new(BlockId::new(format!("b{n}")).unwrap(), BlockAttrs::new(kind), t)
+        };
+        let mut blocks = Vec::new();
+        for (i, (level, t)) in texts.iter().enumerate() {
+            blocks.push(make(if *level == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*level) }, t));
+            if i == 3 {
+                let cells = if ja { ["返す場所", "時間", "図書館の入り口", "九時から五時"] } else { ["Return to", "Hours", "Book desk", "9 to 5"] };
+                for (j, c) in cells.iter().enumerate() {
+                    let cell = Cell { table: 1, row: j as u16 / 2, col: j as u16 % 2, header: j < 2, rows: 1, cols: 1 };
+                    blocks.push(make(BlockKind::Cell(cell), c));
+                }
+            }
+        }
+        if name == "-reading" {
+            let at = blocks[1].text().find("図書").map(|b| pw_model::text::grapheme_index(blocks[1].text(), b)).unwrap();
+            let ruby = Mark::new(MarkKind::Ruby { text: "としょしつ".into(), alt: false }, at..at + 3);
+            blocks[1] = blocks[1].clone().with_marks([ruby]);
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.title = texts[0].1.into();
+        if name == "-genko" {
+            doc.mode = Mode::Genko;
+        }
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        app.replace_document(doc, None);
+        if name.starts_with("-replace") {
+            let (session, ai) = app.session_and_ai();
+            let (rev, id) = (session.doc().rev(), session.doc().blocks()[1].id.clone());
+            let edit = vec![Edit::block(id, EditKind::Replace, "…")];
+            ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, edit, "", "", 0).expect("提案");
+        }
+        let mut h = harness(app, scale);
+        if name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        if matches!(name, "-pages" | "-genko") {
+            h.state_mut().run(ids::VIEW_PAGE, &ctx);
+        }
+        h.state_mut().run(if name.starts_with("-replace") || name == "-small" { ids::REPLACE } else { ids::FIND }, &ctx);
+        h.run_steps(3);
+        let settle = |h: &mut Harness<'static, App>| {
+            h.run_steps(2);
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            for _ in 0..400 {
+                h.run_steps(2);
+                if !h.state().page_view_open() || h.state().pages_ready() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            h.run_steps(3);
+        };
+        if name != "-start" {
+            let typed = match name {
+                "-reading" => "としょ",
+                "-none" => other,
+                _ => word,
+            };
+            h.event(egui::Event::Text(typed.into()));
+            settle(&mut h);
+        }
+        let press = |h: &mut Harness<'static, App>, key: &str| {
+            h.get_by_label(&tr(key)).click();
+            h.run_steps(3);
+        };
+        if matches!(name, "-none" | "-reading") {
+            press(&mut h, "find-options");
+            press(&mut h, if name == "-none" { "find-case" } else { "find-reading" });
+            settle(&mut h);
+        }
+        if name.starts_with("-replace") || name == "-small" {
+            h.get_by_label(&tr("find-with")).focus();
+            h.run_steps(2);
+            h.event(egui::Event::Text(with.into()));
+            settle(&mut h);
+        } else if name.is_empty() {
+            h.key_press(egui::Key::F3);
+            settle(&mut h);
+        }
+        if name == "-replaced" {
+            press(&mut h, "find-replace-all");
+        }
+        save(&mut h, dir, &format!("{lang}-find{name}{suffix}.png"));
+    }
+}
+
 fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     let ja = lang == "ja";
@@ -987,6 +1091,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("pages") {
                 page_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("find") {
+                find_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("print") {
                 print_shots(&dir, lang, scale, suffix);
             }
@@ -998,7 +1105,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

@@ -888,6 +888,59 @@ font-none-found = Nothing found
 font-add = Add fonts…
 font-auto = Automatic
 font-with-name = { $choice } ({ $font })
+find-title = Find
+find-word = Find this
+find-count = { $at } of { $count }
+find-none = Nothing found
+find-back-to-start = Back to the start
+find-moved-to-end = Moved to the end
+find-options = Options
+find-case = Match upper and lower case
+find-width = Match full and half width
+find-reading = Also search reading aids
+find-turn-off = Turn off “{ $option }” to find { $count }.
+find-prev = Go to the previous place
+find-next = Go to the next place
+find-list = Places found
+find-with = Replace with
+find-replace = Replace
+find-replace-all = Replace all
+find-delete = Delete
+find-delete-all = Delete all
+find-start = Start
+find-table = Table
+find-suggestion = Suggestion
+find-suggestion-warn = This paragraph has a waiting suggestion. Replacing here makes it unusable.
+find-replaced = { $count ->
+    [one] Replaced 1 place. Press Ctrl+Z to go back
+   *[other] Replaced { $count } places. Press Ctrl+Z to go back
+}
+find-replaced-left = { $count ->
+    [one] Replaced 1 place.
+   *[other] Replaced { $count } places.
+} { $left } with suggestions { $left ->
+    [one] was
+   *[other] were
+} left. Press Ctrl+Z to go back
+find-replaced-ruby = { $count ->
+    [one] Replaced 1 place
+   *[other] Replaced { $count } places
+} and removed { $ruby ->
+    [one] 1 reading aid that no longer fits
+   *[other] { $ruby } reading aids that no longer fit
+}. Press Ctrl+Z to go back
+find-replaced-left-ruby = { $count ->
+    [one] Replaced 1 place.
+   *[other] Replaced { $count } places.
+} { $left } with suggestions { $left ->
+    [one] was
+   *[other] were
+} left. Removed { $ruby ->
+    [one] 1 reading aid that no longer fits
+   *[other] { $ruby } reading aids that no longer fit
+}. Press Ctrl+Z to go back
+find-refused = This cannot go here because it would join the letters beside it
+
 font-panel-title = Fonts in use
 font-use-body = All body text
 font-use-heading = { $count ->

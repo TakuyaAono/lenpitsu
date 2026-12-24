@@ -208,6 +208,8 @@ pub enum Reveal {
     Caret,
     /// The line with this position, at the top of the window.
     Top(Position),
+    /// If this position is not visible, to about the middle of the window.
+    Near(Position),
 }
 
 /// The canvas.
@@ -395,6 +397,11 @@ impl Canvas {
         self.request_focus = true;
     }
 
+    /// Cancels the request of [`Canvas::focus`] when moving to another text box.
+    pub fn yield_focus(&mut self) {
+        self.request_focus = false;
+    }
+
     /// Set to true while a window is on top. Gives up the focus and takes neither text nor clicks. Setting it
     /// back to false takes the focus again.
     pub fn set_suspended(&mut self, on: bool) {
@@ -426,6 +433,11 @@ impl Canvas {
         if self.caret_rect.is_some_and(|r| self.view.intersects(r)) {
             return self.sel.focus.clone();
         }
+        self.top_in_view(doc)
+    }
+
+    /// The line at the top of the view.
+    pub fn top_in_view(&self, doc: &Document) -> Position {
         // Look slightly lower, so that the line placed at the top by `Reveal::Top` is not mistaken for the
         // one before it (egui leaves about 4 extra)
         let y = self.seen.top() + TOP_GAP + 10.0;
@@ -516,6 +528,10 @@ impl Canvas {
                 self.origin = rect.min;
                 if self.suspended {
                     resp.surrender_focus();
+                } else if self.request_focus && !self.focused && ui.input(|i| i.key_pressed(egui::Key::Enter) || i.key_pressed(egui::Key::Space)) {
+                    // When coming back after pressing a button with a key. Takes the focus in the next frame,
+                    // so that the text does not receive that key too
+                    ui.ctx().request_repaint();
                 } else if self.request_focus {
                     resp.request_focus();
                     self.request_focus = false;
@@ -586,6 +602,10 @@ impl Canvas {
                             let top = rect.top() + b.top() - TOP_GAP;
                             (Rect::from_min_size(pos2(rect.left(), top), vec2(1.0, 1.0)), egui::Align::TOP)
                         }),
+                        Reveal::Near(p) => {
+                            let at = self.caret_box(session.doc(), p).map(|b| b.translate(rect.min.to_vec2()));
+                            at.filter(|r| !self.view.contains_rect(*r)).map(|r| (r, egui::Align::Center))
+                        }
                     };
                     if let Some((r, align)) = at {
                         ui.scroll_to_rect_animation(r, Some(align), egui::style::ScrollAnimation::none());

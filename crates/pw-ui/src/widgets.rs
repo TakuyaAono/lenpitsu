@@ -373,6 +373,30 @@ fn disclosure_sized(ui: &mut Ui, open: bool, text: &str, size: f32, height: f32)
     resp
 }
 
+/// [`small_disclosure`] with the mark after the text (used in narrow lists).
+pub fn trailing_disclosure(ui: &mut Ui, open: bool, text: &str) -> Response {
+    let galley = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), theme::AI_BLUE);
+    let (rect, resp) = ui.allocate_exact_size(vec2(galley.size().x + 18.0, 24.0), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+    let back = rect.expand2(vec2(6.0, 0.0));
+    if resp.hovered() {
+        ui.painter().rect_filled(back, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
+    }
+    let icon = if open { Icon::Up } else { Icon::Down };
+    icon.paint(ui.painter(), pos2(rect.right() - icon.size().x, rect.center().y - icon.size().y / 2.0), theme::AI_BLUE);
+    ui.painter().galley(pos2(rect.left(), rect.center().y - galley.size().y / 2.0), galley, theme::AI_BLUE);
+    if resp.has_focus() {
+        focus_ring(ui, back.shrink(2.0));
+    }
+    resp
+}
+
+/// Width of [`trailing_disclosure`].
+pub fn trailing_disclosure_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, 13.0) + 18.0
+}
+
 /// Mark and text. The mark is aligned to the height of the 1st line. Returns the response of the text.
 pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) -> Response {
     marked_text(ui, icon, color, text.color(color))

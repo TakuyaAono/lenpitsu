@@ -295,6 +295,7 @@ impl App {
         // Always start in the writing view when opening
         self.page_view = None;
         self.font_panel = None;
+        self.find.next_document();
         self.session = Session::new(doc);
         self.check_missing_fonts();
         // Permissions are per document. Do not carry over those of the previous document

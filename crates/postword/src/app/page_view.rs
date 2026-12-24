@@ -154,6 +154,8 @@ pub(super) struct PageView {
     number: Option<String>,
     number_focus: bool,
     toast: Option<Instant>,
+    /// Places to show in color (range in each paragraph, and whether it is the current one).
+    marks: HashMap<String, Vec<(std::ops::Range<usize>, bool)>>,
 }
 
 /// What happened in the page view.
@@ -360,6 +362,7 @@ impl PageView {
             number: None,
             number_focus: false,
             toast: None,
+            marks: HashMap::new(),
         }
     }
 
@@ -373,7 +376,44 @@ impl PageView {
 
     /// Go to the page with this paragraph.
     pub(super) fn go_to(&mut self, block: BlockId) {
-        self.target = Some(Target::Place(Position::new(block, 0)));
+        self.go_to_place(Position::new(block, 0));
+    }
+
+    /// Moves to the page with this character (once it is ready, if it is not yet).
+    pub(super) fn go_to_place(&mut self, at: Position) {
+        self.target = Some(Target::Place(at));
+    }
+
+    /// Places to show in color. `current` is the one being looked at.
+    pub(super) fn set_marks(&mut self, places: Vec<(BlockId, std::ops::Range<usize>)>, current: Option<usize>) {
+        self.marks.clear();
+        for (i, (id, r)) in places.into_iter().enumerate() {
+            self.marks.entry(id.as_str().to_string()).or_default().push((r, current == Some(i)));
+        }
+    }
+
+    /// Places to color within a page (points from the top left of the sheet). Each line becomes one
+    /// rectangle.
+    fn marked(&self, page: &pw_page::Page, vertical: bool) -> Vec<(Rect, bool)> {
+        let mut out: Vec<(Rect, bool)> = Vec::new();
+        // The previous character, its paragraph, and the number of the place
+        let mut last: Option<(u32, usize)> = None;
+        for s in &page.spots {
+            let marks = page.block_ids.get(s.block as usize).and_then(|id| self.marks.get(id));
+            let at = s.offset as usize;
+            let hit = marks.and_then(|m| m.iter().position(|(r, _)| r.contains(&at)).map(|i| (i, m[i].1)));
+            let Some((i, current)) = hit else {
+                last = None;
+                continue;
+            };
+            let r = Rect::from_min_size(pos2(s.x, s.y), vec2(s.w, s.h));
+            match out.last_mut().filter(|_| last == Some((s.block, i))) {
+                Some((o, _)) if (if vertical { (o.left() - r.left()).abs() < 0.5 && r.top() >= o.top() } else { (o.top() - r.top()).abs() < 0.5 && r.left() >= o.left() }) => *o = o.union(r),
+                _ => out.push((r, current)),
+            }
+            last = Some((s.block, i));
+        }
+        out
     }
 
     /// The pages being shown (the previous ones while rebuilding).
@@ -876,6 +916,18 @@ impl PageView {
                     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                     ui.painter().image(tex.id(), to, uv, Color32::WHITE);
                 }
+                if !self.marks.is_empty() {
+                    for (m, current) in self.marked(page, vertical) {
+                        let m = Rect::from_min_size(min + m.min.to_vec2() * k, m.size() * k);
+                        // It goes over the picture, so it is light enough for the characters to show through
+                        // (on white paper it is the same color as in the writing view)
+                        let blue = theme::AI_BLUE.gamma_multiply(if current { 0.27 } else { 0.12 });
+                        ui.painter().rect_filled(m, 0, blue);
+                        if current {
+                            ui.painter().rect_stroke(m, 0, Stroke::new(1.0, theme::AI_BLUE), egui::StrokeKind::Inside);
+                        }
+                    }
+                }
                 let resp = ui.interact(r, egui::Id::unique(("pw-page", i)), Sense::click());
                 resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("page-view-page", page = i + 1)));
                 if resp.double_clicked()
@@ -975,7 +1027,7 @@ impl PageView {
 }
 
 /// Selects all text in the box (typing then replaces it).
-fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
+pub(super) fn select_all(ctx: &egui::Context, id: egui::Id, text: &str) {
     use egui::text::{CCursor, CCursorRange};
     if let Some(mut s) = egui::TextEdit::load_state(ctx, id) {
         s.cursor.set_char_range(Some(CCursorRange::two(CCursor::new(0), CCursor::new(text.chars().count()))));
@@ -1004,6 +1056,9 @@ impl App {
         self.font_picker = None;
         let at = self.canvas.place_in_view(self.session.doc());
         self.page_view = Some(PageView::new(ctx, self.page_prefs, at));
+        if self.find_shown() {
+            self.show_marks();
+        }
         self.canvas.rest();
     }
 
@@ -1040,6 +1095,7 @@ impl App {
             Some(PageAction::Back) => self.close_page_view(None),
             Some(PageAction::Edit(p)) => self.close_page_view(Some(p)),
             Some(PageAction::ShowProposals) => {
+                self.close_find(false);
                 self.show_fonts(false);
                 self.show_proposals = true;
             }
