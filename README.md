@@ -10,7 +10,14 @@ A word processor for Windows that connects to the AI app you already use, so tha
 
 ![The Lenpitsu window: a list of headings on the left, a document with headings, a list, a table and a formula in the middle, and an AI proposal waiting for approval on the right](docs/images/horizontal-en.png)
 
-**Lenpitsu is still in development.** There is no download yet; you can build it from source. Keep a copy of any document that matters to you.
+**Lenpitsu is still in development.** Keep a copy of any document that matters to you.
+
+## Download
+
+1. Get `Lenpitsu-(version)-windows-x64.zip` from the [Releases page](https://github.com/TakuyaAono/lenpitsu/releases). It is for 64-bit (x64) Windows and has only been tested on Windows 11. Only the Windows version is available now; Linux support is planned
+2. Extract it to a folder you can write to, and open `lenpitsu.exe`
+
+The app is not signed yet, so Windows may show a warning the first time you open it. If the SHA-256 value on the Releases page matches that of your zip, it is the file that was released.
 
 ## What it does
 
