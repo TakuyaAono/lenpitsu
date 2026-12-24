@@ -22,7 +22,8 @@ impl App {
         if self.canvas_fonts.as_ref().is_some_and(|(b, f, i)| Arc::ptr_eq(b, &book) && f == base && *i == t.index()) {
             return;
         }
-        self.no_mincho = !book.has_serif(t, base);
+        // Only for Japanese and Chinese documents (English documents can be typeset on any PC)
+        self.no_mincho = !t.fonts.coverage.is_ascii() && !book.has_serif(t, base);
         let f = canvas_fonts(&book, t, base);
         self.canvas_fonts = Some((book, base.clone(), t.index()));
         self.math_view.set_fonts(&f);
@@ -37,7 +38,7 @@ pub(crate) fn canvas_fonts(book: &FontBook, t: &'static Typeset, base: &BaseFont
         body: book.body(t, base, 400).map(|f| f.0.font.family.clone()),
         heading: book.heading(t, base).map(|f| f.0.font.family.clone()),
         math: book.math(base).map(data),
-        math_text: book.body(t, base, 400).map(|f| data(f.0)),
+        math_text: book.math_text(t, base).map(data),
         added: book.added_files(),
     }
 }

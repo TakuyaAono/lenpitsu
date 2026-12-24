@@ -42,9 +42,13 @@ pub(crate) struct Fonts {
 
 pub(crate) fn fonts(doc: &Document) -> Result<Fonts, String> {
     let (book, typeset) = (crate::fonts::book(), Typeset::of_doc(doc));
+    let body = book.body(typeset, &doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?;
+    let ja = Typeset::of("ja");
     Ok(Fonts {
-        typeset,
-        body: book.body(typeset, &doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        // An English document whose body text is set to a Japanese font is also typeset with the Japanese
+        // rules (to go with full-width punctuation)
+        typeset: if typeset.fonts.coverage.is_ascii() && body.0.covers(ja) { ja } else { typeset },
+        body,
         heading: book.heading(typeset, &doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
         math: book.math(&doc.fonts),
         book,
@@ -418,16 +422,19 @@ impl Composer<'_> {
         Content { text: yk::OBJECT.to_string(), from: vec![(0, 0)], spans: Vec::new(), ruby: Vec::new(), objects: vec![object] }
     }
 
-    fn formula(&self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
+    fn formula(&mut self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
         let math = self.fonts.math.as_ref()?;
-        let text = &self.reg.page[base.cjk_font];
+        // If the body font has Latin letters only, Japanese in a formula is set in a substitute font
+        let latin = self.fonts.typeset.fonts.coverage.is_ascii() && !self.reg.has(base.cjk_font, 'あ');
+        let text_font = if latin { self.reg.other('あ') } else { None }.unwrap_or(base.cjk_font);
+        let text = &self.reg.page[text_font];
         let font = suushiki::MathFont::new(&math.data, math.font.index)?.with_text_font(&text.data, text.index);
         let nodes = suushiki::parse(latex).ok()?;
         let mut made = font.layout(&nodes, size, display);
         if made.width > measure && measure > 0.0 {
             made = font.layout(&nodes, size * measure / made.width * 0.999, display);
         }
-        Some(Formula { math: made, text_font: base.cjk_font, color: if link { LINK_COLOR } else { pw_page::Color::BLACK } })
+        Some(Formula { math: made, text_font, color: if link { LINK_COLOR } else { pw_page::Color::BLACK } })
     }
 }
 
@@ -685,6 +692,14 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                 None => comp.content(b, style.text, room),
             };
             origin.insert(b.id.to_string(), c.from);
+            // In a font without the bullet character (common in fonts with Latin letters only), use one that
+            // it has
+            let marker = marker.map(|m| match m.chars().next() {
+                Some(d) if !d.is_ascii() && !comp.reg.has(style.text.cjk_font, d) && !comp.reg.has(style.text.latin_font, d) => {
+                    if comp.reg.has(style.text.latin_font, '•') { "•" } else { "-" }.to_string()
+                }
+                _ => m,
+            });
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();

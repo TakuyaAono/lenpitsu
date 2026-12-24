@@ -138,8 +138,8 @@ impl Canvas {
         names.push(rest.clone());
         // Adds the same substitute fonts as typesetting, for Chinese characters missing from the fonts of
         // this language (such as simplified characters in a Japanese document). Symbols and emoji are left to
-        // parley, so only fonts used for the body text of one of the languages
-        let text_font = |n: &&String| pw_export::typeset::all().iter().any(|t| t.fonts.serif.contains(n) || t.fonts.sans.contains(n));
+        // parley, so only fonts used for the body text of Japanese or Chinese
+        let text_font = |n: &&String| pw_export::typeset::all().iter().filter(|t| !t.fonts.coverage.is_ascii()).any(|t| t.fonts.serif.contains(n) || t.fonts.sans.contains(n));
         names.extend(self.typeset.fonts.fallback.iter().filter(text_font).map(|f| quote(f)));
         names.join(", ")
     }

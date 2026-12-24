@@ -35,6 +35,7 @@ impl Row {
 pub(super) fn note(f: &Family, t: &Typeset) -> String {
     match f.covers(t) {
         true => String::new(),
+        false if t.fonts.coverage.is_ascii() => String::new(),
         false if t.language.starts_with("zh") => t!("font-no-chinese"),
         false => t!("font-latin-only"),
     }

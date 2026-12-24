@@ -506,7 +506,8 @@ fn picture_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             blocks.push(m.new_block(BlockAttrs::picture(p), ""));
         }
         blocks.push(m.new_block(BlockAttrs::new(BlockKind::Paragraph), texts[2]));
-        let doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.language = if ja { "ja" } else { "en" }.into();
         let mut app = App::new(doc, None);
         app.set_autosave_root(None);
         let mut h = harness(app, scale);

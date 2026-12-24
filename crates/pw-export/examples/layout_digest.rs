@@ -1,7 +1,7 @@
 //! Turns the contents of layout and saving into a short value and prints it with the time taken. For checking
 //! that the result is the same before and after speeding up the layout.
 //!
-//! `cargo run --release -p pw-export --example layout_digest -- [characters (default 300000)] > before.txt`
+//! `cargo run --release -p pw-export --example layout_digest -- [characters (default 300000)] [document language (default Japanese)] > before.txt`
 //!
 //! Repeating the same sentence would favor the caching of glyph shapes too much, so the text is generated
 //! from fixed random numbers.
@@ -83,6 +83,7 @@ fn document(want: usize) -> Document {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let want: usize = std::env::args().nth(1).map_or(Ok(300_000), |a| a.parse())?;
     let mut doc = document(want);
+    doc.meta.language = std::env::args().nth(2).unwrap_or_default();
     pw_export::fonts::book();
     for mode in [Mode::Yokogaki, Mode::Genko] {
         doc.mode = mode;

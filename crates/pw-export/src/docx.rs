@@ -344,10 +344,11 @@ fn half_points(doc: &Document, kind: BlockKind) -> u32 {
 
 fn styles(doc: &Document) -> String {
     let t = Typeset::of_doc(doc);
-    // Languages with a definition are written in the form word processors use (such as `zh-CN`)
+    // Japanese and Chinese are written in the form word processors use (such as `zh-CN`)
+    let own = pw_i18n::language_of_locale(&t.output.docx_east_asia).as_ref() == Some(&t.language);
     let lang = match doc.meta.language.as_str() {
         "" => t.output.docx_east_asia.clone(),
-        l if pw_i18n::language_of_locale(l).as_ref() == Some(&t.language) => t.output.docx_east_asia.clone(),
+        l if own && pw_i18n::language_of_locale(l).as_ref() == Some(&t.language) => t.output.docx_east_asia.clone(),
         l => escape(l),
     };
     // Sizes are in half points, line spacing in 1/20 points. For documents that do not specify it, line

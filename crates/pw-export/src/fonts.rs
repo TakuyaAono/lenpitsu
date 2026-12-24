@@ -254,6 +254,16 @@ impl FontBook {
         self.families().iter().filter(|f| ok(f)).find_map(|f| self.get(&f.names[0], weight).filter(|l| crate::embed::may_embed(l).pdf))
     }
 
+    /// The font for characters in math that the math font does not have (such as Japanese words). If the body
+    /// font has Latin letters only, a substitute.
+    pub fn math_text(&self, t: &'static Typeset, f: &BaseFonts) -> Option<Arc<Loaded>> {
+        let body = self.body(t, f, 400)?.0;
+        if body.languages.has(Typeset::of("ja")) || body.languages.has(Typeset::of("zh-Hans")) {
+            return Some(body);
+        }
+        self.fallback(t, 'あ').and_then(|n| self.get(&n, 400)).or(Some(body))
+    }
+
     /// Math font.
     pub fn math(&self, f: &BaseFonts) -> Option<Arc<Loaded>> {
         let named = f.math.as_deref().and_then(|n| self.get(n, 400));

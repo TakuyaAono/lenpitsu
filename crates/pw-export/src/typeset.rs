@@ -13,7 +13,7 @@ use serde::Deserialize;
 use yokogumi::Rules;
 
 /// The definitions. The first (Japanese) is also used for languages without a definition.
-const SOURCES: [&str; 2] = [include_str!("../typeset/ja.toml"), include_str!("../typeset/zh-Hans.toml")];
+const SOURCES: [&str; 3] = [include_str!("../typeset/ja.toml"), include_str!("../typeset/zh-Hans.toml"), include_str!("../typeset/en.toml")];
 
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -291,7 +291,9 @@ mod tests {
             ("zh-Hans-CN", "zh-Hans"),
             ("zh-Hant", "ja"),
             ("zh-TW", "ja"),
-            ("en", "ja"),
+            ("en", "en"),
+            ("en-US", "en"),
+            ("fr", "ja"),
             ("ko-KR", "ja"),
             ("?", "ja"),
         ] {

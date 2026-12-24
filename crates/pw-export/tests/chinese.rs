@@ -44,7 +44,8 @@ fn fonts_follow_the_document_language() {
         assert_eq!(family(tag), ["SimSun", "Microsoft YaHei"].map(String::from));
     }
     assert_ne!(family("ja"), family("zh-Hans"));
-    assert_eq!(family("ja"), family("en"));
+    // A language without rules of its own is the same as Japanese
+    assert_eq!(family("ja"), family("fr"));
     // A Chinese document set to a Japanese font is the same as "Automatic" (「们」 alone does not get mixed in
     // with another typeface)
     let (b, zh) = (fonts::book(), Typeset::of("zh-Hans"));
@@ -126,7 +127,7 @@ fn docx_and_css_name_chinese_fonts() {
         let css = read(&epub, "flow/css/theme.css");
         assert!(css.contains(&format!("\"{serif}\"")) && css.contains(&format!("\"{sans}\"")), "{css}");
     }
-    // The docx of an English document stays as before
+    // The language of an English document stays as written
     let styles = read(&pw_export::docx::write(&doc("en", Mode::Yokogaki), "x").unwrap(), "word/styles.xml");
     assert!(styles.contains("w:val=\"en\" w:eastAsia=\"ja-JP\""));
 }

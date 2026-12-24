@@ -401,12 +401,16 @@ impl CellShaper {
         Self { language: language.parse().ok(), forms, ..Self::default() }
     }
 
-    /// When this font has neither glyphs for vertical writing nor the substitute characters, the substitute
-    /// for drawing with another font.
+    /// When this font has neither glyphs for vertical writing nor substitute characters that look vertical,
+    /// the substitute for drawing with another font.
     pub fn missing_form(&mut self, font_id: usize, font: &Font, text: &str) -> Option<char> {
         let form = *self.forms.get(text)?;
         let f = self.fonts.entry(font_id).or_insert_with(|| CellFont::new(font));
-        (!f.has_vertical(text, self.language.as_ref()) && f.glyph(form).is_none()).then_some(form)
+        let l = self.language.as_ref();
+        // The substitute is a character that is vertical to begin with (such as ︱) or one that has a glyph
+        // for vertical writing
+        let stands = f.glyph(form).is_some() && (matches!(form, '\u{FE10}'..='\u{FE4F}') || f.has_vertical(&form.to_string(), l));
+        (!f.has_vertical(text, l) && !stands).then_some(form)
     }
 
     /// A single character is replaced with its vertical glyph through OpenType `vert` and centered in the

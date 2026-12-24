@@ -239,3 +239,25 @@ fn settings_do_not_put_back_a_title_changed_meanwhile() {
     let m = &h.state().session().doc().meta;
     assert_eq!((m.title.as_str(), m.author.as_str()), ("AI の題名", "新しい作者"));
 }
+
+/// In English documents, fonts with Latin letters only can be chosen as the base font too. "Automatic" picks
+/// one suited to English.
+#[test]
+fn english_documents_can_use_latin_fonts() {
+    if pw_export::fonts::book().get("Georgia", 400).is_none() {
+        return;
+    }
+    let mut d = sample();
+    d.meta.language = "en".into();
+    let mut h = harness(d);
+    run(&mut h, ids::FONTS);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &tr("doc-fonts-body")).click();
+    h.run_steps(4);
+    h.event(egui::Event::Text("Georgia".into()));
+    h.run_steps(2);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    h.get_by_label(&tr("doc-settings-apply")).click();
+    h.run_steps(4);
+    assert_eq!(h.state().session().doc().fonts.body.as_deref(), Some("Georgia"));
+}
