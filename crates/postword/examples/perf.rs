@@ -96,6 +96,16 @@ fn main() {
         times.last().copied().unwrap_or(0.0)
     );
     println!("入力のないフレーム: 中央値 {:.2} ms", med(&idle));
+    // Press PageDown repeatedly
+    let mut pages = Vec::new();
+    for _ in 0..30 {
+        let t = Instant::now();
+        h.key_press(egui::Key::PageDown);
+        h.run_steps(1);
+        pages.push(t.elapsed().as_secs_f64() * 1000.0);
+    }
+    pages.sort_by(f64::total_cmp);
+    println!("PageDown のフレーム: 中央値 {:.2} ms、最大 {:.2} ms（30 回）", med(&pages), pages.last().copied().unwrap_or(0.0));
     // With everything selected (when headings are mixed in, checking the kinds of paragraphs ends early)
     let doc = h.state().session().doc().clone();
     let at = |i: usize| Position::new(doc.blocks()[i].id.clone(), 0);

@@ -692,7 +692,7 @@ impl App {
                 let doc = self.session.doc();
                 self.canvas
                     .set_selection(doc, Selection::caret(Position::new(id.clone(), 0)));
-                self.canvas.reveal(pw_canvas::Reveal::Top(id));
+                self.canvas.reveal(pw_canvas::Reveal::Top(Position::new(id, 0)));
                 self.canvas.focus();
             }
         }

@@ -400,14 +400,14 @@ impl PageView {
     }
 
     /// Where to go on returning to the writing view. `None` if the cursor is on the current page, otherwise
-    /// the first paragraph of the current page.
-    pub(super) fn leave_at(&self, caret: &Position) -> Option<BlockId> {
+    /// the first character of the current page.
+    pub(super) fn leave_at(&self, caret: &Position) -> Option<Position> {
         let b = self.shown()?;
         let row = self.current..self.current + row_len(self.current, self.prefs.spread, b.pages.len());
         if b.page_of(caret).is_some_and(|p| row.contains(&p)) {
             return None;
         }
-        row.into_iter().find_map(|p| b.first_place(p)).map(|p| p.block)
+        row.into_iter().find_map(|p| b.first_place(p))
     }
 
     /// Heading of the current page. If the page has none, the last heading before it.
@@ -1017,7 +1017,7 @@ impl App {
                 self.canvas.reveal(pw_canvas::Reveal::Caret);
             }
             None => self.canvas.reveal(match v.leave_at(&self.canvas.selection().focus) {
-                Some(b) => pw_canvas::Reveal::Top(b),
+                Some(p) => pw_canvas::Reveal::Top(p),
                 None => pw_canvas::Reveal::Caret,
             }),
         }

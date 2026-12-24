@@ -339,3 +339,90 @@ fn ctrl_wheel_zooms_without_scrolling() {
     assert!((moved.width() - large.width()).abs() < 0.5, "{large:?} {moved:?}");
     assert!(moved.top() < large.top() - 50.0, "{large:?} {moved:?}");
 }
+
+/// A long document with a paragraph that spans many pages (1 heading and 1 paragraph repeated `times` times).
+fn long(mode: Mode, sections: usize, times: usize) -> Document {
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let blocks = (0..sections * 2)
+        .map(|i| {
+            if i % 2 == 0 { m.new_block(BlockAttrs::new(BlockKind::Heading(1)), &format!("見出し{}", i / 2)) } else { m.new_block(BlockAttrs::new(BlockKind::Paragraph), &TEXT.repeat(times)) }
+        })
+        .collect();
+    let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+    d.mode = mode;
+    d
+}
+
+fn wheel(h: &mut Harness<'_, App>, y: f32) {
+    h.hover_at(egui::pos2(700.0, 500.0));
+    h.run_steps(1);
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: Vec2::new(0.0, y),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+}
+
+/// Even in a long document, the page with the place in view is shown, and going to and from the writing view
+/// does not drift.
+fn long_document_keeps_the_place(mode: Mode) {
+    let d = long(mode, 3, 50);
+    let made = pw_export::layout::layout(&d, "").unwrap();
+    let page_of = |i: usize| made.pages.iter().position(|p| p.block_ids.iter().any(|b| b == d.blocks()[i].id.as_str())).unwrap() + 1;
+    let mut h = harness(d.clone());
+    // From a heading
+    for i in [2, 4] {
+        h.get_by_label(&format!("見出し{}", i / 2)).click();
+        h.run_steps(10);
+        open(&mut h);
+        assert_eq!(page(&h), page_of(i), "見出し {i}");
+        plain(&mut h, Key::Escape);
+    }
+    // From a page in the middle of a paragraph (the cursor is at the start of the document)
+    caret(&mut h, 0, 0);
+    open(&mut h);
+    plain(&mut h, Key::End);
+    for _ in 0..2 {
+        for _ in 0..3 {
+            plain(&mut h, Key::PageUp);
+        }
+        let at = page(&h);
+        for turn in 0..2 {
+            plain(&mut h, Key::Escape);
+            h.run_steps(10);
+            open(&mut h);
+            assert_eq!(page(&h), at, "{turn} 回目");
+        }
+    }
+    // From a place reached with the wheel in the writing view. One screen is about one page, so the page
+    // advances by as much
+    plain(&mut h, Key::Home);
+    plain(&mut h, Key::Escape);
+    let mut last = 1;
+    for _ in 0..2 {
+        wheel(&mut h, -3000.0);
+        h.run_steps(60);
+        open(&mut h);
+        let at = page(&h);
+        assert!(at > last, "{last} → {at}");
+        last = at;
+        plain(&mut h, Key::Escape);
+        h.run_steps(10);
+        open(&mut h);
+        assert_eq!(page(&h), at);
+        plain(&mut h, Key::Escape);
+        h.run_steps(10);
+    }
+}
+
+#[test]
+fn a_long_document_keeps_the_place() {
+    long_document_keeps_the_place(Mode::Yokogaki);
+}
+
+#[test]
+fn a_long_manuscript_keeps_the_place() {
+    long_document_keeps_the_place(Mode::Genko);
+}

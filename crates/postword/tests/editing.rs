@@ -1138,3 +1138,49 @@ fn a_tab_is_shown_as_a_gap() {
     let width = |i: usize| h.state().canvas().range_rect(doc, &doc.blocks()[0].id, i..i + 1).unwrap().width();
     assert!(width(1) > width(0) * 1.5 && width(1) < width(0) * 2.5, "{} {}", width(1), width(0));
 }
+
+/// Even with momentum left from the wheel, Ctrl+End goes to the end of the document. PageDown follows without
+/// delay.
+#[test]
+fn keys_win_over_the_rest_of_the_wheel() {
+    let mut m = Document::new();
+    let blocks = (0..300).map(|i| m.new_block(pw_model::BlockAttrs::new(BlockKind::Paragraph), &format!("段落 {i}"))).collect();
+    let doc = Document::from_blocks(blocks, pw_model::IdGen::new()).unwrap();
+    let mut h = common::show(App::new(doc, None), (1000.0, 700.0), 1.0 / 60.0, 4);
+    let seen = |h: &Harness<'_, App>| h.state().canvas().caret_rect().is_some_and(|r| r.top() > 150.0 && r.bottom() < 690.0);
+    let wheel = |h: &mut Harness<'_, App>| {
+        h.event(Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -600.0),
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Unknown,
+            modifiers: Modifiers::NONE,
+        });
+    };
+    h.hover_at(egui::pos2(500.0, 400.0));
+    h.run_steps(2);
+    wheel(&mut h);
+    h.run_steps(2);
+    key(&mut h, Key::End, Modifiers::COMMAND);
+    h.run_steps(60);
+    assert_eq!(h.state().session().doc().index_of(&h.state().canvas().selection().focus.block), Some(299));
+    assert!(seen(&h), "{:?}", h.state().canvas().caret_rect());
+    // The wheel works normally after that
+    let before = h.state().canvas().caret_rect().unwrap().top();
+    h.event(Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 600.0),
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Unknown,
+        modifiers: Modifiers::NONE,
+    });
+    h.run_steps(60);
+    assert!(h.state().canvas().caret_rect().unwrap().top() > before + 400.0);
+    key(&mut h, Key::Home, Modifiers::COMMAND);
+    h.run_steps(60);
+    for i in 0..8 {
+        key(&mut h, Key::PageDown, Modifiers::NONE);
+        h.run_steps(2);
+        assert!(seen(&h), "{i}: {:?}", h.state().canvas().caret_rect());
+    }
+}

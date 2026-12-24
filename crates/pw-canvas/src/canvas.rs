@@ -198,13 +198,16 @@ pub struct Composition {
     pub caret: usize,
 }
 
+/// Space left above the line for [`Reveal::Top`].
+const TOP_GAP: f32 = 12.0;
+
 /// Where in the text to show.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Reveal {
     /// The line with the caret, around the middle of the window.
     Caret,
-    /// This paragraph, at the top of the window.
-    Top(BlockId),
+    /// The line with this position, at the top of the window.
+    Top(Position),
 }
 
 /// The canvas.
@@ -226,6 +229,8 @@ pub struct Canvas {
     preferred_x: Option<f32>,
     drag_anchor: Option<Position>,
     scroll_to_caret: bool,
+    /// Waiting for the wheel momentum to stop in order to adjust again.
+    chasing: bool,
     /// Where to show on the next draw (takes precedence over `scroll_to_caret`). The scroll widget clamps the
     /// position to the content size of the previous frame, so keep asking for a few frames.
     reveal: Option<(Reveal, u8)>,
@@ -330,6 +335,7 @@ impl Canvas {
             preferred_x: None,
             drag_anchor: None,
             scroll_to_caret: false,
+            chasing: false,
             reveal: None,
             seen: Rect::NOTHING,
             focused: false,
@@ -413,14 +419,25 @@ impl Canvas {
         self.reveal = Some((r, 3));
     }
 
-    /// The paragraph being viewed. The caret position if the caret is visible, otherwise the start of the
-    /// paragraph at the top of the screen.
+    /// The place being viewed. The caret position if the caret is visible, otherwise the line at the top of
+    /// the screen. For a line in the middle of a paragraph, use a character near its end (since the start of
+    /// the line may be on the previous page of the laid-out pages).
     pub fn place_in_view(&self, doc: &Document) -> Position {
-        let caret = self.caret_rect.is_some_and(|r| self.view.intersects(r));
-        let top = || self.geom.iter().find(|g| g.top + g.height > self.seen.top() + 1.0);
-        match top().filter(|g| !caret && doc.block(&g.id).is_some()) {
-            Some(g) => Position::new(g.id.clone(), 0),
-            None => self.sel.focus.clone(),
+        if self.caret_rect.is_some_and(|r| self.view.intersects(r)) {
+            return self.sel.focus.clone();
+        }
+        // Look slightly lower, so that the line placed at the top by `Reveal::Top` is not mistaken for the
+        // one before it (egui leaves about 4 extra)
+        let y = self.seen.top() + TOP_GAP + 10.0;
+        let top = self.geom.iter().find(|g| g.top + g.height > y).filter(|g| doc.block(&g.id).is_some());
+        let Some(g) = top else { return self.sel.focus.clone() };
+        let start = Position::new(g.id.clone(), 0);
+        if g.top >= self.seen.top() {
+            return start;
+        }
+        match self.hit(doc, pos2(f32::MAX, y)).filter(|p| p.block == g.id) {
+            Some(p) => Position::new(p.block, p.offset.saturating_sub(1)),
+            None => start,
         }
     }
 
@@ -565,8 +582,8 @@ impl Canvas {
                     self.scroll_to_caret = false;
                     let at = match &r {
                         Reveal::Caret => self.caret_rect.map(|r| (r, egui::Align::Center)),
-                        Reveal::Top(id) => self.geom.iter().find(|g| g.id == *id).map(|g| {
-                            let top = rect.top() + g.top - 12.0;
+                        Reveal::Top(p) => self.caret_box(session.doc(), p).map(|b| {
+                            let top = rect.top() + b.top() - TOP_GAP;
                             (Rect::from_min_size(pos2(rect.left(), top), vec2(1.0, 1.0)), egui::Align::TOP)
                         }),
                     };
@@ -574,11 +591,30 @@ impl Canvas {
                         ui.scroll_to_rect_animation(r, Some(align), egui::style::ScrollAnimation::none());
                     }
                 }
+                // With wheel momentum left, egui cancels the move to the cursor. Keep adjusting until it
+                // stops. If the wheel is turned again, follow that
+                let (rolling, turned) = ui.input(|i| {
+                    (i.smooth_scroll_delta().y != 0.0, i.events.iter().any(|e| matches!(e, egui::Event::MouseWheel { .. })))
+                });
+                if turned && self.chasing {
+                    self.scroll_to_caret = false;
+                }
+                self.chasing = self.scroll_to_caret && rolling;
                 if self.scroll_to_caret {
                     if let Some(r) = self.caret_rect {
-                        ui.scroll_to_rect(r.expand(24.0), None);
+                        // Move to distant places at once without showing the way (pressing PageDown
+                        // repeatedly does not lag)
+                        let away = (self.view.top() - r.top()).max(r.bottom() - self.view.bottom());
+                        if rolling || away > avail.y / 4.0 {
+                            ui.scroll_to_rect_animation(r.expand(24.0), None, egui::style::ScrollAnimation::none());
+                        } else {
+                            ui.scroll_to_rect(r.expand(24.0), None);
+                        }
                     }
-                    self.scroll_to_caret = false;
+                    self.scroll_to_caret = self.chasing;
+                    if self.chasing {
+                        ui.ctx().request_repaint();
+                    }
                 }
             });
         out.focused = self.focused;
