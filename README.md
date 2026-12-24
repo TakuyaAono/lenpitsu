@@ -1,38 +1,88 @@
-# Lenpitsu
+# Lenpitsu (連筆)
 
-A desktop word processor written in Rust with a built-in MCP server, so that any LLM you subscribe to (through Claude Desktop or another MCP client) can read, write and edit your documents. Documents are saved as EPUB 3. MIT license.
+[日本語](README.ja.md)
 
-In development (M3: finishing layout and export).
+A word processor for Windows that connects to the AI app you already use, so that you can write and edit together. Free and open source, under the MIT License.
 
-## Running
+- **Use the AI you already have**: Lenpitsu has a built-in MCP server and works with apps that support MCP (Claude Desktop, Codex, LM Studio and others). It is not tied to one AI
+- **Changes from the AI stay out of your text until you accept them**: compare before and after inside your text, then accept or reject (this is the initial setting)
+- **Documents are saved as EPUB 3**: one file holds both the pages as you laid them out and a version that reflows to fit the screen
 
-Requires Windows and Rust (at least the `rust-version` in `Cargo.toml`).
+**Lenpitsu is still in development.** There is no download yet; you can build it from source. Keep a copy of any document that matters to you.
+
+## What it does
+
+- Headings, lists, text formatting, tables (including paste from Excel and CSV), math, ruby (furigana) and pictures
+- Page view and printing
+- Export to PDF, Word (.docx), Markdown and EPUB
+- Autosave, and recovery after a crash
+- Japanese and English display. Other languages can be added with a [language file](docs/locales.md)
+
+The AI gets tools to read your document and to propose edits or a title. For each document you choose whether the AI can only read, needs your approval, or can edit directly. You can also see a record of what the AI did.
+
+## What it does not do yet
+
+- Find and replace in the text
+- Switching a document to vertical Japanese manuscript paper
+- Footnotes, table of contents, page breaks, columns, horizontal-in-vertical text and themes
+- Opening Word documents (.docx)
+- Right-to-left languages. Text in every language is currently laid out by Japanese rules
+- Some table row and column commands cannot be reached with the keyboard alone
+- Screen readers have not been tested with actual speech
+
+Other EPUB readers may show a document differently or fail to open it.
+
+## Building from source
+
+You need 64-bit (x64) Windows and Rust 1.96 or later. It has only been tested on Windows 11.
 
 ```
-cargo run -p postword --bin lenpitsu                # start
-cargo run -p postword --bin lenpitsu -- --sample    # start with a sample document
-cargo test --workspace                              # tests
+cargo run -p postword --bin lenpitsu                # run
+cargo run -p postword --bin lenpitsu -- --sample    # run with a sample document
+cargo test --workspace                              # test
 cargo run -p make-dist                              # build the distribution package (zip) in out/dist
 ```
 
-## Layout
+To connect AI apps to a build made with `cargo`, also build the relay with `cargo build -p postword-mcp`.
+
+## Connecting an AI app
+
+Open "Connecting AI" on the AI tab and choose "Connect" next to your app. You do not need to edit any settings files.
+
+Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Studio, VS Code, Cursor, opencode and Antigravity CLI. Gemini CLI is listed but has not been tested. You can add other apps with a [definition file](docs/clients.md). AI apps that can only connect to servers on the internet will not work.
+
+## Network use and privacy
+
+- Lenpitsu itself goes online only when you choose to download a font
+- It accepts connections from AI apps on the same PC only
+- **What an AI app reads from your document may be sent to the company behind that app.** Check the terms of the AI app you use
+
+## Source code
+
+The interface and the typesetting are written in Rust, without a WebView or JavaScript.
 
 | Path | Contents |
 | --- | --- |
-| `crates/postword` | The application (bin) |
-| `crates/postword-mcp` | stdio relay (bin) |
-| `crates/pw-*` | Parts of the application (document model, commands, MCP, UI, editing canvas, common page format with PDF and image output, export) |
-| `crates/yokogumi` | Horizontal Japanese typesetting (punctuation tightening, kinsoku, justification, ruby) (published separately) |
-| `crates/suushiki` | Math typesetting, LaTeX → OpenType MATH (published separately) |
-| `crates/genko-grid` | Grid layout and kinsoku for Japanese manuscript paper (published separately) |
-| `crates/epub-multi` | Reading and writing multiple-rendition EPUB (published separately) |
-| `crates/frame-xhtml` | Layout result → fixed-layout XHTML (published separately) |
-| `crates/tsf-ime` | Direct handling of Japanese input on Windows (TSF) (published separately) |
-| `crates/ja-diff` | Character-level diff for Japanese (published separately) |
-| `experiments/` | Programs for technical validation and development tools (building the distribution packages) (not published as crates) |
+| `crates/postword`, `crates/postword-mcp` | The application, and the relay that connects AI apps to it |
+| `crates/pw-*` | Parts of the application (document model, commands, MCP, UI, editing canvas, pages and PDF, export) |
+| `crates/yokogumi` | Horizontal Japanese typesetting |
+| `crates/suushiki` | Math typesetting |
+| `crates/genko-grid` | Layout and line-breaking rules for Japanese manuscript paper |
+| `crates/epub-multi`, `crates/frame-xhtml` | EPUB with multiple renditions, and fixed-layout XHTML |
+| `crates/tsf-ime` | Japanese input on Windows |
+| `crates/ja-diff` | Diff for Japanese text |
+| `experiments/` | Programs for technical validation and development tools |
 
-## Checking Japanese input
+### How it is developed
 
-```
-cargo run -p ime-probe     # test window for Japanese IMEs
-```
+Lenpitsu is developed using [Claude Code](https://claude.com/claude-code).
+
+Development takes place in a separate repository with comments in Japanese. This repository is its English edition: the comments and commit messages, including those of past commits, are translated, and design notes are left out. Strings such as test data and sample documents stay in Japanese. Changes made here are carried back to the Japanese repository.
+
+## Reporting problems
+
+Please use the Issues of this repository. Do not include private document text or tokens for your AI apps.
+
+## License
+
+[MIT License](LICENSE)
