@@ -1,4 +1,4 @@
-# Runs clippy and the tests on three operating systems for every change. release.yml also calls it.
+# Runs clippy and the tests on Windows and Linux for every change. release.yml also calls it.
 name: ci
 
 on:
@@ -34,7 +34,9 @@ jobs:
         include:
           - { name: windows, os: windows-2025 }
           - { name: linux, os: ubuntu-24.04 }
-          - { name: macos, os: macos-26 }
+          # macOS is on hold for now.
+          # The code for macOS stays. To resume, put this line and the one in release.yml back
+          # - { name: macos, os: macos-26 }
     # Only the Windows package is released, so for a version tag a failure on the others does not stop the draft release.
     # Pushes and pull requests still fail on every system
     continue-on-error: ${{ github.ref_type == 'tag' && matrix.name != 'windows' }}

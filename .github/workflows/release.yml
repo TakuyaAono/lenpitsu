@@ -36,12 +36,13 @@ jobs:
       fail-fast: false
       matrix:
         # attach: whether the package goes into the release. If false, it is only built and stays on the Actions page.
-        # Set Linux and macOS to true once Japanese input and the AI connection work there.
+        # Set Linux to true once Japanese input and the AI connection work there.
         # Linux is built on the oldest available Ubuntu so that it also runs on older systems
         include:
           - { name: windows-x64, os: windows-2025, attach: true }
           - { name: linux-x64, os: ubuntu-22.04, attach: false }
-          - { name: macos-arm64, os: macos-26, attach: false }
+          # macOS is on hold for now (see ci.yml)
+          # - { name: macos-arm64, os: macos-26, attach: false }
     # A package that is not attached to the release does not stop it
     continue-on-error: ${{ !matrix.attach }}
     runs-on: ${{ matrix.os }}
