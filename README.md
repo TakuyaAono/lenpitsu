@@ -8,6 +8,8 @@ A word processor for Windows that connects to the AI app you already use, so tha
 - **Changes from the AI stay out of your text until you accept them**: compare before and after inside your text, then accept or reject (this is the initial setting)
 - **Documents are saved as EPUB 3**: one file holds both the pages as you laid them out and a version that reflows to fit the screen
 
+![The Lenpitsu window: a list of headings on the left, a document with headings, a list, a table and a formula in the middle, and an AI proposal waiting for approval on the right](docs/images/horizontal-en.png)
+
 **Lenpitsu is still in development.** There is no download yet; you can build it from source. Keep a copy of any document that matters to you.
 
 ## What it does
