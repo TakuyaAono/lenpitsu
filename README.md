@@ -94,3 +94,8 @@ Please use the Issues of this repository. "About Lenpitsu" on the File tab lets 
 ## License
 
 [MIT License](LICENSE). The licenses of the other software used can be read in "About Lenpitsu".
+
+### No warranty
+
+- Lenpitsu is a preview that is still in development. Keep a copy of any document that matters to you before you use it
+- Lenpitsu is provided "as is", without warranty of any kind, and the author is not liable for any damage arising from its use. See the [LICENSE](LICENSE) (MIT License) for the full terms
