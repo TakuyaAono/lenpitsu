@@ -5,5 +5,7 @@ Tags are `ja-diff-v<version>`.
 
 ## [Unreleased]
 
+- Added `diff_by`, where the number of characters for widening to phrases can be chosen (0 for text of continuous Chinese characters, such as Chinese)
+
 - First implementation: `diff` (diff by grapheme cluster, grouping to roughly phrase level, detection of rewrites)
 - Fixed: when a change was widened to a phrase it could run into the next change, so that the ranges of `Hunk` disagreed between the two texts or overlapped

@@ -1,5 +1,12 @@
 # Changelog
 
+## 0.4.0 (unreleased)
+
+- The table of punctuation and the rules for widths and spaces are now in `Rules`, and can be replaced with `Options::rules`. The default is Japanese, with the same results as before
+- Added what the rules of Chinese need: punctuation without space between, kinsoku for half-width punctuation, the width of two-character dashes, tightening of opening brackets at the start of a line, ’ in English words, kinsoku for `/`, not stretching the indent at the start of a line, and centered Latin ruby
+- The language of the document is now passed to the font when choosing glyph shapes (`Rules::language`)
+- **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
+
 ## 0.3.1 (unreleased)
 
 - The next item can start on a new page (`Flow::PageBreak`)

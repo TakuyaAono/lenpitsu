@@ -4,6 +4,7 @@ use std::ops::Range;
 
 use pw_canvas::edit;
 use pw_export::fonts::{Family, FontBook};
+use pw_export::typeset::Typeset;
 use pw_i18n::t;
 use pw_model::{BaseFonts, BlockId, BlockKind, Document, MarkKind, ModelError, Op, Selection, Session};
 
@@ -89,10 +90,10 @@ pub(super) fn used(doc: &Document, book: &FontBook) -> Vec<Used> {
         Run(Place),
         Math(Place),
     }
-    let base = &doc.fonts;
+    let (base, t) = (&doc.fonts, Typeset::of_doc(doc));
     let auto = |f: Option<(std::sync::Arc<pw_export::fonts::Loaded>, _)>| f.map(|f| f.0.font.family.clone());
-    let body = base.body.clone().or_else(|| auto(book.body(base, 400))).unwrap_or_default();
-    let heading = base.heading.clone().or_else(|| auto(book.heading(base))).unwrap_or_default();
+    let body = base.body.clone().or_else(|| auto(book.body(t, base, 400))).unwrap_or_default();
+    let heading = base.heading.clone().or_else(|| auto(book.heading(t, base))).unwrap_or_default();
     let math = base.math.clone().or_else(|| book.math(base).map(|m| m.font.family.clone())).unwrap_or_default();
     let mut adds = vec![(at(&body, false), Add::Body)];
     for b in doc.blocks() {
@@ -136,22 +137,23 @@ pub(super) fn used(doc: &Document, book: &FontBook) -> Vec<Used> {
 }
 
 /// The font used when switched to "Automatic" or "Match the body text".
-pub(super) fn auto_name(u: &Used, base: &BaseFonts, book: &FontBook) -> Option<String> {
-    let auto = BaseFonts::default();
+pub(super) fn auto_name(u: &Used, doc: &Document, book: &FontBook) -> Option<String> {
+    let (auto, t) = (BaseFonts::default(), Typeset::of_doc(doc));
     if u.math {
         book.math(&auto).map(|m| m.font.family.clone())
     } else if u.body {
-        book.body(&auto, 400).map(|f| f.0.font.family.clone())
+        book.body(t, &auto, 400).map(|f| f.0.font.family.clone())
     } else if u.heading {
-        book.heading(&auto).map(|f| f.0.font.family.clone())
+        book.heading(t, &auto).map(|f| f.0.font.family.clone())
     } else {
-        book.body(base, 400).map(|f| f.0.font.family.clone())
+        book.body(t, &doc.fonts, 400).map(|f| f.0.font.family.clone())
     }
 }
 
 /// List of replacements. The first is "Automatic" or "Match the body text".
-pub(super) fn targets(u: &Used, base: &BaseFonts, on: Option<&str>, book: &FontBook) -> (Row, Vec<Section>) {
-    let auto = auto_name(u, base, book);
+pub(super) fn targets(u: &Used, doc: &Document, on: Option<&str>, book: &FontBook) -> (Row, Vec<Section>) {
+    let auto = auto_name(u, doc, book);
+    let t = Typeset::of_doc(doc);
     let first = |on: bool| Row {
         text: if u.is_base() { t!("font-auto") } else { t!("font-follow-body") },
         note: auto.as_deref().map(font_list::shown_name).unwrap_or_default(),
@@ -159,11 +161,12 @@ pub(super) fn targets(u: &Used, base: &BaseFonts, on: Option<&str>, book: &FontB
         value: None,
         keys: Vec::new(),
     };
-    // Math fonts only for math; fonts with Japanese characters only for body and headings
+    // Math fonts for math, and for body text and headings only fonts with characters for the language of the
+    // document
     let keep = |f: &Family| {
-        !f.is(&u.name) && if u.math { f.math } else if u.is_base() { f.japanese } else { f.japanese || f.latin }
+        !f.is(&u.name) && if u.math { f.math } else if u.is_base() { f.covers(t) } else { !f.languages.is_empty() || f.latin }
     };
-    let note = |f: &Family| if u.math || f.japanese { String::new() } else { t!("font-latin-only") };
+    let note = |f: &Family| if u.math { String::new() } else { font_list::note(f, t) };
     let mut all = vec![Section { title: String::new(), rows: vec![first(on.is_none())] }];
     all.extend(font_list::sections(on, keep, note));
     (first(true), all)

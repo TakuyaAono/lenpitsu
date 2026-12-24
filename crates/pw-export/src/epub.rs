@@ -823,12 +823,13 @@ fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
     }
     // When the "Automatic" font is embedded, write its name first
     let book = crate::fonts::book();
+    let t = crate::typeset::Typeset::of_doc(doc);
     let inside = |f: Option<(std::sync::Arc<crate::fonts::Loaded>, _)>| {
         f.map(|f| f.0.font.family.clone()).filter(|n| fonts.iter().any(|x| x.family == *n))
     };
     let base = BaseFonts {
-        body: doc.fonts.body.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.body(&doc.fonts, 400)) }),
-        heading: doc.fonts.heading.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.heading(&doc.fonts)) }),
+        body: doc.fonts.body.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.body(t, &doc.fonts, 400)) }),
+        heading: doc.fonts.heading.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.heading(t, &doc.fonts)) }),
         math: None,
     };
     // The reader chooses the character size, so do not write it. Only the line spacing ratio follows the
@@ -839,8 +840,9 @@ fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
     let (body, heading) = (family(&base.body), family(&base.heading));
     let mut s = faces;
     s.push_str(&format!(
-        "body {{ font-family: {body}\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", serif; line-height: {line}; }}\n\
-h1, h2, h3, h4, h5, h6 {{ font-family: {heading}\"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", sans-serif; }}\n"
+        "body {{ font-family: {body}{}; line-height: {line}; }}\n\
+h1, h2, h3, h4, h5, h6 {{ font-family: {heading}{}; }}\n",
+        t.output.css_serif, t.output.css_sans
     ));
     s.push_str("\
 li.pw-wrap { list-style: none; }\n\
@@ -1239,7 +1241,7 @@ mod tests {
         assert!(shown.contains("第一章守られた段落"), "本文が文字のまま入る: {shown}");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.3.1");
+        assert_eq!(m.layout_engine, "yokogumi 0.4.0");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)

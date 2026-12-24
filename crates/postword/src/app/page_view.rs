@@ -60,16 +60,17 @@ struct Source {
     grid: Option<GridSetup>,
     text: Option<BodyText>,
     fonts: BaseFonts,
+    language: String,
     book: Arc<pw_export::fonts::FontBook>,
 }
 
 impl Source {
     fn of(doc: &Document) -> Self {
-        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, grid: doc.grid, text: doc.body_text, fonts: doc.fonts.clone(), book: pw_export::fonts::book() }
+        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, grid: doc.grid, text: doc.body_text, fonts: doc.fonts.clone(), language: doc.meta.language.clone(), book: pw_export::fonts::book() }
     }
 
     fn same(&self, o: &Self) -> bool {
-        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.grid == o.grid && self.text == o.text && self.fonts == o.fonts && Arc::ptr_eq(&self.book, &o.book)
+        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.grid == o.grid && self.text == o.text && self.fonts == o.fonts && self.language == o.language && Arc::ptr_eq(&self.book, &o.book)
     }
 }
 

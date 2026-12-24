@@ -65,6 +65,12 @@ pub(super) fn font_data(d: &FontFile) -> FontData {
     FontData::new(parley::fontique::Blob::new(shared), d.1)
 }
 
+/// Setting that uses the glyph shapes for the language of the document (so that the page and the writing view
+/// have the same shapes).
+pub(super) fn locale(t: &pw_export::typeset::Typeset) -> StyleProperty<'static, Color32> {
+    StyleProperty::Locale(parley::Language::parse(t.shaping_language()).ok())
+}
+
 /// The drawing of an object placed in a line.
 pub(super) enum Object {
     Math(MathBox),
@@ -124,13 +130,13 @@ impl Canvas {
 
     /// Family list of a paragraph (in CSS notation).
     pub(super) fn family(&self, kind: pw_model::BlockKind) -> Cow<'static, str> {
-        let st = block_style(kind);
         // Table headings use the heading font too, as in the layout
         let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.cell().is_some_and(|c| c.header);
-        let base = if heading { &self.fonts.heading } else { &self.fonts.body };
+        let out = &self.typeset.output;
+        let (base, rest) = if heading { (&self.fonts.heading, &out.editor_sans) } else { (&self.fonts.body, &out.editor_serif) };
         match base {
-            Some(f) => Cow::Owned(format!("{}, {}", quote(f), st.family)),
-            None => Cow::Borrowed(st.family),
+            Some(f) => Cow::Owned(format!("{}, {}", quote(f), rest)),
+            None => Cow::Borrowed(rest.as_str()),
         }
     }
 
@@ -180,6 +186,7 @@ impl Canvas {
     fn small_layout(&mut self, t: &str, family: &str, size: f32, color: Color32) -> Layout<Color32> {
         let mut b = self.lcx.ranged_builder(&mut self.fcx, t, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(family))));
+        b.push_default(locale(self.typeset));
         b.push_default(StyleProperty::FontSize(size));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.0)));
         b.push_default(StyleProperty::Brush(color));

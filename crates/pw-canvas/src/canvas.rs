@@ -10,6 +10,7 @@ use parley::{
     Affinity, Cursor, FontContext, FontFamily, FontStyle, FontWeight, Layout, LayoutContext,
     LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
 };
+use pw_export::typeset::Typeset;
 use pw_model::{
     BlockId, BlockKind, Document, Grid, Mark, MarkKind, Position, Selection, Session, table_range, text,
 };
@@ -44,13 +45,9 @@ const CELL_PAD: Vec2 = vec2(10.0, 6.0);
 const TABLE_GAP: f32 = 10.0;
 const DESK: Color32 = Color32::from_rgb(0xEE, 0xEC, 0xE7);
 
-const SERIF: &str = "\"Yu Mincho\", \"游明朝\", \"Noto Serif JP\", \"MS Mincho\", \"Hiragino Mincho ProN\", \"Noto Serif CJK JP\", serif";
-const SANS: &str = "\"Yu Gothic\", \"游ゴシック\", \"Noto Sans JP\", \"Meiryo\", sans-serif";
-
 /// Look of a paragraph (for the writing view; separate from the theme of the page view).
 #[derive(Clone, Copy, Debug, PartialEq)]
 struct BlockStyle {
-    family: &'static str,
     size: f32,
     weight: f32,
     line_height: f32,
@@ -61,7 +58,6 @@ struct BlockStyle {
 
 fn block_style(kind: BlockKind) -> BlockStyle {
     let body = BlockStyle {
-        family: SERIF,
         size: 16.0,
         weight: 400.0,
         line_height: 1.8,
@@ -79,7 +75,6 @@ fn block_style(kind: BlockKind) -> BlockStyle {
                 _ => 16.0,
             };
             BlockStyle {
-                family: SANS,
                 size,
                 weight: 700.0,
                 line_height: 1.5,
@@ -96,7 +91,6 @@ fn block_style(kind: BlockKind) -> BlockStyle {
         BlockKind::Picture => BlockStyle { space_before: 8.0, space_after: 16.0, ..body },
         // The table layout decides the space before and after
         BlockKind::Cell(c) => BlockStyle {
-            family: if c.header { SANS } else { body.family },
             weight: if c.header { 700.0 } else { 400.0 },
             line_height: 1.5,
             space_after: 0.0,
@@ -268,6 +262,8 @@ pub struct Canvas {
     /// Proposal frames (laid out in this frame).
     ghosts: Vec<suggest::Ghost>,
     fonts: CanvasFonts,
+    /// Typesetting definition for the language of the document.
+    typeset: &'static Typeset,
     math: Option<inline::MathFonts>,
     /// An object to edit was chosen (goes into the result of this frame).
     open: Option<OpenObject>,
@@ -370,6 +366,7 @@ impl Canvas {
             suggestions: Vec::new(),
             ghosts: Vec::new(),
             fonts: CanvasFonts::default(),
+            typeset: Typeset::of_doc(doc),
             math: None,
             open: None,
             copied: None,
@@ -589,6 +586,7 @@ impl Canvas {
         let side = ((avail.x - column_w) / 2.0).max(0.0);
 
         // Layout (only changed blocks are laid out again)
+        self.follow_language(session.doc());
         let genko = self.begin_genko(session.doc());
         let size = if genko {
             self.update_card(session.doc());
@@ -920,6 +918,15 @@ impl Canvas {
         }
     }
 
+    /// When the language of the document changes, lays it out again with the definition for that language.
+    fn follow_language(&mut self, doc: &Document) {
+        let t = Typeset::of_doc(doc);
+        if t.index() != self.typeset.index() {
+            self.typeset = t;
+            self.cache.clear();
+        }
+    }
+
     fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Built {
         let z = self.zoom;
         let st = block_style(key.kind);
@@ -932,6 +939,7 @@ impl Canvas {
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
             &family,
         ))));
+        b.push_default(inline::locale(self.typeset));
         b.push_default(StyleProperty::FontSize(st.size * z));
         b.push_default(StyleProperty::FontWeight(FontWeight::new(st.weight)));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
@@ -1362,7 +1370,7 @@ impl Canvas {
                     Some(edit::indent(session, &self.sel, if m.shift { -1 } else { 1 }, now_ms))
                 } else if !m.shift {
                     let marks = self.typing_marks(doc);
-                    Some(edit::insert_text(session, &self.sel, "\u{3000}", &marks, now_ms))
+                    Some(edit::insert_text(session, &self.sel, &self.typeset.paragraph.tab, &marks, now_ms))
                 } else {
                     None
                 }
@@ -1582,7 +1590,7 @@ impl Canvas {
         for (bi, g) in self.geom.iter().enumerate() {
             let block = &doc.blocks()[bi];
             // Numbers of ordered lists count invisible places too
-            let label = list_label(block.kind(), &mut numbering);
+            let label = list_label(block.kind(), &mut numbering, self.typeset);
             if g.top + g.height < vp.top() - 50.0 || g.top > vp.bottom() + 50.0 {
                 continue;
             }
@@ -1824,7 +1832,7 @@ fn shift_marks(b: &pw_model::Block, comp: &Composition) -> Vec<Mark> {
 }
 
 /// List bullets and numbers. `counters` are the numbers per depth.
-fn list_label(kind: BlockKind, counters: &mut Vec<u32>) -> Option<String> {
+fn list_label(kind: BlockKind, counters: &mut Vec<u32>, t: &Typeset) -> Option<String> {
     match kind {
         BlockKind::ListItem { ordered, depth } => {
             let d = depth as usize;
@@ -1837,7 +1845,8 @@ fn list_label(kind: BlockKind, counters: &mut Vec<u32>) -> Option<String> {
                 Some(format!("{}.", counters[d]))
             } else {
                 counters[d] = 0;
-                Some(["・", "○", "□"][d % 3].to_string())
+                let dots = &t.paragraph.bullets_editor;
+                Some(dots[d % dots.len()].clone())
             }
         }
         _ => {

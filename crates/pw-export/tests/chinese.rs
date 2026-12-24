@@ -1,0 +1,105 @@
+//! Simplified Chinese documents come out with Chinese rules and fonts. Japanese documents stay as before.
+
+use std::io::{Cursor, Read};
+
+use pw_export::fonts;
+use pw_export::typeset::Typeset;
+use pw_model::{BaseFonts, Block, BlockAttrs, BlockKind, Document, IdGen, Mode};
+
+const TEXT: &str = "他说：“你好。”——们don’t";
+
+fn doc(language: &str, mode: Mode) -> Document {
+    let mut ids = Document::with_id_gen(IdGen::fixed(1));
+    let kinds = [BlockKind::Heading(1), BlockKind::Paragraph, BlockKind::ListItem { ordered: false, depth: 0 }];
+    let blocks = kinds.map(|k| Block::new(ids.new_id(k), BlockAttrs::new(k), TEXT)).to_vec();
+    let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+    d.meta.language = language.into();
+    d.set_mode(mode);
+    d
+}
+
+fn family(language: &str) -> [String; 2] {
+    let (t, f, b) = (Typeset::of(language), BaseFonts::default(), fonts::book());
+    [b.body(t, &f, 400), b.heading(t, &f)].map(|x| x.expect("フォント").0.font.family.clone())
+}
+
+/// Whether this PC has the Chinese fonts that come with Windows.
+fn has_fonts() -> bool {
+    ["SimSun", "Microsoft YaHei"].iter().all(|n| fonts::book().get(n, 400).is_some())
+}
+
+fn read(zip: &[u8], name: &str) -> String {
+    let mut z = zip::ZipArchive::new(Cursor::new(zip)).unwrap();
+    let mut s = String::new();
+    z.by_name(name).unwrap().read_to_string(&mut s).unwrap();
+    s
+}
+
+#[test]
+fn fonts_follow_the_document_language() {
+    if !has_fonts() {
+        return;
+    }
+    for tag in ["zh-Hans", "zh-CN"] {
+        assert_eq!(family(tag), ["SimSun", "Microsoft YaHei"].map(String::from));
+    }
+    assert_ne!(family("ja"), family("zh-Hans"));
+    assert_eq!(family("ja"), family("en"));
+    // A Chinese document set to a Japanese font is the same as "Automatic" (「们」 alone does not get mixed in
+    // with another typeface)
+    let (b, zh) = (fonts::book(), Typeset::of("zh-Hans"));
+    let ja = family("ja");
+    if !b.get(&ja[0], 400).unwrap().covers(zh) {
+        let named = BaseFonts { body: Some(ja[0].clone()), ..Default::default() };
+        assert_eq!(b.body(zh, &named, 400).unwrap().0.font.family, "SimSun");
+    }
+}
+
+#[test]
+fn pages_use_chinese_marks_and_keep_the_text() {
+    if !has_fonts() {
+        return;
+    }
+    let text = |d: &Document| -> String {
+        let l = pw_export::layout::layout(d, "x").unwrap();
+        format!("{:?}", l.pages)
+    };
+    let (zh, ja) = (text(&doc("zh-Hans", Mode::Yokogaki)), text(&doc("ja", Mode::Yokogaki)));
+    assert!(zh.contains("\"•\"") && !zh.contains("\"・\""));
+    assert!(ja.contains("\"・\"") && !ja.contains("\"•\""));
+    // Even when drawn with the shapes for vertical writing, the characters themselves stay the same
+    let genko = text(&doc("zh-Hans", Mode::Genko));
+    assert!(genko.contains('“') && !genko.contains('﹃') && !genko.contains('︱'));
+}
+
+/// On manuscript paper, the ’ in an English word keeps its horizontal shape. The ’ of a quotation gets the
+/// vertical shape.
+#[test]
+fn apostrophes_stay_upright_in_the_grid() {
+    let d = doc("zh-Hans", Mode::Genko);
+    for (language, want) in [("zh-Hans", true), ("ja", false)] {
+        let t = Typeset::of(language);
+        let spec = pw_export::genko::grid_spec(d.grid_setup(), t);
+        let g = pw_export::genko::ParaGrid::new(&d.blocks()[1], &spec, t);
+        let upright: Vec<&str> = g.cells.iter().filter(|c| c.tcy).map(|c| g.char(c)).collect();
+        assert_eq!(upright, if want { vec!["’"] } else { vec![] }, "{language}");
+    }
+}
+
+#[test]
+fn docx_and_css_name_chinese_fonts() {
+    for (language, lang, serif, sans, dot) in [("zh-Hans", "zh-CN", "SimSun", "Microsoft YaHei", "•"), ("ja", "ja-JP", "Yu Mincho", "Yu Gothic", "・")] {
+        let mut d = doc(language, Mode::Yokogaki);
+        let docx = pw_export::docx::write(&d, "x").unwrap();
+        let styles = read(&docx, "word/styles.xml");
+        assert!(styles.contains(&format!("w:val=\"{lang}\" w:eastAsia=\"{lang}\"")), "{styles}");
+        assert!(styles.contains(&format!("w:eastAsia=\"{serif}\"")) && styles.contains(&format!("w:eastAsia=\"{sans}\"")));
+        assert!(read(&docx, "word/numbering.xml").contains(&format!("w:lvlText w:val=\"{dot}\"")));
+        let epub = pw_export::save(&mut d, &Default::default()).unwrap();
+        let css = read(&epub, "flow/css/theme.css");
+        assert!(css.contains(&format!("\"{serif}\"")) && css.contains(&format!("\"{sans}\"")), "{css}");
+    }
+    // The docx of an English document stays as before
+    let styles = read(&pw_export::docx::write(&doc("en", Mode::Yokogaki), "x").unwrap(), "word/styles.xml");
+    assert!(styles.contains("w:val=\"en\" w:eastAsia=\"ja-JP\""));
+}

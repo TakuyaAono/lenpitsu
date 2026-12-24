@@ -13,6 +13,7 @@ use zip::write::SimpleFileOptions;
 
 use crate::flow::{Segment, segments};
 use crate::images::Images;
+use crate::typeset::Typeset;
 
 /// Bullets (number of the numbering definition). For ordered lists a new one is made for each run, starting
 /// at 2 (so that numbers start from 1).
@@ -173,7 +174,7 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
         ("word/document.xml", document),
         ("word/_rels/document.xml.rels", relationships(&rels)),
         ("word/styles.xml", styles(doc)),
-        ("word/numbering.xml", numbering(lists)),
+        ("word/numbering.xml", numbering(lists, Typeset::of_doc(doc))),
         ("word/settings.xml", settings),
     ] {
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
@@ -342,8 +343,11 @@ fn half_points(doc: &Document, kind: BlockKind) -> u32 {
 }
 
 fn styles(doc: &Document) -> String {
+    let t = Typeset::of_doc(doc);
+    // Languages with a definition are written in the form word processors use (such as `zh-CN`)
     let lang = match doc.meta.language.as_str() {
-        "" | "ja" => "ja-JP".to_string(),
+        "" => t.output.docx_east_asia.clone(),
+        l if pw_i18n::language_of_locale(l).as_ref() == Some(&t.language) => t.output.docx_east_asia.clone(),
         l => escape(l),
     };
     // Sizes are in half points, line spacing in 1/20 points. For documents that do not specify it, line
@@ -354,9 +358,10 @@ fn styles(doc: &Document) -> String {
     });
     let mut s = format!(
         "{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>\
-<w:lang w:val=\"{lang}\" w:eastAsia=\"ja-JP\"/></w:rPr></w:rPrDefault><w:pPrDefault>{spacing}</w:pPrDefault></w:docDefaults>\
+<w:lang w:val=\"{lang}\" w:eastAsia=\"{}\"/></w:rPr></w:rPrDefault><w:pPrDefault>{spacing}</w:pPrDefault></w:docDefaults>\
 <w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>",
-        fonts(doc.fonts.body.as_deref().unwrap_or("Yu Mincho"))
+        fonts(doc.fonts.body.as_deref().unwrap_or(&t.output.docx_serif)),
+        t.output.docx_east_asia
     );
     for i in 0..HEADINGS.len() {
         let (l, size) = (i + 1, half_points(doc, BlockKind::Heading(i as u8 + 1)));
@@ -365,7 +370,7 @@ fn styles(doc: &Document) -> String {
             "<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/>\
 <w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"100\"/>\
 <w:outlineLvl w:val=\"{i}\"/></w:pPr><w:rPr>{}<w:b/><w:bCs/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>",
-            fonts(doc.fonts.heading.as_deref().unwrap_or("Yu Gothic"))
+            fonts(doc.fonts.heading.as_deref().unwrap_or(&t.output.docx_sans))
         );
     }
     s.push_str("</w:styles>");
@@ -373,14 +378,13 @@ fn styles(doc: &Document) -> String {
 }
 
 /// List definitions. `BULLETS` is bullets; those after it up to `last` are numbered.
-fn numbering(last: usize) -> String {
+fn numbering(last: usize, t: &Typeset) -> String {
     let mut s = format!("{HEAD}<w:numbering {W_NS}>");
     for id in BULLETS..=last {
         let _ = write!(s, "<w:abstractNum w:abstractNumId=\"{id}\"><w:multiLevelType w:val=\"multilevel\"/>");
         for l in 0..9 {
             let (format, text) = match (id == BULLETS, l) {
-                (true, 0) => ("bullet", "・".to_string()),
-                (true, _) => ("bullet", "◦".to_string()),
+                (true, _) => ("bullet", Typeset::bullet(&t.paragraph.bullets_page, l as u8).to_string()),
                 (false, _) => ("decimal", format!("%{}.", l + 1)),
             };
             let _ = write!(

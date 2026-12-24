@@ -16,6 +16,7 @@ use genko_grid::geometry::Geometry;
 use genko_grid::GridSpec;
 use parley::FontData;
 use pw_export::genko::{self as gk, GridCell, GridFonts, ParaGrid};
+use pw_export::typeset::Typeset;
 use pw_model::{BaseFonts, Block, BlockAttrs, BlockId, BlockKind, Document, GridSetup, Mode, PageSetup, Position, Selection, text};
 
 use super::suggest::{AI_BLUE, DELETE_RED, INSERT_GREEN};
@@ -76,6 +77,8 @@ impl Para {
 
 struct Fonts {
     base: BaseFonts,
+    /// Number of the typesetting definition.
+    typeset: usize,
     grid: GridFonts,
     data: Vec<FontData>,
 }
@@ -88,7 +91,7 @@ pub(super) struct Sheets {
     /// The current zoom, and the length of 1 mm.
     shown: f32,
     scale: f32,
-    setup: Option<(PageSetup, GridSetup)>,
+    setup: Option<(PageSetup, GridSetup, usize)>,
     spec: GridSpec,
     geo: Geometry,
     paras: HashMap<BlockId, Para>,
@@ -123,7 +126,7 @@ impl Sheets {
             shown: 1.0,
             scale: PX_MM,
             setup: None,
-            spec: gk::grid_spec(grid),
+            spec: gk::grid_spec(grid, Typeset::of("ja")),
             geo: gk::geometry(PageSetup::default_for(Mode::Genko), grid),
             paras: HashMap::new(),
             rows: vec![0],
@@ -286,10 +289,10 @@ impl Canvas {
     }
 
     fn genko_fonts(&mut self, doc: &Document) -> bool {
-        if self.sheets.fonts.as_ref().is_some_and(|f| f.base == doc.fonts && f.grid.is_current()) {
+        if self.sheets.fonts.as_ref().is_some_and(|f| f.base == doc.fonts && f.typeset == self.typeset.index() && f.grid.is_current()) {
             return true;
         }
-        self.sheets.fonts = GridFonts::new(doc).ok().map(|grid| Fonts { base: doc.fonts.clone(), grid, data: Vec::new() });
+        self.sheets.fonts = GridFonts::new(doc).ok().map(|grid| Fonts { base: doc.fonts.clone(), typeset: self.typeset.index(), grid, data: Vec::new() });
         for p in self.sheets.paras.values_mut() {
             p.fonts = None;
         }
@@ -301,10 +304,10 @@ impl Canvas {
     pub(super) fn place_genko(&mut self, doc: &Document, avail: Vec2) -> Vec2 {
         let comp = &self.composition;
         let s = &mut self.sheets;
-        let setup = (doc.page_setup(), doc.grid_setup());
+        let setup = (doc.page_setup(), doc.grid_setup(), self.typeset.index());
         if s.setup != Some(setup) {
             s.setup = Some(setup);
-            s.spec = gk::grid_spec(setup.1);
+            s.spec = gk::grid_spec(setup.1, self.typeset);
             s.geo = gk::geometry(setup.0, setup.1);
             s.paras.clear();
         }
@@ -332,10 +335,10 @@ impl Canvas {
                 let attrs = if picture { BlockAttrs::new(BlockKind::Paragraph) } else { b.attrs.clone() };
                 let made = Block::new(b.id.clone(), attrs, &comp.text).with_marks(shift_marks(b, comp));
                 if !now.is_some_and(|p| same(p, made.text(), picture) && p.block.marks() == made.marks() && p.block.picture().is_none()) {
-                    let mut grid = ParaGrid::new(&made, &s.spec);
+                    let mut grid = ParaGrid::new(&made, &s.spec, self.typeset);
                     let mut typed = None;
                     if picture {
-                        let mut all = ParaGrid::new(b, &s.spec);
+                        let mut all = ParaGrid::new(b, &s.spec, self.typeset);
                         typed = Some((all.lines, all.cells.len()));
                         all.append(grid);
                         grid = all;
@@ -345,7 +348,7 @@ impl Canvas {
             } else {
                 let alt = |b: &Block| b.picture().map(|p| p.alt.clone());
                 if !now.is_some_and(|p| same(p, b.text(), false) && p.block.marks() == b.marks() && alt(&p.block) == alt(b)) {
-                    s.paras.insert(b.id.clone(), Para { block: b.clone(), grid: ParaGrid::new(b, &s.spec), fonts: None, typed: None });
+                    s.paras.insert(b.id.clone(), Para { block: b.clone(), grid: ParaGrid::new(b, &s.spec, self.typeset), fonts: None, typed: None });
                 }
             }
             row += s.paras[&b.id].grid.lines;

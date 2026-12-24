@@ -8,6 +8,7 @@
 use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
 use pw_export::genko;
+use pw_export::typeset::Typeset;
 use pw_model::{BaseFonts, BodyText, Document, GridSetup, MarkKind, Mode, PAPERS, PageSetup, Position};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
@@ -410,7 +411,7 @@ impl App {
                 Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
                 Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| {
-                    fonts_act = fonts_tab(ui, &mut draft.fonts, &draft.embed_fonts, &mut lists);
+                    fonts_act = fonts_tab(ui, Typeset::of(&draft.language), &mut draft.fonts, &draft.embed_fonts, &mut lists);
                 }),
             });
             if let Some(i) = picked {
@@ -806,8 +807,9 @@ fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
     }
 }
 
-/// Base fonts. `lists` are the open lists (body, headings).
-fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
+/// Base fonts. `t` is the typesetting definition for the language of the document. `lists` are the open lists
+/// (body text, headings).
+fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
     let book = pw_export::fonts::book();
     let mut act = None;
     ui.horizontal(|ui| {
@@ -825,7 +827,7 @@ fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, embedded: &[String], lists: &
     ui.add_space(12.0);
     let col = (ui.available_width() - 12.0) / 2.0;
     let auto = BaseFonts::default();
-    let autos = [book.body(&auto, 400), book.heading(&auto)].map(|x| x.map(|x| font_list::shown_name(&x.0.font.family)).unwrap_or_default());
+    let autos = [book.body(t, &auto, 400), book.heading(t, &auto)].map(|x| x.map(|x| font_list::shown_name(&x.0.font.family)).unwrap_or_default());
     let names = [t!("doc-fonts-body"), t!("doc-fonts-heading")];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -842,7 +844,7 @@ fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, embedded: &[String], lists: &
                     let on = value.as_deref();
                     let first = Row { text: t!("font-auto"), note: autos[i].clone(), on: on.is_none(), value: None, keys: Vec::new() };
                     let mut all = vec![Section { title: String::new(), rows: vec![first] }];
-                    all.extend(font_list::sections(on, |f| f.japanese, |_| String::new()));
+                    all.extend(font_list::sections(on, |f| f.covers(t), |_| String::new()));
                     all
                 };
                 if let Some(Outcome::Pick(v)) = font_list::select(ui, col, &shown, &names[i], &mut lists[i], sections, None) {
@@ -862,8 +864,8 @@ fn fonts_tab(ui: &mut egui::Ui, f: &mut BaseFonts, embedded: &[String], lists: &
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("doc-fonts-sample")));
     ui.painter().rect_filled(rect, 8, theme::KINARI);
     let p = ui.painter().with_clip_rect(rect);
-    let heading = book.heading(f).map(|x| x.0);
-    let body = book.body(f, 400).map(|x| x.0);
+    let heading = book.heading(t, f).map(|x| x.0);
+    let body = book.body(t, f, 400).map(|x| x.0);
     let lines = [
         (&heading, t!("doc-fonts-sample-heading"), 22.0, 12.0),
         (&body, t!("doc-fonts-sample-1"), 16.0, 49.0),

@@ -299,6 +299,9 @@ pub(crate) fn glyph_advance(face: &Face<'_>, id: u16, size: f32) -> f32 {
 #[derive(Default)]
 pub struct CellShaper {
     fonts: HashMap<usize, CellFont>,
+    language: Option<harfrust::Language>,
+    /// Characters drawn instead when there are no glyphs for vertical writing.
+    forms: HashMap<String, char>,
 }
 
 /// Glyph number, horizontal offset and advance width (font units).
@@ -327,12 +330,15 @@ impl CellFont {
         }
     }
 
-    fn shape(&mut self, text: &str, tcy: bool) -> &[Shaped] {
+    fn shape(&mut self, text: &str, tcy: bool, language: Option<&harfrust::Language>) -> &[Shaped] {
         let map = &mut self.shaped[usize::from(tcy)];
         if !map.contains_key(text) {
             let mut buf = harfrust::Buffer::new();
             buf.push_str(text);
             buf.guess_segment_properties();
+            if let Some(l) = language {
+                buf.set_language(Some(l.clone()));
+            }
             let features: Vec<harfrust::Feature> =
                 if tcy { Vec::new() } else { ["vert"].iter().filter_map(|f| f.parse().ok()).collect() };
             harfrust::shape(&harfrust::ShaperFont::new(&self.shaper), &mut buf, harfrust::ShapeOptions::new().features(&features))
@@ -342,9 +348,34 @@ impl CellFont {
         }
         &map[text]
     }
+
+    fn glyph(&self, c: char) -> Option<u16> {
+        self.shaper.charmap().map_unicode(c).map(|g| g.to_u32() as u16).filter(|g| *g != 0)
+    }
+
+    /// Whether it has glyphs for vertical writing.
+    fn has_vertical(&mut self, text: &str, language: Option<&harfrust::Language>) -> bool {
+        let plain = text.chars().next().and_then(|c| self.glyph(c));
+        self.shape(text, false, language).first().is_some_and(|g| Some(g.0) != plain)
+    }
 }
 
 impl CellShaper {
+    /// Uses the glyph shapes for `language` (BCP 47). `forms` are the characters drawn instead when there are
+    /// no glyphs for vertical writing (the characters of the document do not change).
+    pub fn new(language: &str, forms: impl IntoIterator<Item = (char, char)>) -> Self {
+        let forms = forms.into_iter().map(|(a, b)| (a.to_string(), b)).collect();
+        Self { language: language.parse().ok(), forms, ..Self::default() }
+    }
+
+    /// When this font has neither glyphs for vertical writing nor the substitute characters, the substitute
+    /// for drawing with another font.
+    pub fn missing_form(&mut self, font_id: usize, font: &Font, text: &str) -> Option<char> {
+        let form = *self.forms.get(text)?;
+        let f = self.fonts.entry(font_id).or_insert_with(|| CellFont::new(font));
+        (!f.has_vertical(text, self.language.as_ref()) && f.glyph(form).is_none()).then_some(form)
+    }
+
     /// A single character is replaced with its vertical glyph through OpenType `vert` and centered in the
     /// cell (half-width alphanumerics stay upright too; `vrt2` lays half-width characters on their side, so
     /// it is not used). Tate-chu-yoko is laid out horizontally and narrowed if it does not fit the width of
@@ -355,7 +386,10 @@ impl CellShaper {
     pub fn cell(&mut self, font_id: usize, font: &Font, square: (f32, f32, f32), font_size: f32, text: &str, tcy: bool) -> Cell {
         let f = self.fonts.entry(font_id).or_insert_with(|| CellFont::new(font));
         let (scale, ascent) = (font_size / f.upem, f.ascent);
-        place_cell(font_id, square, font_size, (text, tcy), (scale, ascent), f.shape(text, tcy))
+        let language = self.language.as_ref();
+        let form = self.forms.get(text).copied().filter(|c| !tcy && f.glyph(*c).is_some());
+        let form = form.filter(|_| !f.has_vertical(text, language)).map(String::from);
+        place_cell(font_id, square, font_size, (text, tcy), (scale, ascent), f.shape(form.as_deref().unwrap_or(text), tcy, language))
     }
 }
 
@@ -396,6 +430,21 @@ pub(crate) fn may_skip(what: &str) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Without a glyph for vertical writing, draws the glyph of the substitute character. The character that
+    /// gets copied stays the original.
+    #[test]
+    fn vertical_forms_stand_in() {
+        let Ok(data) = std::fs::read("C:/Windows/Fonts/msyhbd.ttc") else { return may_skip("msyhbd.ttc") };
+        // The bold of Microsoft YaHei has no glyphs for vertical writing, but has the substitute characters
+        let font = Font { data: Arc::new(data), index: 0, family: "x".into(), weight: 700, generic: None, outline_in_xhtml: false };
+        let mut s = CellShaper::new("zh-Hans", [('“', '﹃'), ('字', '\u{10FFFD}')]);
+        let square = (0.0, 0.0, 10.0);
+        let quote = s.cell(0, &font, square, 10.0, "“", false).run.glyphs[0].clone();
+        assert_eq!(quote.id, font.face().unwrap().glyph('﹃'));
+        assert_eq!(quote.text, "“");
+        assert_eq!((s.missing_form(0, &font, "“"), s.missing_form(0, &font, "字")), (None, Some('\u{10FFFD}')));
+    }
 
     /// Reusing the results for characters already looked up gives the same as looking them up every time
     /// (vertical characters and tate-chu-yoko are not mixed up).

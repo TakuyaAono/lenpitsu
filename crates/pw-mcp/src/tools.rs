@@ -644,7 +644,9 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams, nonce: &str
             }
             EditKind::Replace => {
                 let (kind, first, _) = pw_core::proposal::split_replace(b.attrs.kind, &e.text);
-                let df = ja_diff::diff(&b.source(), first);
+                // As with the diff on screen (`pw-export/typeset/`), does not widen to phrases in Chinese
+                let expand = if d.meta.language.starts_with("zh") { 0 } else { ja_diff::MAX_EXPAND };
+                let df = ja_diff::diff_by(&b.source(), first, expand);
                 let hunks: Vec<String> = df
                     .hunks
                     .iter()

@@ -187,13 +187,13 @@ impl App {
         ui.add_space(12.0);
         ui.label(theme::body(t!("font-replace-with")));
         ui.add_space(6.0);
-        let base = &self.session.doc().fonts;
-        let (first, _) = font_use::targets(u, base, p.to.as_deref(), book);
+        let doc = self.session.doc();
+        let (first, _) = font_use::targets(u, doc, p.to.as_deref(), book);
         let shown = match &p.to {
             Some(n) => font_list::shown_name(n),
             None => t!("font-with-name", choice = first.text, font = first.note),
         };
-        let sections = || font_use::targets(u, base, p.to.as_deref(), book).1;
+        let sections = || font_use::targets(u, doc, p.to.as_deref(), book).1;
         let w = ui.available_width();
         match font_list::select(ui, w, &shown, &t!("font-replace-with"), &mut p.list, sections, None) {
             Some(Outcome::Pick(v)) => p.to = v,
@@ -209,7 +209,7 @@ impl App {
             ui.add_space((ui.available_width() - need - 8.0).max(0.0));
             // If it is already "Automatic", replacing it with the same changes nothing
             let same = p.to.is_none() && u.runs.is_empty() && {
-                let b = base;
+                let b = &doc.fonts;
                 !(u.body && b.body.is_some() || u.heading && b.heading.is_some() || u.math && b.math.is_some())
             };
             if widgets::button_enabled(ui, !same, ButtonKind::Primary, &go).clicked() {
@@ -275,8 +275,9 @@ impl App {
             let used = self.base_font_name(u.heading && !u.body);
             (t!("font-notice", font = u.shown.as_str(), used = used), t!("font-notice-open"))
         } else if self.tells_no_mincho() {
-            let japanese = pw_export::fonts::book().body(&self.session.doc().fonts, 400).is_some_and(|f| f.0.japanese);
-            let text = if japanese { t!("font-none-mincho", used = self.base_font_name(false)) } else { t!("font-none-japanese") };
+            let t = pw_export::typeset::Typeset::of_doc(self.session.doc());
+            let covers = pw_export::fonts::book().body(t, &self.session.doc().fonts, 400).is_some_and(|f| f.0.covers(t));
+            let text = if covers { t!("font-none-mincho", used = self.base_font_name(false)) } else { t!("font-none-japanese") };
             (text, t!("font-add"))
         } else {
             return;

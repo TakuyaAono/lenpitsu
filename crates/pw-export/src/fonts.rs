@@ -10,31 +10,45 @@ use std::sync::{Arc, Mutex, OnceLock, RwLock};
 use pw_model::BaseFonts;
 use pw_page::system_fonts::{SystemFont, SystemFonts};
 
-/// Candidates for Mincho (body), tried from the first.
-const MINCHO: &[&str] = &["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"];
-/// Candidates for Latin text with Mincho (proportional). Without one, the Mincho body font is used.
-const MINCHO_P: &[&str] = &["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho"];
-/// Candidates for Gothic (headings).
-const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic", "Hiragino Sans", "Noto Sans CJK JP"];
-const GOTHIC_P: &[&str] = &["BIZ UDPGothic", "MS PGothic"];
-/// Words that tell Mincho from Gothic by name, for fonts not in the candidates above.
-const SERIF_WORDS: &[&str] = &["明朝", "Mincho", "Serif"];
-const SANS_WORDS: &[&str] = &["ゴシック", "Gothic", "Sans"];
-/// Candidates for Japanese, candidates for the Latin font that goes with it, and words for telling by name.
-type Style<'a> = (&'a [&'a str], &'a [&'a str], &'a [&'a str]);
-/// The order of search for characters missing from the body font (emoji, symbols, characters of other
-/// languages). If none of these has it, all fonts are searched.
-const FALLBACK: &[&str] = &[
-    "Yu Mincho", "Yu Gothic", "MS Mincho", "Segoe UI Symbol", "Segoe UI Emoji", "Malgun Gothic", "Microsoft YaHei", "Microsoft JhengHei", "Segoe UI",
-    "Cambria Math",
-];
+use crate::typeset::Typeset;
+
+/// Candidates for a typeface: Japanese (Chinese), the Latin font that goes with it, and words for telling by
+/// name.
+type Style = (&'static [String], &'static [String], &'static [String]);
+
+fn serif(t: &'static Typeset) -> Style {
+    (&t.fonts.serif, &t.fonts.serif_latin, &t.fonts.serif_words)
+}
+
+fn sans(t: &'static Typeset) -> Style {
+    (&t.fonts.sans, &t.fonts.sans_latin, &t.fonts.sans_words)
+}
+
+/// Languages it can be used for (bits by the numbers of [`crate::typeset::all`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Languages(u8);
+
+impl Languages {
+    fn of(f: &pw_page::Face<'_>) -> Self {
+        Self(crate::typeset::all().iter().filter(|t| t.fonts.coverage.chars().all(|c| f.has_char(c))).fold(0, |n, t| n | 1 << t.index()))
+    }
+
+    pub fn has(self, t: &Typeset) -> bool {
+        self.0 >> t.index() & 1 == 1
+    }
+
+    /// Has no characters for any language (fonts with only alphanumerics and so on).
+    pub fn is_empty(self) -> bool {
+        self.0 == 0
+    }
+}
 
 /// A font that was read.
 #[derive(Debug)]
 pub struct Loaded {
     pub font: SystemFont,
     pub data: Arc<Vec<u8>>,
-    pub japanese: bool,
+    pub languages: Languages,
     pub latin: bool,
 }
 
@@ -45,7 +59,7 @@ pub struct Family {
     pub name: String,
     /// All names, including the others.
     pub names: Vec<String>,
-    pub japanese: bool,
+    pub languages: Languages,
     pub latin: bool,
     /// Usable for math (has an OpenType MATH table).
     pub math: bool,
@@ -56,6 +70,11 @@ pub struct Family {
 }
 
 impl Family {
+    /// Whether it can be used for the language of this definition.
+    pub fn covers(&self, t: &Typeset) -> bool {
+        self.languages.has(t)
+    }
+
     pub fn is(&self, name: &str) -> bool {
         self.names.iter().any(|n| n.eq_ignore_ascii_case(name))
     }
@@ -86,6 +105,11 @@ pub fn names_in_file(data: &[u8]) -> Vec<String> {
 }
 
 impl Loaded {
+    /// Whether it can be used for the language of this definition.
+    pub fn covers(&self, t: &Typeset) -> bool {
+        self.languages.has(t)
+    }
+
     /// Draws `text` in this font. `size` is the character size (pixels).
     pub fn sample(&self, text: &str, size: f32) -> Option<Sample> {
         let map = pw_page::render_line(&pw_page::Face::new(&self.data, self.font.index)?, text, size)?;
@@ -100,7 +124,7 @@ pub struct FontBook {
     sys: SystemFonts,
     added: Option<PathBuf>,
     loaded: Mutex<LoadedMap>,
-    fallback: Mutex<HashMap<char, Option<String>>>,
+    fallback: Mutex<HashMap<(usize, char), Option<String>>>,
     families: OnceLock<Vec<Family>>,
 }
 
@@ -177,49 +201,50 @@ impl FontBook {
             .or_insert_with(|| {
                 let font = self.sys.find_weight(&[family], weight)?;
                 let data = Arc::new(font.read().ok()?);
-                let (japanese, latin) = coverage(&pw_page::Face::new(&data, font.index)?);
-                Some(Arc::new(Loaded { font, data, japanese, latin }))
+                let (languages, latin) = coverage(&pw_page::Face::new(&data, font.index)?);
+                Some(Arc::new(Loaded { font, data, languages, latin }))
             })
             .clone()
     }
 
-    fn first(&self, names: &[&str], weight: u16) -> Option<Arc<Loaded>> {
+    fn first(&self, names: &[String], weight: u16) -> Option<Arc<Loaded>> {
         names.iter().find_map(|n| self.get(n, weight))
     }
 
-    /// Fonts of the body text (Japanese, Latin). If the font set in the document is not on this PC or has no
-    /// Japanese characters, "Automatic" chooses. Without Mincho it is replaced by Gothic, and without any
-    /// Japanese font by another font (`None` only when there is no usable font at all).
-    pub fn body(&self, f: &BaseFonts, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        self.base(f.body.as_deref(), (MINCHO, MINCHO_P, SERIF_WORDS), (GOTHIC, GOTHIC_P, SANS_WORDS), weight)
+    /// Fonts of the body text (Japanese or Chinese, Latin). If the font set in the document is not on this PC
+    /// or has no characters for the language of the document, "Automatic" chooses. Without Mincho it is
+    /// replaced by Gothic, and without any font for the language by another font (`None` only when there is
+    /// no usable font at all).
+    pub fn body(&self, t: &'static Typeset, f: &BaseFonts, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        self.base(t, f.body.as_deref(), serif(t), sans(t), weight)
     }
 
-    /// Whether there is a Mincho font for the body text (one set in the document or one "Automatic" can
-    /// choose).
-    pub fn has_mincho(&self, f: &BaseFonts) -> bool {
-        let named = f.body.as_deref().and_then(|n| self.get(n, 400)).is_some_and(|l| l.japanese);
-        named || self.pair((MINCHO, MINCHO_P, SERIF_WORDS), 400).is_some()
+    /// Whether there is a Mincho (Song) font for the body text (one set in the document or one "Automatic"
+    /// can choose).
+    pub fn has_serif(&self, t: &'static Typeset, f: &BaseFonts) -> bool {
+        let named = f.body.as_deref().and_then(|n| self.get(n, 400)).is_some_and(|l| l.covers(t));
+        named || self.pair(t, serif(t), 400).is_some()
     }
 
     /// Heading fonts.
-    pub fn heading(&self, f: &BaseFonts) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        self.base(f.heading.as_deref(), (GOTHIC, GOTHIC_P, SANS_WORDS), (MINCHO, MINCHO_P, SERIF_WORDS), 700)
+    pub fn heading(&self, t: &'static Typeset, f: &BaseFonts) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        self.base(t, f.heading.as_deref(), sans(t), serif(t), 700)
     }
 
-    fn base(&self, name: Option<&str>, auto: Style<'_>, other: Style<'_>, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        if let Some(l) = name.and_then(|n| self.get(n, weight)).filter(|l| l.japanese) {
+    fn base(&self, t: &Typeset, name: Option<&str>, auto: Style, other: Style, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        if let Some(l) = name.and_then(|n| self.get(n, weight)).filter(|l| l.covers(t)) {
             return Some((l.clone(), l));
         }
-        self.pair(auto, weight).or_else(|| self.pair(other, weight)).or_else(|| {
-            let l = self.any(weight, |f| f.japanese).or_else(|| self.first(FALLBACK, weight)).or_else(|| self.any(weight, |_| true))?;
+        self.pair(t, auto, weight).or_else(|| self.pair(t, other, weight)).or_else(|| {
+            let l = self.any(weight, |f| f.covers(t)).or_else(|| self.first(&t.fonts.fallback, weight)).or_else(|| self.any(weight, |_| true))?;
             Some((l.clone(), l))
         })
     }
 
-    /// From the candidates of this typeface. If none of those names exists, a Japanese font whose name shows
-    /// that it is of this typeface.
-    fn pair(&self, (auto, latin, words): Style<'_>, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        let styled = |f: &Family| f.japanese && f.names.iter().any(|n| words.iter().any(|w| n.contains(w)));
+    /// From the candidates of this typeface. If none of those names exists, a font for the language whose
+    /// name shows that it is of this typeface.
+    fn pair(&self, t: &Typeset, (auto, latin, words): Style, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        let styled = |f: &Family| f.covers(t) && f.names.iter().any(|n| words.iter().any(|w| n.contains(w.as_str())));
         let cjk = self.first(auto, weight).or_else(|| self.any(weight, styled))?;
         let latin = self.first(latin, weight).unwrap_or_else(|| cjk.clone());
         Some((cjk, latin))
@@ -243,15 +268,15 @@ impl FontBook {
     }
 
     /// Name of a font with a glyph for this character (for characters missing from the body font).
-    pub fn fallback(&self, c: char) -> Option<String> {
+    pub fn fallback(&self, t: &Typeset, c: char) -> Option<String> {
         let mut map = self.fallback.lock().unwrap_or_else(|e| e.into_inner());
-        map.entry(c)
+        map.entry((t.index(), c))
             .or_insert_with(|| {
                 let has = |n: &str| {
                     self.get(n, 400).is_some_and(|l| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_char(c) && f.embedding().pdf))
                 };
-                if let Some(n) = FALLBACK.iter().find(|n| has(n)) {
-                    return Some(n.to_string());
+                if let Some(n) = t.fonts.fallback.iter().find(|n| has(n)) {
+                    return Some(n.clone());
                 }
                 self.sys.faces().find_map(|(names, f)| {
                     self.sys.with_face(&f, |face| face.has_char(c) && face.embedding().pdf).unwrap_or(false).then(|| names[0].clone())
@@ -268,7 +293,7 @@ impl FontBook {
                 if names[0].starts_with('@') || out.iter().any(|x| x.is(&names[0])) {
                     continue;
                 }
-                let Some((japanese, latin, math)) = self.sys.with_face(&f, |face| {
+                let Some((languages, latin, math)) = self.sys.with_face(&f, |face| {
                     let c = coverage(face);
                     (c.0, c.1, face.has_math())
                 }) else {
@@ -276,7 +301,7 @@ impl FontBook {
                 };
                 let name = names.iter().find(|n| !n.is_ascii()).unwrap_or(&names[0]).clone();
                 let added = self.added.as_ref().is_some_and(|d| f.path.starts_with(d));
-                out.push(Family { name, names, japanese, latin, math, added, path: f.path, index: f.index });
+                out.push(Family { name, names, languages, latin, math, added, path: f.path, index: f.index });
             }
             out.sort_by_key(|f| f.name.to_lowercase());
             out
@@ -298,9 +323,9 @@ impl FontBook {
     }
 }
 
-/// Whether it has Japanese characters, and whether it has alphanumerics.
-fn coverage(f: &pw_page::Face<'_>) -> (bool, bool) {
-    (['あ', 'ア', '日', '本', '語'].iter().all(|c| f.has_char(*c)), ['A', 'z', '0'].iter().all(|c| f.has_char(*c)))
+/// Which languages it can be used for, and whether it has alphanumerics.
+fn coverage(f: &pw_page::Face<'_>) -> (Languages, bool) {
+    (Languages::of(f), ['A', 'z', '0'].iter().all(|c| f.has_char(*c)))
 }
 
 #[cfg(all(test, windows))]
@@ -334,17 +359,18 @@ mod tests {
     #[test]
     fn finds_families_and_fallbacks() {
         let b = book();
-        let t = std::time::Instant::now();
+        let start = std::time::Instant::now();
+        let t = Typeset::of("ja");
         let n = b.families().len();
-        eprintln!("{n} 種類、{:?}", t.elapsed());
-        assert!(b.families().iter().any(|f| f.japanese));
+        eprintln!("{n} 種類、{:?}", start.elapsed());
+        assert!(b.families().iter().any(|f| f.covers(t)));
         assert!(b.math(&BaseFonts::default()).is_some());
         // If the one specified is not on this PC, it is the same as "Automatic"
         let missing = BaseFonts { body: Some("NoSuchFont".into()), ..Default::default() };
-        let auto = b.body(&BaseFonts::default(), 400).unwrap().0;
-        assert_eq!(b.body(&missing, 400).unwrap().0.font, auto.font);
+        let auto = b.body(t, &BaseFonts::default(), 400).unwrap().0;
+        assert_eq!(b.body(t, &missing, 400).unwrap().0.font, auto.font);
         // Mincho fonts have no Hangul, so it is found elsewhere
-        assert!(b.fallback('한').is_some());
-        assert_eq!(b.fallback('\u{10FFFD}'), None);
+        assert!(b.fallback(t, '한').is_some());
+        assert_eq!(b.fallback(t, '\u{10FFFD}'), None);
     }
 }

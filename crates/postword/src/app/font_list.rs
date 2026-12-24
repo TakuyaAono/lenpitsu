@@ -3,6 +3,7 @@
 
 use egui::{CornerRadius, Id, Key, Modifiers, Rect, Sense, Stroke, Ui, pos2, vec2};
 use pw_export::fonts::Family;
+use pw_export::typeset::Typeset;
 use pw_i18n::t;
 use pw_ui::{theme, widgets};
 
@@ -28,6 +29,11 @@ impl Row {
     pub fn font(f: &Family, note: String, on: bool) -> Self {
         Self { text: shown(f), note, on, value: Some(f.names[0].clone()), keys: f.names.clone() }
     }
+}
+
+/// What is shown on the right for a font without characters for the language of the document.
+pub(super) fn note(f: &Family, t: &Typeset) -> String {
+    if f.covers(t) { String::new() } else { t!("font-latin-only") }
 }
 
 /// A group with a heading.

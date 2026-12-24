@@ -9,6 +9,7 @@ use pw_model::{BlockKind, Document, MarkKind};
 use pw_page::Embedding;
 
 use crate::fonts::{FontBook, Loaded};
+use crate::typeset::Typeset;
 
 /// Location in the EPUB (next to the folder with the package document).
 pub(crate) const DIR: &str = "shared/fonts/";
@@ -66,8 +67,9 @@ fn used_chars(doc: &Document, book: &FontBook) -> BTreeMap<String, BTreeSet<char
         v.dedup();
         v
     };
-    let body = families(book.body(&doc.fonts, 400), &doc.fonts.body);
-    let heading = families(book.heading(&doc.fonts), &doc.fonts.heading);
+    let t = Typeset::of_doc(doc);
+    let body = families(book.body(t, &doc.fonts, 400), &doc.fonts.body);
+    let heading = families(book.heading(t, &doc.fonts), &doc.fonts.heading);
     let mut add = |names: &[String], chars: &mut dyn Iterator<Item = char>| {
         let chars: Vec<char> = chars.collect();
         for n in names {
@@ -110,7 +112,8 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
     let used = used_chars(doc, book);
     let mut names: BTreeSet<String> = doc.embed_fonts.iter().map(|n| canonical(book, n)).collect();
     // The alphanumeric font paired with "Automatic" is not listed, but embedded together
-    for f in [book.body(&doc.fonts, 400), book.heading(&doc.fonts)].into_iter().flatten() {
+    let t = Typeset::of_doc(doc);
+    for f in [book.body(t, &doc.fonts, 400), book.heading(t, &doc.fonts)].into_iter().flatten() {
         if names.contains(&f.0.font.family) {
             names.insert(f.1.font.family.clone());
         }

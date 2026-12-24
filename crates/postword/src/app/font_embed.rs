@@ -163,7 +163,7 @@ impl FontEmbed {
         let name = match &l.to {
             None => Some(l.used.name.clone()),
             Some(Some(n)) => Some(n.clone()),
-            Some(None) => font_use::auto_name(&l.used, &self.doc.fonts, book),
+            Some(None) => font_use::auto_name(&l.used, &self.doc, book),
         }
         .unwrap_or_default();
         let Some(f) = book.family(&name) else {
@@ -301,7 +301,7 @@ impl App {
                                 && *at == i
                             {
                                 let u = &e.lines[i].used;
-                                let s = font_use::targets(u, &e.doc.fonts, Some(""), &pw_export::fonts::book()).1;
+                                let s = font_use::targets(u, &e.doc, Some(""), &pw_export::fonts::book()).1;
                                 picked = list.popup(ui.ctx(), "pw-font-embed-list", button, &s, None).map(|o| (i, o));
                             }
                         }

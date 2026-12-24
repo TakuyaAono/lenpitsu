@@ -8,6 +8,7 @@ use std::time::Instant;
 
 use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, TextFormat, Ui};
+use pw_export::typeset::Typeset;
 use pw_i18n::t;
 use pw_core::{
     AiPolicy, DeleteGuard, Edit, EditKind, EditState, Proposal, ProposalQueue, ProposalStatus,
@@ -274,6 +275,7 @@ impl Ai {
     /// Call this when the document changed (marks proposals whose target a person edited as stale).
     pub fn refresh(&mut self, doc: &Document) {
         self.queue.refresh(doc);
+        DIFF_EXPAND.set(Typeset::of_doc(doc).diff_expand());
     }
 
     /// Applies an action from the panel or elsewhere to the document.
@@ -902,6 +904,12 @@ fn shown(s: &str) -> std::borrow::Cow<'_, str> {
     if s.contains("<ruby>") || s.contains('\\') { pw_model::shown_source(s).into() } else { s.into() }
 }
 
+thread_local! {
+    /// Number of characters for widening the diff to phrases. A window has one document, so [`Ai::refresh`]
+    /// matches it to the language of the document.
+    static DIFF_EXPAND: std::cell::Cell<usize> = const { std::cell::Cell::new(ja_diff::MAX_EXPAND) };
+}
+
 /// Shows a diff (deletions with a red strikethrough, additions with a green underline). Unchanged parts are
 /// shortened to 12 characters on each side. Diffs are remembered and reused (the screen is redrawn every
 /// frame, but the text of a proposal rarely changes).
@@ -914,7 +922,8 @@ pub fn cached_diff(old: &str, new: &str) -> std::rc::Rc<ja_diff::Diff> {
         static CACHE: RefCell<Cache> = RefCell::new(HashMap::new());
     }
     let mut h = std::collections::hash_map::DefaultHasher::new();
-    (old, new).hash(&mut h);
+    let expand = DIFF_EXPAND.get();
+    (old, new, expand).hash(&mut h);
     let key = h.finish();
     CACHE.with_borrow_mut(|c| {
         if let Some(d) = c.get(&key).and_then(|v| v.iter().find(|(o, n, _)| o == old && n == new)) {
@@ -924,7 +933,7 @@ pub fn cached_diff(old: &str, new: &str) -> std::rc::Rc<ja_diff::Diff> {
         if c.len() > 512 {
             c.clear();
         }
-        let d = std::rc::Rc::new(ja_diff::diff(old, new));
+        let d = std::rc::Rc::new(ja_diff::diff_by(old, new, expand));
         c.entry(key).or_default().push((old.to_string(), new.to_string(), d.clone()));
         d
     })

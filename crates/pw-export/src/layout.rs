@@ -21,28 +21,31 @@ use yokogumi as yk;
 
 use crate::fonts::{FontBook, Loaded};
 use crate::genko as gk;
+use crate::typeset::Typeset;
 
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.3.1",
-        Mode::Genko => "genko-grid 0.1.0+ruby+tab",
+        Mode::Yokogaki => "yokogumi 0.4.0",
+        Mode::Genko => "genko-grid 0.1.0+ruby+tab+lang",
     }
 }
 
 /// Base fonts used in the layout.
 pub(crate) struct Fonts {
     pub book: Arc<FontBook>,
+    pub typeset: &'static Typeset,
     pub body: (Arc<Loaded>, Arc<Loaded>),
     heading: (Arc<Loaded>, Arc<Loaded>),
     math: Option<Arc<Loaded>>,
 }
 
 pub(crate) fn fonts(doc: &Document) -> Result<Fonts, String> {
-    let book = crate::fonts::book();
+    let (book, typeset) = (crate::fonts::book(), Typeset::of_doc(doc));
     Ok(Fonts {
-        body: book.body(&doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
-        heading: book.heading(&doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        typeset,
+        body: book.body(typeset, &doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        heading: book.heading(typeset, &doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
         math: book.math(&doc.fonts),
         book,
     })
@@ -63,6 +66,7 @@ pub(crate) fn page_font(l: &Loaded, generic: &str) -> pw_page::Font {
 /// Registers the fonts used in the layout. The numbers in `yokogumi` and pw-page are the same.
 pub(crate) struct Registry {
     pub book: Arc<FontBook>,
+    typeset: &'static Typeset,
     set: yk::FontSet,
     pub page: Vec<pw_page::Font>,
     ids: HashMap<(PathBuf, u32), usize>,
@@ -73,8 +77,8 @@ pub(crate) struct Registry {
 }
 
 impl Registry {
-    pub fn new(book: Arc<FontBook>) -> Self {
-        Self { book, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), has: HashMap::new(), missing: String::new() }
+    pub fn new(book: Arc<FontBook>, typeset: &'static Typeset) -> Self {
+        Self { book, typeset, set: yk::FontSet::default(), page: Vec::new(), ids: HashMap::new(), has: HashMap::new(), missing: String::new() }
     }
 
     pub fn add(&mut self, l: &Loaded, generic: &str) -> usize {
@@ -93,14 +97,14 @@ impl Registry {
         *self.has.entry((id, c)).or_insert_with(|| page[id].face().is_some_and(|f| f.has_char(c)))
     }
 
-    /// Applies the font set on characters. If the font has no Japanese characters, Japanese text stays as it
-    /// was.
+    /// Applies the typeface given to characters. With a font that has no characters for the language of the
+    /// document, the Japanese (Chinese) characters stay as they were.
     pub fn apply(&mut self, base: yk::TextStyle, family: Option<&str>, bold: bool) -> yk::TextStyle {
         let weight = if bold { 700 } else { 400 };
         let mut st = base;
         if let Some(l) = family.and_then(|f| self.book.get(f, weight)) {
             let id = self.add(&l, "serif");
-            if l.japanese {
+            if l.covers(self.typeset) {
                 st.cjk_font = id;
             }
             if l.latin {
@@ -119,14 +123,19 @@ impl Registry {
         st
     }
 
+    /// Another font that has the character `c`.
+    pub fn other(&mut self, c: char) -> Option<usize> {
+        let l = self.book.fallback(self.typeset, c).and_then(|n| self.book.get(&n, 400))?;
+        Some(self.add(&l, "sans-serif"))
+    }
+
     /// The look for characters missing from the font of `st`. `None` if it has the character.
     pub fn rescue(&mut self, st: yk::TextStyle, c: char) -> Option<yk::TextStyle> {
         if c.is_ascii() || c.is_whitespace() || c.is_control() || is_invisible(c) || self.has(st.cjk_font, c) || self.has(st.latin_font, c) {
             return None;
         }
-        match self.book.fallback(c).and_then(|n| self.book.get(&n, 400)) {
-            Some(l) => {
-                let id = self.add(&l, "sans-serif");
+        match self.other(c) {
+            Some(id) => {
                 Some(yk::TextStyle { cjk_font: id, latin_font: id, ..st })
             }
             None => {
@@ -507,7 +516,7 @@ fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], 
 }
 
 /// List marks (numbered lists count from 1 over consecutive items of the same depth).
-fn markers(blocks: &[Block]) -> Vec<Option<String>> {
+fn markers(blocks: &[Block], t: &Typeset) -> Vec<Option<String>> {
     let mut counters: Vec<u32> = Vec::new();
     blocks
         .iter()
@@ -521,7 +530,7 @@ fn markers(blocks: &[Block]) -> Vec<Option<String>> {
                     Some(format!("{}.", counters[d]))
                 } else {
                     counters[d] = 0;
-                    Some(if d == 0 { "・".into() } else { "◦".into() })
+                    Some(Typeset::bullet(&t.paragraph.bullets_page, depth).to_string())
                 }
             }
             _ => {
@@ -580,7 +589,7 @@ fn flow(doc: &Document, paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
 }
 
 fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
-    let mut reg = Registry::new(f.book.clone());
+    let mut reg = Registry::new(f.book.clone(), f.typeset);
     let mincho = reg.add(&f.body.0, "serif");
     let mincho_p = reg.add(&f.body.1, "serif");
     let gothic = reg.add(&f.heading.0, "sans-serif");
@@ -617,7 +626,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         keep_with_next: true,
         ..body.clone()
     };
-    let marks = markers(doc.blocks());
+    let marks = markers(doc.blocks(), f.typeset);
     let measure = page_spec(doc.page_setup(), body_text).measure();
     let mut comp = Composer { fonts: f, reg, decos: Vec::new(), objects: Vec::new(), images: Vec::new() };
     let area = text_area(doc.page_setup(), body_text);
@@ -681,7 +690,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         .collect();
     let flow = flow(doc, paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
-    let opts = yk::Options::default();
+    let opts = f.typeset.options();
     let Composer { reg, decos, objects, images, .. } = comp;
     let set = reg.set;
     // Page numbers are 10pt whatever the size of the body text
@@ -716,7 +725,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                     let at = (o.x, o.baseline - h, *w, *h);
                     let small = yk::ParaStyle { text: yk::TextStyle { size: 8.0, ..body.text }, line_height: 12.0, ..nombre.clone() };
                     let data = &out.images[*i].data;
-                    let instead = if data.size().is_none() { hole_text(&set, data.name(), at, &small, &out.fonts) } else { Vec::new() };
+                    let instead = if data.size().is_none() { hole_text(&set, data.name(), at, &small, &out.fonts, &opts) } else { Vec::new() };
                     pg.items.push(pw_page::Item::Image { x: at.0, y: at.1, w: *w, h: *h, image: *i, instead });
                 }
             }
@@ -742,18 +751,18 @@ fn source_offset(from: &[(usize, usize)], at: usize) -> usize {
 
 /// Text shown in the frame of a picture that cannot be shown (a notice and the file name). Placed at the
 /// center of the frame.
-fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk::ParaStyle, fonts: &[pw_page::Font]) -> Vec<pw_page::GlyphRun> {
+fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk::ParaStyle, fonts: &[pw_page::Font], opts: &yk::Options) -> Vec<pw_page::GlyphRun> {
     let mut lines = Vec::new();
     for text in [pw_i18n::tr("picture-unshown"), name.to_string()] {
         let p = yk::Paragraph { id: None, text, spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
-        lines.extend(yk::layout_paragraph(set, &p, (at.2 - 8.0).max(style.text.size), &yk::Options::default()));
+        lines.extend(yk::layout_paragraph(set, &p, (at.2 - 8.0).max(style.text.size), opts));
     }
     let room = (at.3 / style.line_height) as usize;
     lines.truncate(room);
     let mut y = at.1 + (at.3 - lines.len() as f32 * style.line_height) / 2.0;
     let mut items = Vec::new();
     for l in &lines {
-        place_runs(yk::place_line(set, l, style, &yk::Options::default(), at.0 + (at.2 - l.width) / 2.0, y, false).runs, &[], fonts, &mut items);
+        place_runs(yk::place_line(set, l, style, opts, at.0 + (at.2 - l.width) / 2.0, y, false).runs, &[], fonts, &mut items);
         y += style.line_height;
     }
     items.into_iter().filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None }).collect()
@@ -761,7 +770,7 @@ fn hole_text(set: &yk::FontSet, name: &str, at: (f32, f32, f32, f32), style: &yk
 
 fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
     let setup = doc.grid_setup();
-    let spec = gk::grid_spec(setup);
+    let spec = gk::grid_spec(setup, f.typeset);
     let geo = gk::geometry(doc.page_setup(), setup);
     let per_page = u32::from(spec.lines_per_page.max(1));
     let font_pt = geo.auto_font_size_pt() as f32;
@@ -773,7 +782,7 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
         .iter()
         .enumerate()
         .map(|(i, b)| {
-            let g = gk::ParaGrid::new(b, &spec);
+            let g = gk::ParaGrid::new(b, &spec, f.typeset);
             let picked = g.cells.iter().map(|c| fonts.pick(&g, c)).collect();
             let first = gk::first_line(doc, i, lines, &spec);
             lines = first + g.lines;
@@ -844,7 +853,7 @@ mod tests {
             (BlockKind::Paragraph, "本文"),
             (BlockKind::ListItem { ordered: true, depth: 0 }, "また一"),
         ]);
-        let m = markers(d.blocks());
+        let m = markers(d.blocks(), Typeset::of("ja"));
         let m: Vec<Option<&str>> = m.iter().map(|s| s.as_deref()).collect();
         assert_eq!(m, [Some("1."), Some("◦"), Some("2."), None, Some("1.")]);
     }

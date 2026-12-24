@@ -1,0 +1,71 @@
+# Typesetting definition for Chinese (Simplified).
+language = "zh-Hans"
+shaping_language = "zh-Hans"
+
+[characters]
+open = "“‘《〈（［｛【〖〔「『"
+close = "”’》〉）］｝】〗〕」』"
+comma = "，、；："               # ；： are the same as commas, not middle dots (their glyphs sit to the left)
+stop = "。．"
+middle = "·・‧"                  # The correct interpunct is U+00B7
+exclam = "？！‼⁇⁈⁉"
+small_kana = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿー"
+no_start = "々〻ヽヾゝゞ‐–〜～％／"
+no_end = "￥＄￡／"
+inseparable = "—…―‥⸺"         # — is U+2014. A single one is a connector, so it cannot start a line
+
+[punctuation]
+exclam_space = true
+middle_any_width = true
+narrow_keeps_rules = true
+trim_open_at_line_start = true
+stop_shrinks_in_line = false
+pair_width = 2.0
+latin_apostrophe = true
+lone_slash = true
+
+[spacing]
+natural = 0.25
+minimum = 0.125
+maximum = 0.5
+
+[paragraph]
+tab = "　　"
+first_line_indent = 0.0
+keep_indent = true
+bullets_page = ["•", "◦"]
+bullets_editor = ["•", "○", "□"]
+
+[ruby]
+latin = "center"                 # Pinyin is centered on the base characters without character spacing
+
+[grid]
+hanging = "，。、．,."
+closing = "”’》〉）］｝】〗〕」』)]}"
+line_start = "；：？！·・‧～–％／々〻:;!?%/"
+small_kana = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿーｧｨｩｪｫｯｬｭｮｰ"
+line_end = "“‘《〈（［｛【〖〔「『￥＄￡／([{/"
+inseparable = "—…―‥"
+vertical_forms = { "—" = "︱", "“" = "﹃", "”" = "﹄", "‘" = "﹁", "’" = "﹂" }
+
+[fonts]
+coverage = "们这说国语东"
+serif = ["SimSun", "宋体", "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC"]
+serif_latin = ["Times New Roman", "Liberation Serif"]
+serif_words = ["宋", "Song", "Serif"]
+sans = ["Microsoft YaHei", "微软雅黑", "DengXian", "Noto Sans SC", "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", "SimHei"]
+sans_latin = []                  # If empty, the same font as sans
+sans_words = ["黑", "Hei", "Sans"]
+fallback = ["SimSun", "Microsoft YaHei", "SimSun-ExtB", "Yu Mincho", "Yu Gothic", "Segoe UI Symbol", "Segoe UI Emoji", "Malgun Gothic", "Microsoft JhengHei", "Segoe UI", "Cambria Math"]
+
+[output]
+editor_serif = '"SimSun", "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJK SC", "Songti SC", serif'
+editor_sans = '"Microsoft YaHei", "DengXian", "Noto Sans SC", "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", sans-serif'
+css_serif = '"Songti SC", "SimSun", "Noto Serif SC", "Source Han Serif SC", serif'
+css_sans = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", sans-serif'
+docx_east_asia = "zh-CN"
+docx_serif = "SimSun"
+docx_sans = "Microsoft YaHei"
+
+[diff]
+max_expand = 0                   # Chinese characters run on without a break, so widening would color unrelated characters

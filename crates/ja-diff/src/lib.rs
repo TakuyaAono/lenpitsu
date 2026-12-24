@@ -129,6 +129,12 @@ fn raw_hunks(old: &[&str], new: &[&str]) -> Vec<(Range<usize>, Range<usize>)> {
 
 /// Takes the diff of two texts and groups it to roughly phrase level for display.
 pub fn diff(old: &str, new: &str) -> Diff {
+    diff_by(old, new, MAX_EXPAND)
+}
+
+/// [`diff`] that widens by up to `max_expand` characters on each side. With 0, only the characters that
+/// changed.
+pub fn diff_by(old: &str, new: &str, max_expand: usize) -> Diff {
     let og: Vec<&str> = old.graphemes(true).collect();
     let ng: Vec<&str> = new.graphemes(true).collect();
     let raw = raw_hunks(&og, &ng);
@@ -151,7 +157,7 @@ pub fn diff(old: &str, new: &str) -> Diff {
         let first_changed = og.get(o.start).or_else(|| ng.get(n.start)).copied();
         let last_changed = if o.is_empty() { ng.get(n.end.wrapping_sub(1)) } else { og.get(o.end - 1) }.copied();
         let mut left = 0;
-        while left < MAX_EXPAND && left < same_before {
+        while left < max_expand && left < same_before {
             let a = og[o.start - left - 1];
             let b = if left == 0 { first_changed.unwrap_or("") } else { og[o.start - left] };
             if b.is_empty() || is_break(a, b) {
@@ -160,7 +166,7 @@ pub fn diff(old: &str, new: &str) -> Diff {
             left += 1;
         }
         let mut right = 0;
-        while right < MAX_EXPAND && right < same_after {
+        while right < max_expand && right < same_after {
             let a = if right == 0 { last_changed.unwrap_or("") } else { og[o.end + right - 1] };
             let b = og[o.end + right];
             if a.is_empty() || is_break(a, b) {

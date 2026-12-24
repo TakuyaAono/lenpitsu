@@ -47,8 +47,14 @@ fn document(want: usize) -> Document {
                 89..=94 => t.push(["、", "。", "「", "」", "（", "）", "・", "――", "……", "！"][rnd(10)].into()),
                 95 => t.extend(["12", "3", "A", "2026", "é", "がき\u{3099}", "𠮷", "①"][rnd(8)].chars().map(String::from)),
                 96 => t.push("\t".into()),
+                // Characters handled differently by language (checks that Japanese did not change when the
+                // definition for Chinese was added)
+                97 => t.extend(["don’t", "·", "—", "——", "：", "；", "‘", "’", "“", "”", "？", "！！", "和/或", "〜", "％", "\u{3000}"][rnd(16)].chars().map(String::from)),
                 _ => t.extend(["Lenpitsu", " office ", "AVATAR", "fi", "To"][rnd(5)].chars().map(String::from)),
             }
+        }
+        if i % 6 == 1 {
+            t.insert(0, ["「", "（", "\u{3000}", "\t", "“"][rnd(5)].into());
         }
         let text = t.concat();
         let len = pw_model::text::graphemes(&text).len();
@@ -103,6 +109,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         for (i, p) in made.pages.iter().enumerate() {
             println!("ページ {i} {}", digest(format!("{p:?}")));
         }
+        let docx = pw_export::docx::write(&doc, "計測").expect("docx");
+        println!("docx {} {}", docx.len(), digest(&docx));
         println!("出せない字 {} PDF {} {}", made.missing, pdf.len(), digest(&pdf));
         let mut z = zip::ZipArchive::new(std::io::Cursor::new(epub))?;
         for i in 0..z.len() {

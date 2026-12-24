@@ -3671,6 +3671,7 @@ dependencies = [
  "epub-multi",
  "frame-xhtml",
  "genko-grid",
+ "ja-diff",
  "math-core",
  "pw-i18n",
  "pw-image",
@@ -3681,6 +3682,7 @@ dependencies = [
  "serde_json",
  "sha2",
  "suushiki",
+ "toml",
  "yokogumi",
  "zip",
 ]
@@ -5962,7 +5964,7 @@ dependencies = [
 
 [[package]]
 name = "yokogumi"
-version = "0.3.1"
+version = "0.4.0"
 dependencies = [
  "harfrust 0.16.2",
  "skrifa 0.50.0",

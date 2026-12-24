@@ -60,26 +60,158 @@ impl Class {
 /// The character that marks the position of something in a line ([`crate::InlineObject`]).
 pub const OBJECT: char = '\u{FFFC}';
 
-const OPEN: &str = "「『（［｛〈《【〔〘〖‘“｟«";
-const CLOSE: &str = "」』）］｝〉》】〕〙〗’”｠»";
-const COMMA: &str = "、，";
-const STOP: &str = "。．";
-const MIDDLE: &str = "・：；";
-const EXCLAM: &str = "？！‼⁇⁈⁉";
-const SMALL_KANA: &str = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿー";
-const NO_START: &str = "ヽヾゝゞ々〻‐゠–〜～";
-const INSEPARABLE: &str = "―…‥";
-
-/// Whether the character is treated as Latin text (becomes part of a Latin word).
-pub fn is_latin_char(c: char) -> bool {
-    if c == ' ' || c == '\t' || c == OBJECT {
-        return false;
-    }
-    // Everything outside the ranges of full-width and Japanese characters is Latin text
-    let u = c as u32;
-    !(is_cjk_range(u) || OPEN.contains(c) || CLOSE.contains(c) || COMMA.contains(c) || STOP.contains(c))
+/// The typesetting rules that differ by language. `Default` is Japanese.
+#[derive(Debug, Clone, PartialEq)]
+pub struct Rules {
+    /// Language passed to shaping (BCP 47). In some fonts the same Chinese character has a different shape in
+    /// each language.
+    pub language: String,
+    // Character classes. Those written first have priority
+    pub open: String,
+    pub close: String,
+    pub comma: String,
+    pub stop: String,
+    pub middle: String,
+    pub exclam: String,
+    pub small_kana: String,
+    pub no_start: String,
+    /// Characters that cannot end a line (besides opening brackets). Characters also in `no_start` follow
+    /// both.
+    pub no_end: String,
+    pub inseparable: String,
+    /// Handles ？ and ！ as "half em + space after" too.
+    pub exclam_space: bool,
+    /// Places middle dots at the center of half an em whatever the width of the glyph (without space around).
+    pub middle_any_width: bool,
+    /// Punctuation that is not full width also follows kinsoku at the start and end of lines.
+    pub narrow_keeps_rules: bool,
+    /// Drops the space before an opening bracket at the start of a line.
+    pub trim_open_at_line_start: bool,
+    /// Tightens the space after a full stop in the middle of a line.
+    pub stop_shrinks_in_line: bool,
+    /// Width of a pair of inseparable characters (em). The glyphs are placed at its center. 0 keeps the
+    /// glyphs as they are.
+    pub pair_width: f32,
+    /// Makes a `’` between Latin letters part of an English word.
+    pub latin_apostrophe: bool,
+    /// No space around a `/` between Chinese characters, and it is not put at the start or end of a line.
+    pub lone_slash: bool,
+    /// Full-width spaces at the start of a line are not stretched by justification.
+    pub keep_indent: bool,
+    /// Between Japanese characters and Latin text (em). Natural amount, when shrunk, when stretched.
+    pub latin_space: [f32; 3],
+    /// Ruby of Latin letters only is centered on the base characters without character spacing, with a space
+    /// between it and the neighboring reading.
+    pub center_latin_ruby: bool,
 }
 
+impl Default for Rules {
+    fn default() -> Self {
+        Self {
+            language: "ja".into(),
+            open: "「『（［｛〈《【〔〘〖‘“｟«".into(),
+            close: "」』）］｝〉》】〕〙〗’”｠»".into(),
+            comma: "、，".into(),
+            stop: "。．".into(),
+            middle: "・：；".into(),
+            exclam: "？！‼⁇⁈⁉".into(),
+            small_kana: "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿー".into(),
+            no_start: "ヽヾゝゞ々〻‐゠–〜～".into(),
+            no_end: String::new(),
+            inseparable: "―…‥".into(),
+            exclam_space: false,
+            middle_any_width: false,
+            narrow_keeps_rules: false,
+            trim_open_at_line_start: false,
+            stop_shrinks_in_line: false,
+            pair_width: 0.0,
+            latin_apostrophe: false,
+            lone_slash: false,
+            keep_indent: false,
+            latin_space: [0.25, 0.125, 0.5],
+            center_latin_ruby: false,
+        }
+    }
+}
+
+/// The class of a character, and the kinsoku it has besides the class.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct Kind {
+    pub class: Class,
+    pub no_start: bool,
+    pub no_end: bool,
+}
+
+/// Full-width symbols written with numbers or characters (％ ／ and currencies).
+fn is_sign(c: char) -> bool {
+    matches!(c, '％' | '／' | '＄' | '￡' | '￥')
+}
+
+impl Rules {
+    /// Class of one character (the first code point of a grapheme). The caller joins Latin characters and
+    /// spaces into words.
+    pub fn classify(&self, c: char) -> Class {
+        if c == ' ' || c == '\t' {
+            Class::Space
+        } else if c == OBJECT {
+            Class::Object
+        } else if self.open.contains(c) {
+            Class::Open
+        } else if self.close.contains(c) {
+            Class::Close
+        } else if self.comma.contains(c) {
+            Class::Comma
+        } else if self.stop.contains(c) {
+            Class::Stop
+        } else if self.middle.contains(c) {
+            Class::Middle
+        } else if self.exclam.contains(c) {
+            // Same width and space as a comma, so handled in the same way
+            if self.exclam_space && matches!(c, '？' | '！') { Class::Comma } else { Class::Exclam }
+        } else if self.small_kana.contains(c) {
+            Class::SmallKana
+        } else if is_sign(c) && (self.no_start.contains(c) || self.no_end.contains(c)) {
+            // No space between it and a number
+            Class::FullSymbol
+        } else if self.no_start.contains(c) {
+            Class::NoStart
+        } else if self.inseparable.contains(c) {
+            Class::Inseparable
+        } else if !is_cjk_range(c as u32) {
+            Class::Latin
+        } else if c == '\u{3000}' || is_symbol(c as u32) {
+            Class::FullSymbol
+        } else {
+            Class::Ideographic
+        }
+    }
+
+    /// Classes of a run of characters. Those that depend on the characters around them are decided here.
+    pub(crate) fn kinds(&self, text: &[(usize, &str)]) -> Vec<Kind> {
+        let first = |i: usize| text.get(i).and_then(|g| g.1.chars().next());
+        let plain: Vec<Class> = (0..text.len()).map(|i| self.classify(first(i).unwrap_or(' '))).collect();
+        let class = |i: Option<usize>| i.and_then(|i| plain.get(i).copied());
+        (0..text.len())
+            .map(|i| {
+                let c = first(i).unwrap_or(' ');
+                let mut k = Kind { class: plain[i], no_start: self.no_start.contains(c), no_end: self.no_end.contains(c) };
+                let (before, after) = (class(i.checked_sub(1)), class(Some(i + 1)));
+                if self.latin_apostrophe && c == '’' && (before, after) == (Some(Class::Latin), Some(Class::Latin)) {
+                    k = Kind { class: Class::Latin, no_start: false, no_end: false };
+                } else if self.lone_slash && c == '/' && [before, after].iter().all(|x| x.is_some_and(Class::is_cjk_letter)) {
+                    k = Kind { class: Class::NoStart, no_start: true, no_end: true };
+                } else if self.pair_width > 0.0 && c == '—' && first(i + 1) != Some(c) && (i == 0 || first(i - 1) != Some(c)) {
+                    // A single one is a connecting mark
+                    k.class = Class::NoStart;
+                }
+                k
+            })
+            .collect()
+    }
+}
+
+/// Whether it is in the range of full-width or Japanese characters. Whatever is not in it is treated as
+/// Latin.
 fn is_cjk_range(u: u32) -> bool {
     matches!(u,
         0x1100..=0x11FF       // Hangul Jamo
@@ -104,40 +236,6 @@ fn is_cjk_range(u: u32) -> bool {
 
 fn is_symbol(u: u32) -> bool {
     matches!(u, 0x203B | 0x2190..=0x21FF | 0x2460..=0x24FF | 0x2500..=0x257F | 0x25A0..=0x27BF | 0x3012 | 0x3020)
-}
-
-/// Class of one character (the first code point of a grapheme). The caller joins Latin characters and spaces
-/// into words.
-pub fn classify(c: char) -> Class {
-    if c == ' ' || c == '\t' {
-        Class::Space
-    } else if c == OBJECT {
-        Class::Object
-    } else if OPEN.contains(c) {
-        Class::Open
-    } else if CLOSE.contains(c) {
-        Class::Close
-    } else if COMMA.contains(c) {
-        Class::Comma
-    } else if STOP.contains(c) {
-        Class::Stop
-    } else if MIDDLE.contains(c) {
-        Class::Middle
-    } else if EXCLAM.contains(c) {
-        Class::Exclam
-    } else if SMALL_KANA.contains(c) {
-        Class::SmallKana
-    } else if NO_START.contains(c) {
-        Class::NoStart
-    } else if INSEPARABLE.contains(c) {
-        Class::Inseparable
-    } else if is_latin_char(c) {
-        Class::Latin
-    } else if c == '\u{3000}' || is_symbol(c as u32) {
-        Class::FullSymbol
-    } else {
-        Class::Ideographic
-    }
 }
 
 /// Whether it must not start a line.

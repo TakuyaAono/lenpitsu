@@ -1,0 +1,72 @@
+# Typesetting definition for Japanese. Changing a value changes how Japanese looks.
+language = "ja"
+shaping_language = "ja"          # Language passed to shaping (harfrust)
+
+[characters]                     # Character classes of yokogumi (class.rs)
+open = "「『（［｛〈《【〔〘〖‘“｟«"
+close = "」』）］｝〉》】〕〙〗’”｠»"
+comma = "、，"
+stop = "。．"
+middle = "・：；"
+exclam = "？！‼⁇⁈⁉"
+small_kana = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿー"
+no_start = "ヽヾゝゞ々〻‐゠–〜～"
+no_end = ""
+inseparable = "―…‥"
+
+[punctuation]                    # Widths of punctuation and how it is tightened (lengths are relative to 1 character)
+exclam_space = false             # ？！ are also handled as "half em + space after"
+middle_any_width = false         # Middle dots that are not full width are also handled as "middle dots", and placed at the center of half an em
+narrow_keeps_rules = false       # Punctuation that is not full width also follows kinsoku at the start and end of lines
+trim_open_at_line_start = false  # Drops the space before an opening bracket at the start of a line
+stop_shrinks_in_line = false     # Tightens the space after a full stop in the middle of a line
+pair_width = 0.0                 # Width of a pair of inseparable characters. 0 keeps the glyph as it is
+latin_apostrophe = false         # Makes a ’ between Latin letters part of an English word
+lone_slash = false               # No space around a / between Chinese characters, and it is not put at the start or end of a line
+
+[spacing]                        # Between Chinese characters or kana and alphanumerics
+natural = 0.25
+minimum = 0.125
+maximum = 0.5
+
+[paragraph]
+tab = "　"                       # Characters put in when Tab is pressed in a paragraph
+first_line_indent = 0.0          # Automatic indent (not implemented yet. Only 0)
+keep_indent = false              # Full-width spaces at the start of a line are not stretched by justification
+bullets_page = ["・", "◦"]
+bullets_editor = ["・", "○", "□"]
+
+[ruby]
+latin = "spread"                 # Latin readings are also distributed by character spacing
+
+[grid]                           # Manuscript paper (kinsoku.rs of genko-grid)
+hanging = "、。，．,."
+closing = "」』）】〕〉》］｝〙〗’”)]}"
+line_start = "・：；！？ヽヾゝゞ々〻:;!?"
+small_kana = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿーｧｨｩｪｫｯｬｭｮｰ"
+line_end = "「『（【〔〈《［｛〘〖‘“([{"
+inseparable = "―…‥"
+vertical_forms = {}              # Characters drawn instead when there is no vert glyph
+
+[fonts]
+coverage = "あア日本語"          # A font that has all of these characters can be used for this language
+serif = ["BIZ UDMincho", "BIZ UDMincho Medium", "Yu Mincho", "游明朝", "MS Mincho", "Noto Serif JP", "IPAexMincho", "Hiragino Mincho ProN", "Noto Serif CJK JP"]
+serif_latin = ["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho"]
+serif_words = ["明朝", "Mincho", "Serif"]
+sans = ["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic", "Hiragino Sans", "Noto Sans CJK JP"]
+sans_latin = ["BIZ UDPGothic", "MS PGothic"]
+sans_words = ["ゴシック", "Gothic", "Sans"]
+fallback = ["Yu Mincho", "Yu Gothic", "MS Mincho", "Segoe UI Symbol", "Segoe UI Emoji", "Malgun Gothic", "Microsoft YaHei", "Microsoft JhengHei", "Segoe UI", "Cambria Math"]
+
+[output]
+# List of fonts for the writing view
+editor_serif = '"Yu Mincho", "游明朝", "Noto Serif JP", "MS Mincho", "Hiragino Mincho ProN", "Noto Serif CJK JP", serif'
+editor_sans = '"Yu Gothic", "游ゴシック", "Noto Sans JP", "Meiryo", sans-serif'
+css_serif = '"Yu Mincho", "游明朝", "Noto Serif JP", serif'
+css_sans = '"Yu Gothic", "游ゴシック", "Noto Sans JP", sans-serif'
+docx_east_asia = "ja-JP"
+docx_serif = "Yu Mincho"
+docx_sans = "Yu Gothic"
+
+[diff]
+max_expand = 8                   # Number of characters for widening the diff to phrases (MAX_EXPAND of ja-diff)

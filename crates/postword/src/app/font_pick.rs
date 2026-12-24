@@ -2,6 +2,7 @@
 
 use egui::{Rect, pos2, vec2};
 use pw_canvas::{Canvas, edit};
+use pw_export::typeset::Typeset;
 use pw_i18n::t;
 use pw_model::{BlockKind, Document, MarkKind};
 use pw_ui::ribbon::FontField;
@@ -70,8 +71,8 @@ impl App {
     /// The name, as shown on screen, of the font actually used as the base font.
     pub(super) fn base_font_name(&self, heading: bool) -> String {
         let book = pw_export::fonts::book();
-        let base = &self.session.doc().fonts;
-        let f = if heading { book.heading(base) } else { book.body(base, 400) };
+        let (base, t) = (&self.session.doc().fonts, Typeset::of_doc(self.session.doc()));
+        let f = if heading { book.heading(t, base) } else { book.body(t, base, 400) };
         f.map(|f| font_list::shown_name(&f.0.font.family)).unwrap_or_default()
     }
 
@@ -125,11 +126,9 @@ impl App {
             },
             Section { title: t!("font-section-used"), rows: self.used_font_rows(on) },
         ];
-        let book = pw_export::fonts::book();
-        let note = |f: &pw_export::fonts::Family| if f.japanese { String::new() } else { t!("font-latin-only") };
-        // Leave out symbol fonts that have neither Japanese nor alphanumerics
-        all.extend(font_list::sections(on, |f| f.japanese || f.latin, note));
-        drop(book);
+        let t = Typeset::of_doc(self.session.doc());
+        // Symbol fonts with no Japanese, Chinese or alphanumeric characters are not shown
+        all.extend(font_list::sections(on, |f| !f.languages.is_empty() || f.latin, |f| font_list::note(f, t)));
         let anchor = self.ribbon.font_field_rect().unwrap_or(Rect::from_min_size(pos2(10.0, 146.0), vec2(1.0, 1.0)));
         match list.popup(ctx, "pw-font-picker", anchor, &all, Some(&t!("font-add"))) {
             None => {

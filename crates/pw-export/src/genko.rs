@@ -12,6 +12,7 @@ use pw_model::{Block, Document, GridSetup, MarkKind, PageSetup};
 use yokogumi as yk;
 
 use crate::layout::{Fonts, Registry, fonts};
+use crate::typeset::Typeset;
 
 /// Length of 1 pt (mm).
 const PT_MM: f64 = 25.4 / 72.0;
@@ -40,15 +41,19 @@ pub fn max_margin(p: PageSetup) -> u16 {
 }
 
 /// Turns the grid settings into the form used for layout.
-pub fn grid_spec(g: GridSetup) -> GridSpec {
-    let kinsoku = if g.strict { KinsokuRules::strong() } else { KinsokuRules::default() };
-    GridSpec { chars_per_line: g.chars, lines_per_page: g.lines, burasage: g.hang, kinsoku }
+pub fn grid_spec(g: GridSetup, t: &Typeset) -> GridSpec {
+    GridSpec { kinsoku: t.kinsoku(g.strict), ..size_spec(g) }
+}
+
+/// Settings with only the numbers of the grid (for finding dimensions, which do not depend on the language).
+fn size_spec(g: GridSetup) -> GridSpec {
+    GridSpec { chars_per_line: g.chars, lines_per_page: g.lines, burasage: g.hang, kinsoku: KinsokuRules::default() }
 }
 
 /// A grid that fills the paper.
 fn fit(p: PageSetup, g: GridSetup) -> Geometry {
     let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
-    Geometry::fit(&grid_spec(g), paper, mm10(margin(p)), GAP)
+    Geometry::fit(&size_spec(g), paper, mm10(margin(p)), GAP)
 }
 
 /// The largest text that fits the paper (0.1 pt).
@@ -60,7 +65,7 @@ pub fn max_size(p: PageSetup, g: GridSetup) -> u16 {
 pub fn geometry(p: PageSetup, g: GridSetup) -> Geometry {
     let fit = fit(p, g);
     let cell = g.size.map(|s| f64::from(s) / 10.0 * CELL * PT_MM).filter(|c| *c < fit.cell_mm);
-    cell.map_or(fit, |c| Geometry::with_cell(&grid_spec(g), fit.paper, c, GAP))
+    cell.map_or(fit, |c| Geometry::with_cell(&size_spec(g), fit.paper, c, GAP))
 }
 
 /// Columns of the grid drawn in the sample (mm. x and y of the top left, width, height).
@@ -148,7 +153,8 @@ pub struct GridCell {
     /// for (for math, every cell points to the same one character).
     pub offset: usize,
     pub len: usize,
-    /// Characters set side by side in vertical text.
+    /// Characters set side by side in vertical text (the ’ in an English word is also placed with its
+    /// horizontal shape).
     pub tcy: bool,
 }
 
@@ -181,8 +187,13 @@ pub fn first_line(doc: &Document, i: usize, used: u32, spec: &GridSpec) -> u32 {
 }
 
 impl ParaGrid {
-    pub fn new(b: &Block, spec: &GridSpec) -> Self {
+    pub fn new(b: &Block, spec: &GridSpec, t: &Typeset) -> Self {
         let text = GridText::of(b);
+        // The ’ in an English word is not turned into a vertical quotation mark
+        let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
+        let in_word = |r: &Range<usize>| {
+            t.latin_apostrophe() && &text.text[r.clone()] == "’" && letter(text.text[..r.start].chars().next_back()) && letter(text.text[r.end..].chars().next())
+        };
         let para = genko_grid::Paragraph { text: text.text.clone(), tcy: text.tcy.clone() };
         let laid = genko_grid::layout(spec, &[para]);
         let mut cells = Vec::with_capacity(laid.placements.len());
@@ -203,6 +214,7 @@ impl ParaGrid {
             }
             let tcy = p.kind == UnitKind::Tcy;
             let len = if tcy { pw_model::text::grapheme_len(&p.text) } else { 1 };
+            let tcy = tcy || in_word(&p.bytes);
             cells.push(GridCell { line, slot: p.slot, place: p.position, bytes: p.bytes.clone(), offset, len, tcy });
         }
         Self { text, cells, lines: laid.line_count }
@@ -293,9 +305,9 @@ impl GridFonts {
     }
 
     pub(crate) fn with(f: &Fonts) -> Self {
-        let mut reg = Registry::new(f.book.clone());
+        let mut reg = Registry::new(f.book.clone(), f.typeset);
         let body = reg.add(&f.body.0, "serif");
-        Self { reg, body, shaper: pw_page::CellShaper::default() }
+        Self { reg, body, shaper: f.typeset.cell_shaper() }
     }
 
     /// Whether the list of available fonts is still the one it was made with (made again when fonts are
@@ -316,7 +328,11 @@ impl GridFonts {
         let base = yk::TextStyle { cjk_font: self.body, latin_font: self.body, size: 1.0 };
         let st = self.reg.apply(base, family, false);
         let st = self.reg.rescue(st, ch).unwrap_or(st);
-        if self.reg.has(st.cjk_font, ch) && !ch.is_ascii() { st.cjk_font } else { st.latin_font }
+        let id = if self.reg.has(st.cjk_font, ch) && !ch.is_ascii() { st.cjk_font } else { st.latin_font };
+        // If the font has neither glyphs for vertical writing nor substitute characters, draws with a font
+        // that has the substitute
+        let form = if c.tcy { None } else { self.shaper.missing_form(id, &self.reg.page[id], p.char(c)) };
+        form.and_then(|f| self.reg.other(f)).unwrap_or(id)
     }
 
     /// Fonts used by [`GridFonts::pick`] (in the order of their numbers).
