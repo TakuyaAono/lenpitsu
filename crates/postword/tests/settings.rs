@@ -271,6 +271,8 @@ fn type_number(h: &mut Harness<'static, App>, label: &str, text: &str) {
 #[test]
 fn lists_open_above_a_reopened_window() {
     let (_g, mut h) = harness();
+    // Outside Windows, the place for added fonts is not decided yet ("Add fonts" does not open without one)
+    h.state_mut().set_font_dir(Some(std::env::temp_dir().join(format!("pw-no-fonts-{}", std::process::id()))));
     let ctx = h.ctx.clone();
     let click = |h: &mut Harness<'static, App>, at: egui::Pos2| {
         h.hover_at(at);

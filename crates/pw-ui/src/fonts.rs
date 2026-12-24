@@ -28,7 +28,7 @@ pub const UI_FONT_CANDIDATES: &[&str] = &[
 /// here for those with different characters.
 pub fn first_candidates(lang: &str) -> &'static [&'static str] {
     if is_chinese(lang) {
-        return &["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "PingFang SC"];
+        return &["Microsoft YaHei UI", "Microsoft YaHei", "Noto Sans SC", "Noto Sans CJK SC", "PingFang SC", "Hiragino Sans GB", "Heiti SC"];
     }
     &["Segoe UI", "Arial", "Noto Sans"]
 }
@@ -76,7 +76,11 @@ const OTHER_CANDIDATES: &[&str] = &[
     "SimSun-ExtB",
     // Mac and Linux
     "PingFang SC",
+    // PingFang is sometimes not in the usual folders
+    "Hiragino Sans GB",
+    "Heiti SC",
     "PingFang TC",
+    "Heiti TC",
     "Apple SD Gothic Neo",
     "Noto Sans CJK SC",
     "Noto Sans SC",
