@@ -17,6 +17,11 @@ const MINCHO_P: &[&str] = &["BIZ UDPMincho", "BIZ UDPMincho Medium", "MS PMincho
 /// Candidates for Gothic (headings).
 const GOTHIC: &[&str] = &["BIZ UDGothic", "Yu Gothic", "游ゴシック", "MS Gothic", "Noto Sans JP", "IPAexGothic"];
 const GOTHIC_P: &[&str] = &["BIZ UDPGothic", "MS PGothic"];
+/// Words that tell Mincho from Gothic by name, for fonts not in the candidates above.
+const SERIF_WORDS: &[&str] = &["明朝", "Mincho", "Serif"];
+const SANS_WORDS: &[&str] = &["ゴシック", "Gothic", "Sans"];
+/// Candidates for Japanese, candidates for the Latin font that goes with it, and words for telling by name.
+type Style<'a> = (&'a [&'a str], &'a [&'a str], &'a [&'a str]);
 /// The order of search for characters missing from the body font (emoji, symbols, characters of other
 /// languages). If none of these has it, all fonts are searched.
 const FALLBACK: &[&str] = &[
@@ -101,11 +106,20 @@ pub struct FontBook {
 
 static BOOK: RwLock<Option<Arc<FontBook>>> = RwLock::new(None);
 static ADDED: RwLock<Option<PathBuf>> = RwLock::new(None);
+static ONLY: RwLock<Option<Vec<PathBuf>>> = RwLock::new(None);
 
 /// Sets the location of added fonts (at startup, and when fonts are added or removed). They are read again on
 /// the next use.
 pub fn set_added_dir(dir: Option<PathBuf>) {
     *ADDED.write().unwrap_or_else(|e| e.into_inner()) = dir;
+    *BOOK.write().unwrap_or_else(|e| e.into_inner()) = None;
+}
+
+/// Uses only these files instead of the fonts of this PC (for tests that try a PC with few fonts. Affects the
+/// whole process).
+#[doc(hidden)]
+pub fn use_only(files: Option<Vec<PathBuf>>) {
+    *ONLY.write().unwrap_or_else(|e| e.into_inner()) = files;
     *BOOK.write().unwrap_or_else(|e| e.into_inner()) = None;
 }
 
@@ -136,7 +150,10 @@ fn load() -> FontBook {
 }
 
 fn load_with(added: Option<PathBuf>) -> FontBook {
-    let mut sys = SystemFonts::load();
+    let mut sys = match &*ONLY.read().unwrap_or_else(|e| e.into_inner()) {
+        Some(files) => SystemFonts::from_files(files),
+        None => SystemFonts::load(),
+    };
     if let Some(d) = &added {
         sys.add_dir(d);
         // Fonts downloaded through Lenpitsu (with the license text next to them) take precedence over fonts
@@ -170,24 +187,46 @@ impl FontBook {
         names.iter().find_map(|n| self.get(n, weight))
     }
 
-    /// Body fonts (Japanese, Latin). If the one specified in the document is not on this PC or has no
-    /// Japanese characters, chosen by "Automatic".
+    /// Fonts of the body text (Japanese, Latin). If the font set in the document is not on this PC or has no
+    /// Japanese characters, "Automatic" chooses. Without Mincho it is replaced by Gothic, and without any
+    /// Japanese font by another font (`None` only when there is no usable font at all).
     pub fn body(&self, f: &BaseFonts, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        self.base(f.body.as_deref(), MINCHO, MINCHO_P, weight)
+        self.base(f.body.as_deref(), (MINCHO, MINCHO_P, SERIF_WORDS), (GOTHIC, GOTHIC_P, SANS_WORDS), weight)
+    }
+
+    /// Whether there is a Mincho font for the body text (one set in the document or one "Automatic" can
+    /// choose).
+    pub fn has_mincho(&self, f: &BaseFonts) -> bool {
+        let named = f.body.as_deref().and_then(|n| self.get(n, 400)).is_some_and(|l| l.japanese);
+        named || self.pair((MINCHO, MINCHO_P, SERIF_WORDS), 400).is_some()
     }
 
     /// Heading fonts.
     pub fn heading(&self, f: &BaseFonts) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        self.base(f.heading.as_deref(), GOTHIC, GOTHIC_P, 700)
+        self.base(f.heading.as_deref(), (GOTHIC, GOTHIC_P, SANS_WORDS), (MINCHO, MINCHO_P, SERIF_WORDS), 700)
     }
 
-    fn base(&self, name: Option<&str>, auto: &[&str], latin: &[&str], weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+    fn base(&self, name: Option<&str>, auto: Style<'_>, other: Style<'_>, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
         if let Some(l) = name.and_then(|n| self.get(n, weight)).filter(|l| l.japanese) {
             return Some((l.clone(), l));
         }
-        let cjk = self.first(auto, weight)?;
+        self.pair(auto, weight).or_else(|| self.pair(other, weight)).or_else(|| {
+            let l = self.any(weight, |f| f.japanese).or_else(|| self.first(FALLBACK, weight)).or_else(|| self.any(weight, |_| true))?;
+            Some((l.clone(), l))
+        })
+    }
+
+    /// From the candidates of this typeface. If none of those names exists, a Japanese font whose name shows
+    /// that it is of this typeface.
+    fn pair(&self, (auto, latin, words): Style<'_>, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        let styled = |f: &Family| f.japanese && f.names.iter().any(|n| words.iter().any(|w| n.contains(w)));
+        let cjk = self.first(auto, weight).or_else(|| self.any(weight, styled))?;
         let latin = self.first(latin, weight).unwrap_or_else(|| cjk.clone());
         Some((cjk, latin))
+    }
+
+    fn any(&self, weight: u16, ok: impl Fn(&Family) -> bool) -> Option<Arc<Loaded>> {
+        self.families().iter().filter(|f| ok(f)).find_map(|f| self.get(&f.names[0], weight).filter(|l| crate::embed::may_embed(l).pdf))
     }
 
     /// Math font.

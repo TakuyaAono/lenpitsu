@@ -611,8 +611,7 @@ export-not-epub = Cannot open it as EPUB: { $error }
 export-package-unreadable = Cannot read the package document: { $error }
 export-no-rendition = There is no rendition
 export-file-unreadable = Cannot read { $path }: { $error }
-export-no-mincho = No Mincho (serif) font for body text was found
-export-no-gothic = No Gothic (sans-serif) font for headings was found
+export-no-font = This PC has no font that can be used
 # Names of the two renditions written into the EPUB (a reader may show them when choosing one)
 rendition-layout = Author's layout
 rendition-reflow = Reflowable
@@ -925,6 +924,8 @@ font-replaced-body-and = { $count ->
 }
 font-notice = “{ $font }” is not on this PC, so the text is shown in { $used }. The document keeps its own setting.
 font-notice-open = Fonts in use…
+font-none-mincho = This PC has no Japanese Mincho (serif) font, so the text is shown in { $used }. You can still save and print.
+font-none-japanese = This PC has no Japanese font, so Japanese text will not appear in pages or PDF. Your document is still saved in full.
 doc-settings-fonts = Fonts
 doc-fonts-intro = Choose the main fonts for this document.
 doc-fonts-body = Body

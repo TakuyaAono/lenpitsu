@@ -1031,7 +1031,7 @@ impl App {
         let around = Around {
             waiting: self.ai.queue.pending_count(),
             reflow_only: self.reflow_only,
-            noticed: self.font_notice.is_some(),
+            noticed: self.font_notice.is_some() || self.tells_no_mincho(),
             active: !self.dialog_open() && !self.popup_open(),
         };
         let action = v.show(ui, self.session.doc(), &self.title, &around);

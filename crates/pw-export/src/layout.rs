@@ -42,8 +42,8 @@ struct Fonts {
 fn fonts(doc: &Document) -> Result<Fonts, String> {
     let book = crate::fonts::book();
     Ok(Fonts {
-        body: book.body(&doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-mincho"))?,
-        heading: book.heading(&doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-gothic"))?,
+        body: book.body(&doc.fonts, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        heading: book.heading(&doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
         math: book.math(&doc.fonts),
         book,
     })

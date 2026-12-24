@@ -19,6 +19,7 @@ impl App {
         if self.canvas_fonts.as_ref().is_some_and(|(b, f)| Arc::ptr_eq(b, &book) && f == base) {
             return;
         }
+        self.no_mincho = !book.has_mincho(base);
         let f = canvas_fonts(&book, base);
         self.canvas_fonts = Some((book, base.clone()));
         self.math_view.set_fonts(&f);

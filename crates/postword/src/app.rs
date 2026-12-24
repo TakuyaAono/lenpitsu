@@ -105,6 +105,10 @@ pub struct App {
     font_dir: Option<PathBuf>,
     /// Notice about fonts not on this PC.
     font_notice: Option<font_use::Used>,
+    /// Whether to tell that this PC has no Japanese Mincho font. Once closed, it is not shown until the next
+    /// start.
+    no_mincho: bool,
+    no_mincho_closed: bool,
     /// The font list open in the document settings (body, headings).
     doc_font_lists: [Option<font_list::FontList>; 2],
     /// The window for inserting and editing math.
@@ -250,6 +254,8 @@ impl App {
             font_classes: Default::default(),
             font_dir: fonts::added_dir(),
             font_notice: None,
+            no_mincho: false,
+            no_mincho_closed: false,
             doc_font_lists: [None, None],
             math: None,
             math_view: Default::default(),

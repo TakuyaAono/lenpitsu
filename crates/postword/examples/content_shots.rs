@@ -1,6 +1,7 @@
 //! Screenshots of text with math, furigana and character styles. No window is opened.
 //!
 //! `cargo run -p postword --example content_shots -- <output folder>` (default `out/content-shots`)
+//! With `--no-mincho`, looks like a PC without a Japanese Mincho font (uses only Gothic and English fonts).
 
 use egui::Vec2;
 use egui_kittest::Harness;
@@ -43,6 +44,12 @@ fn document() -> Document {
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/content-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
+    let no_mincho = std::env::args().any(|a| a == "--no-mincho");
+    if no_mincho {
+        let fonts = ["msgothic.ttc", "segoeui.ttf", "cambria.ttc"].map(|n| std::path::Path::new(r"C:\Windows\Fonts").join(n));
+        pw_export::fonts::use_only(Some(fonts.to_vec()));
+    }
+    let name = if no_mincho { "no-mincho" } else { "content" };
     for (lang, scale) in [("ja", 1.0), ("en", 1.0), ("ja", 1.5)] {
         postword::lang::set(lang);
         let mut app = App::new(document(), None);
@@ -56,7 +63,7 @@ fn main() {
             .wgpu()
             .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
         h.run_steps(4);
-        let p = dir.join(format!("m3-{lang}-content{}.png", if scale > 1.0 { "-150" } else { "" }));
+        let p = dir.join(format!("m3-{lang}-{name}{}.png", if scale > 1.0 { "-150" } else { "" }));
         h.render().expect("描画").save(&p).expect("PNG の保存");
         println!("{}", p.display());
     }

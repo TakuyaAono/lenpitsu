@@ -262,18 +262,30 @@ impl App {
         self.font_notice = used.into_iter().find(|u| u.missing && !u.name.is_empty());
     }
 
-    /// The notice above the text.
+    /// Whether the notice above the text says that there is no Japanese Mincho font.
+    pub(super) fn tells_no_mincho(&self) -> bool {
+        self.no_mincho && !self.no_mincho_closed
+    }
+
+    /// Notice above the text. Fonts of the document missing from this PC come first, and otherwise it tells
+    /// that there is no Japanese Mincho font.
     pub(super) fn font_notice_bar(&mut self, ui: &mut Ui) {
-        let Some(u) = &self.font_notice else { return };
-        let used = self.base_font_name(u.heading && !u.body);
-        let text = t!("font-notice", font = u.shown.as_str(), used = used);
+        let (text, go) = if let Some(u) = &self.font_notice {
+            let used = self.base_font_name(u.heading && !u.body);
+            (t!("font-notice", font = u.shown.as_str(), used = used), t!("font-notice-open"))
+        } else if self.tells_no_mincho() {
+            let japanese = pw_export::fonts::book().body(&self.session.doc().fonts, 400).is_some_and(|f| f.0.japanese);
+            let text = if japanese { t!("font-none-mincho", used = self.base_font_name(false)) } else { t!("font-none-japanese") };
+            (text, t!("font-add"))
+        } else {
+            return;
+        };
         let (mut open, mut close) = (false, false);
         egui::Panel::top("pw-font-notice")
             .frame(egui::Frame::new().fill(theme::WARN_TINT).inner_margin(egui::Margin::symmetric(12, 10)))
             .show(ui, |ui| {
                 theme::apply_dialog(ui.style_mut());
                 ui.horizontal(|ui| {
-                    let go = t!("font-notice-open");
                     let right = widgets::button_width(ui, ButtonKind::Normal, &go) + 56.0;
                     let w = (ui.available_width() - right).max(120.0);
                     ui.vertical(|ui| {
@@ -289,9 +301,12 @@ impl App {
                     close = widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked();
                 });
             });
-        if open {
+        if open && self.font_notice.is_some() {
             self.show_fonts(true);
+        } else if open {
+            self.open_font_get();
         } else if close {
+            self.no_mincho_closed |= self.font_notice.is_none();
             self.font_notice = None;
             self.canvas.focus();
         }
