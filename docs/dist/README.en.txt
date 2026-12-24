@@ -16,6 +16,15 @@ Getting started
    you accept them (this is the initial setting).
 
 
+No warranty
+-----------
+- Lenpitsu is a preview that is still in development. Keep a copy of any document that
+  matters to you before you use it
+- Lenpitsu is provided "as is", without warranty of any kind, and the author is not
+  liable for any damage arising from its use. See LICENSE.txt (MIT License) for the full
+  terms
+
+
 What it does not do yet
 -----------------------
 Footnotes, table of contents, columns, and changing themes or styles are
