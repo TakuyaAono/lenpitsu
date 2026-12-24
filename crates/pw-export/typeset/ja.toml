@@ -46,7 +46,7 @@ line_start = "・：；！？ヽヾゝゞ々〻:;!?"
 small_kana = "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿーｧｨｩｪｫｯｬｭｮｰ"
 line_end = "「『（【〔〈《［｛〘〖‘“([{"
 inseparable = "―…‥"
-vertical_forms = {}              # Characters drawn instead when there is no vert glyph
+vertical_forms = { "—" = "―" }   # Characters drawn instead when there is no vert glyph
 
 [fonts]
 coverage = "あア日本語"          # A font that has all of these characters can be used for this language

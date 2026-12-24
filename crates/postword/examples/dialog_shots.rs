@@ -1021,7 +1021,7 @@ fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         // For one-line paragraphs in a row. Also used to look at how dashes connect
         if name == "-genko-near" {
             blocks[2] = Block::new(id(2), BlockAttrs { break_before: true, ..BlockAttrs::new(BlockKind::Paragraph) }, "二――二");
-            blocks[3] = Block::new(id(3), BlockAttrs::new(BlockKind::Paragraph), "三――――三");
+            blocks[3] = Block::new(id(3), BlockAttrs::new(BlockKind::Paragraph), "三————三");
         }
         let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
         if genko {
@@ -1045,6 +1045,8 @@ fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         let to = |b: BlockId, o| Position::new(b, o);
         let select = match name {
             "-select" => Selection { anchor: to(id(1), 10), focus: to(id(3), 8) },
+            // Show as far as the dashes
+            "-genko-near" => Selection::caret(to(id(3), 6)),
             _ => Selection::caret(to(table.unwrap_or(id(2)), 0)),
         };
         h.state_mut().canvas_mut().set_selection(&doc, select);

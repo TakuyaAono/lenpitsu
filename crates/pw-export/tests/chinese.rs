@@ -130,3 +130,26 @@ fn docx_and_css_name_chinese_fonts() {
     let styles = read(&pw_export::docx::write(&doc("en", Mode::Yokogaki), "x").unwrap(), "word/styles.xml");
     assert!(styles.contains("w:val=\"en\" w:eastAsia=\"ja-JP\""));
 }
+
+/// "—" (U+2014) on Japanese manuscript paper is a vertical line even in a font without a vertical glyph for
+/// it (BIZ UD Mincho). The character is not replaced.
+#[test]
+fn em_dashes_stand_in_the_japanese_grid() {
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let b = m.new_block(BlockAttrs::new(BlockKind::Paragraph), "は――と——だ");
+    let mut d = Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap();
+    d.meta.language = "ja".into();
+    d.fonts.body = Some("BIZ UDMincho".into());
+    d.set_mode(Mode::Genko);
+    let l = pw_export::layout::layout(&d, "x").unwrap();
+    let cells: Vec<_> = l.pages[0].items.iter().filter_map(|i| if let pw_page::Item::Cell(c) = i { Some(c) } else { None }).collect();
+    assert_eq!(cells.iter().map(|c| c.text.as_str()).collect::<String>(), "は――と——だ");
+    assert_eq!(cells[4].run.glyphs[0].id, cells[1].run.glyphs[0].id, "「―」と同じ縦の字形");
+    assert_eq!(cells.iter().map(|c| c.stand_in).collect::<Vec<_>>(), [false, false, false, false, true, true, false]);
+    // Both are connected across the squares
+    assert_eq!(l.pages[0].items.iter().filter(|i| matches!(i, pw_page::Item::Rect { fill: Some(_), .. })).count(), 2);
+    // In EPUB it is drawn as a line, with the character to be copied laid over it in an invisible color
+    let page = read(&pw_export::save(&mut d, &Default::default()).unwrap(), "layout/page-0001.xhtml");
+    assert_eq!(page.lines().filter(|l| l.contains("color:transparent") && l.contains(">—<")).count(), 2);
+    assert_eq!(page.matches(">―<").count(), 2);
+}

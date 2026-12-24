@@ -139,16 +139,23 @@ pub fn to_frame_pages(doc: &Document, image: &dyn Fn(usize) -> Option<String>) -
             for item in &p.items {
                 match item {
                     Item::Glyphs(r) => run_texts(doc, r, &mut fp.items),
-                    Item::Cell(c) => fp.items.push(fx::Item::Cell(fx::Cell {
+                    Item::Cell(c) => {
+                        // Characters that a reader would show sideways are drawn as lines, with the character
+                        // to be copied laid over them in an invisible color
+                        if c.stand_in {
+                            run_paths(doc, &c.run, &mut fp.items);
+                        }
+                        fp.items.push(fx::Item::Cell(fx::Cell {
                         x: px(c.x),
                         y: px(c.y),
                         size: px(c.size),
                         font_size: px(c.run.size),
                         font: font_ref(&doc.fonts[c.run.font]),
-                        color: c.run.color.css(),
+                        color: if c.stand_in { "transparent".into() } else { c.run.color.css() },
                         text: c.text.clone(),
                         tcy: c.tcy,
-                    })),
+                        }));
+                    }
                     Item::Line { x1, y1, x2, y2, width, color } => fp.items.push(fx::Item::Path(fx::Path {
                         d: format!("M{} {}L{} {}", fx::num(px(*x1)), fx::num(px(*y1)), fx::num(px(*x2)), fx::num(px(*y2))),
                         fill: None,

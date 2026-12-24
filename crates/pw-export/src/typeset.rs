@@ -275,7 +275,8 @@ mod tests {
         assert_eq!(**ja.rules(), Rules::default());
         assert_eq!((ja.kinsoku(false), ja.kinsoku(true)), (KinsokuRules::default(), KinsokuRules::strong()));
         assert_eq!(ja.diff_expand(), ja_diff::MAX_EXPAND);
-        assert!(ja.grid.vertical_forms.is_empty());
+        // The Mincho and Gothic fonts of BIZ UD and MS have no vertical glyph for "—" (U+2014)
+        assert_eq!(ja.grid.vertical_forms, BTreeMap::from([('—', '―')]));
     }
 
     #[test]

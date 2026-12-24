@@ -159,8 +159,8 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         let mut links = Vec::new();
         for item in &page.items {
             match item {
-                Item::Glyphs(r) => write_run(&mut content, doc, &remappers, r, h),
-                Item::Cell(c) => write_run(&mut content, doc, &remappers, &c.run, h),
+                Item::Glyphs(r) => write_run(&mut content, doc, &remappers, &uses, r, h),
+                Item::Cell(c) => write_run(&mut content, doc, &remappers, &uses, &c.run, h),
                 Item::Line { x1, y1, x2, y2, width, color } => {
                     set_stroke(&mut content, *color);
                     content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
@@ -180,7 +180,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
                             content.rect(*x, h - y - ih, *w, *ih).stroke().restore_state();
                         }
                     }
-                    instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, r, h));
+                    instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, &uses, r, h));
                 }
                 Item::Link { x, y, w, h: lh, url } => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
                 Item::Rect { x, y, w, h: rh, stroke, fill } => {
@@ -340,13 +340,22 @@ fn set_stroke(c: &mut Content, color: Color) {
     c.set_stroke_rgb(f32::from(color.0) / 255.0, f32::from(color.1) / 255.0, f32::from(color.2) / 255.0);
 }
 
-fn write_run(content: &mut Content, doc: &Document, remappers: &[GlyphMap], run: &GlyphRun, h: f32) {
+fn write_run(content: &mut Content, doc: &Document, remappers: &[GlyphMap], uses: &[FontUse], run: &GlyphRun, h: f32) {
     if run.glyphs.is_empty() {
         return;
     }
     let Some(face) = doc.fonts[run.font].face() else { return };
     let remap = &remappers[run.font];
     let c = run.color;
+    // When two characters were drawn with the same glyph (vertical "―" and "—"), the original character is
+    // given here for the one that is not in the glyph table
+    let other = match run.glyphs.as_slice() {
+        [g] => uses[run.font].glyphs.get(&g.id).is_some_and(|t| !g.text.is_empty() && *t != g.text),
+        _ => false,
+    };
+    if other {
+        content.begin_marked_content_with_properties(Name(b"Span")).properties().actual_text(TextStr(&run.glyphs[0].text));
+    }
     content.begin_text();
     content.set_fill_rgb(f32::from(c.0) / 255.0, f32::from(c.1) / 255.0, f32::from(c.2) / 255.0);
     content.set_font(Name(format!("F{}", run.font).as_bytes()), run.size);
@@ -374,6 +383,9 @@ fn write_run(content: &mut Content, doc: &Document, remappers: &[GlyphMap], run:
     items.finish();
     pos.finish();
     content.end_text();
+    if other {
+        content.end_marked_content();
+    }
 }
 
 /// Link targets in PDF must be ASCII, so other characters become %XX.

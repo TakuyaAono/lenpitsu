@@ -191,7 +191,10 @@ pub struct Cell {
     pub size: f32,
     pub text: String,
     pub tcy: bool,
-    /// Glyphs for drawing (already replaced with vertical glyphs). XHTML uses `text`.
+    /// There was no vertical glyph, so it was drawn with the glyph of another character.
+    pub stand_in: bool,
+    /// Glyphs for drawing (already replaced with vertical glyphs). XHTML uses `text` (with `stand_in`, it
+    /// draws the glyphs too).
     pub run: GlyphRun,
 }
 
@@ -419,7 +422,8 @@ impl CellShaper {
         let language = self.language.as_ref();
         let form = self.forms.get(text).copied().filter(|c| !tcy && f.glyph(*c).is_some());
         let form = form.filter(|_| !f.has_vertical(text, language)).map(String::from);
-        place_cell(font_id, square, font_size, (text, tcy), (scale, ascent), f.shape(form.as_deref().unwrap_or(text), tcy, language))
+        let made = place_cell(font_id, square, font_size, (text, tcy), (scale, ascent), f.shape(form.as_deref().unwrap_or(text), tcy, language));
+        Cell { stand_in: form.is_some(), ..made }
     }
 }
 
@@ -444,6 +448,7 @@ fn place_cell(font_id: usize, square: (f32, f32, f32), font_size: f32, (text, tc
         size,
         text: text.to_string(),
         tcy,
+        stand_in: false,
         run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, bold: false, italic: false, glyphs },
     }
 }
