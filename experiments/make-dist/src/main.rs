@@ -1,18 +1,20 @@
 //! Makes the zip for distribution, for the OS it runs on (Windows x64, Linux x64, Mac with Apple silicon).
 //!
 //! `cargo run -p make-dist` (also makes the release build)
-//! `cargo run -p make-dist -- --licenses` (makes only the bundled license texts, without building)
+//! `cargo run -p make-dist -- --licenses` (makes only the list of third-party software and the bundled
+//! license texts, without building. Run it when the dependencies change, and commit
+//! `crates/postword/assets/third-party.json`)
 //!
 //! Puts a folder, a zip and the SHA-256 of the zip in `out/dist/`. Does not sign or publish.
 
-use std::collections::{BTreeMap, BTreeSet};
-use std::fmt::Write as _;
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
 use serde_json::Value;
 use sha2::{Digest, Sha256};
+
+mod licenses;
 
 /// Build target, and the name of the OS used in the name of the zip.
 #[cfg(all(windows, target_arch = "x86_64"))]
@@ -23,26 +25,6 @@ const TARGET: (&str, &str) = ("x86_64-unknown-linux-gnu", "linux-x64");
 const TARGET: (&str, &str) = ("aarch64-apple-darwin", "macos-arm64");
 const APP: &str = if cfg!(windows) { "lenpitsu.exe" } else { "lenpitsu" };
 const RELAY: &str = if cfg!(windows) { "lenpitsu-mcp.exe" } else { "lenpitsu-mcp" };
-/// The standard text of MIT (for crates without a license file).
-const MIT: &str = "\
-Permission is hereby granted, free of charge, to any person obtaining a copy
-of this software and associated documentation files (the \"Software\"), to deal
-in the Software without restriction, including without limitation the rights
-to use, copy, modify, merge, publish, distribute, sublicense, and/or sell
-copies of the Software, and to permit persons to whom the Software is
-furnished to do so, subject to the following conditions:
-
-The above copyright notice and this permission notice shall be included in all
-copies or substantial portions of the Software.
-
-THE SOFTWARE IS PROVIDED \"AS IS\", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR
-IMPLIED, INCLUDING BUT NOT LIMITED TO THE WARRANTIES OF MERCHANTABILITY,
-FITNESS FOR A PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT SHALL THE
-AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
-LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
-OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
-SOFTWARE.
-";
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Res<()> {
@@ -50,16 +32,18 @@ fn main() -> Res<()> {
     let dist = root.join("out").join("dist");
     std::fs::create_dir_all(&dist)?;
     let meta: Value = serde_json::from_slice(&cargo(&root, &["metadata", "--format-version", "1", "--locked"])?)?;
-    let (licenses, missing) = third_party(&root, &meta)?;
-    for m in &missing {
-        println!("注意: ライセンス文のファイルが入っていないクレート: {m}");
-    }
+    let list = licenses::collect(&root)?;
+    let os = TARGET.1.split('-').next().unwrap_or_default();
+    let notices = [("THIRD-PARTY-LICENSES.txt", licenses::text(&list, os)?.into_bytes()), (licenses::RUST, licenses::rust_library()?)];
     if std::env::args().any(|a| a == "--licenses") {
-        let p = dist.join("THIRD-PARTY-LICENSES.txt");
-        std::fs::write(&p, licenses)?;
-        println!("{}", p.display());
+        std::fs::write(root.join(licenses::JSON), licenses::json(&list)?)?;
+        for (name, data) in &notices {
+            std::fs::write(dist.join(name), data)?;
+        }
+        println!("{}（{} 件）", licenses::JSON, list.packages.len());
         return Ok(());
     }
+    licenses::check(&root, &list)?;
 
     println!("製品版をビルドします");
     let private = private_folders(&root)?;
@@ -92,11 +76,13 @@ fn main() -> Res<()> {
     for (from, to) in copies {
         std::fs::copy(root.join(from), dir.join(to)).map_err(|e| format!("{from}: {e}"))?;
     }
-    std::fs::write(dir.join("THIRD-PARTY-LICENSES.txt"), licenses)?;
+    for (name, data) in &notices {
+        std::fs::write(dir.join(name), data)?;
+    }
     // The extension for Claude Desktop, with the relay just built (the relay works only on Windows for now)
     let (relay, mcpb) = (dir.join(RELAY), dir.join("lenpitsu.mcpb"));
     if cfg!(windows) {
-        run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy()])?;
+        run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy(), &dir.to_string_lossy()])?;
     }
 
     let left = leaks(&dir, &private)?;
@@ -217,78 +203,6 @@ fn run(root: &Path, args: &[&str]) -> Res<()> {
 
 fn package<'a>(meta: &'a Value, name: &str) -> Option<&'a Value> {
     meta["packages"].as_array()?.iter().find(|p| p["name"] == name)
-}
-
-/// Lists the license texts of the external crates in the distributed exe, with identical texts grouped. The
-/// 2nd value is the crates without a license file.
-fn third_party(root: &Path, meta: &Value) -> Res<(String, Vec<String>)> {
-    // Leave out what is used only for building and testing, since it does not go into the exe
-    let tree = cargo(root, &["tree", "--locked", "-p", "postword", "-p", "postword-mcp", "-e", "normal", "--target", TARGET.0, "--prefix", "none", "-f", "{p}"])?;
-    let used: BTreeSet<(String, String)> = String::from_utf8(tree)?
-        .lines()
-        .filter_map(|l| {
-            let mut w = l.split_whitespace();
-            Some((w.next()?.to_string(), w.next()?.trim_start_matches('v').to_string()))
-        })
-        .collect();
-    let mut texts: BTreeMap<String, Vec<String>> = BTreeMap::new();
-    let mut list = String::new();
-    let mut missing = Vec::new();
-    for p in meta["packages"].as_array().ok_or("packages がない")? {
-        let get = |k: &str| p[k].as_str().unwrap_or_default().to_string();
-        let (name, version) = (get("name"), get("version"));
-        // Those without a source are the crates of this repository
-        if p["source"].is_null() || !used.contains(&(name.clone(), version.clone())) {
-            continue;
-        }
-        let title = format!("{name} {version}");
-        writeln!(list, "{title}  [{}]  {}", get("license"), get("repository"))?;
-        let dir = PathBuf::from(get("manifest_path")).parent().ok_or("manifest_path")?.to_path_buf();
-        let found = license_files(&dir)?;
-        if found.is_empty() {
-            let authors: Vec<&str> = p["authors"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
-            missing.push(format!("{title} [{}] {}", get("license"), authors.join(", ")));
-        }
-        for f in found {
-            let text = String::from_utf8_lossy(&std::fs::read(&f)?).replace("\r\n", "\n");
-            texts.entry(text.trim().to_string()).or_default().push(title.clone());
-        }
-    }
-    let line = "=".repeat(78);
-    let mut out = format!(
-        "Third-party software in Lenpitsu\n\nLenpitsu itself is under the MIT License (LICENSE.txt). It contains the open source\nsoftware listed here, and parts of the Rust standard library (MIT OR Apache-2.0,\nhttps://github.com/rust-lang/rust). The license texts follow the list.\n\n{list}"
-    );
-    if !missing.is_empty() {
-        write!(out, "\nThese packages do not contain a license file. Their license and authors are:\n\n")?;
-        for m in &missing {
-            writeln!(out, "{m}")?;
-        }
-        // The full text of Apache-2.0 is included below for other crates. BSL-1.0 does not require its text
-        // when only executables are distributed
-        write!(out, "\nFor those under MIT, this text applies (copyright: the authors above). The Apache\nLicense 2.0 is below.\n\n{MIT}")?;
-    }
-    for (text, names) in &texts {
-        write!(out, "\n{line}\n{}\n{line}\n\n{text}\n", names.join(", "))?;
-    }
-    Ok((out.replace('\n', "\r\n"), missing))
-}
-
-fn license_files(dir: &Path) -> Res<Vec<PathBuf>> {
-    let hit = |p: &Path| {
-        let n = p.file_name().unwrap_or_default().to_string_lossy().to_ascii_uppercase();
-        ["LICENSE", "LICENCE", "COPYING", "COPYRIGHT", "NOTICE", "UNLICENSE"].iter().any(|k| n.starts_with(k))
-    };
-    let mut v = Vec::new();
-    for e in std::fs::read_dir(dir)? {
-        let p = e?.path();
-        if p.is_dir() && hit(&p) {
-            v.extend(std::fs::read_dir(&p)?.flatten().map(|e| e.path()).filter(|p| p.is_file()));
-        } else if p.is_file() && hit(&p) {
-            v.push(p);
-        }
-    }
-    v.sort();
-    Ok(v)
 }
 
 /// Zips a folder (the zip contains the single folder `top`).

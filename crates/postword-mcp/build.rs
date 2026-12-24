@@ -11,7 +11,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             .set("FileDescription", "Lenpitsu (連筆) MCP relay")
             .set("OriginalFilename", "lenpitsu-mcp.exe")
             .set("InternalName", "lenpitsu-mcp.exe")
-            .set("LegalCopyright", "MIT License")
+            .set("LegalCopyright", "Copyright (c) 2026 TakuyaAono. MIT License")
             .compile()?;
     }
     Ok(())

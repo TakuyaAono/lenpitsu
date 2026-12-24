@@ -46,6 +46,8 @@ lenpitsu.mcpb             Extension for Claude Desktop. Not needed if you use Co
 languages\                How to add a display language, with the English file as a sample
 LICENSE.txt               License of Lenpitsu
 THIRD-PARTY-LICENSES.txt  Licenses of other software contained in Lenpitsu
+RUST-LIBRARY-LICENSES.html
+                          Licenses of the Rust standard library
 
 
 Removing Lenpitsu

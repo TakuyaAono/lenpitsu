@@ -45,6 +45,8 @@ lenpitsu.mcpb             Claude Desktop の拡張機能。「つなぐ」を使
 languages\                画面の言語を足すための説明と、英語の見本
 LICENSE.txt               連筆のライセンス
 THIRD-PARTY-LICENSES.txt  連筆に含まれるほかのソフトウェアのライセンス
+RUST-LIBRARY-LICENSES.html
+                          Rust の標準ライブラリのライセンス
 
 
 やめるとき

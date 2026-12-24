@@ -20,6 +20,10 @@ allow = [
     "Unicode-3.0",
     "CC0-1.0",
 ]
+# Also checks what only the tests and development tools use
+include-dev = true
+# Used only by the tests (egui_kittest), and not part of the distribution
+exceptions = [{ allow = ["MPL-2.0"], crate = "colored" }]
 
 [bans]
 multiple-versions = "allow"

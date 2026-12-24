@@ -48,7 +48,7 @@ en = "Restart My App to use it."
 
 Claude Desktop can be connected with just the "Connect" button. The extension is another way, for people who do not want their settings file rewritten and so on. **Use only one of the two** (with both, the same tools are listed twice).
 
-To make it: `cargo run -p postword-mcp --example make_mcpb`. This also makes the release build of the relay and produces `out/lenpitsu.mcpb`.
+To make it: `cargo run -p postword-mcp --example make_mcpb`. This also makes the release build of the relay and produces `out/lenpitsu.mcpb`. The license texts of Lenpitsu and of the third-party software inside are included too.
 
 To install it:
 
