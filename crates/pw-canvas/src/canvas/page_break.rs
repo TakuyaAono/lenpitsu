@@ -112,6 +112,8 @@ impl Canvas {
         ui.ctx().accesskit_node_builder(node, |n| {
             n.set_role(accesskit::Role::Splitter);
             n.set_label(pw_i18n::tr("page-break"));
+            // Labels that cannot be clicked (proposals) report their place too
+            n.set_bounds(accesskit::Rect { x0: at.left().into(), y0: at.top().into(), x1: at.right().into(), y1: at.bottom().into() });
         });
         if resp.clicked() {
             self.picked_break = Some(id.clone());
@@ -181,15 +183,25 @@ impl Canvas {
         }
     }
 
-    /// Tag on manuscript paper. `square` is the top cell of the first line, and `beside` is true when there
-    /// is another tag (it is placed to the right). Screen coordinates.
-    pub(super) fn paint_break_tag(&mut self, ui: &mut Ui, id: &BlockId, square: Rect, beside: bool, look: Look) {
+    /// A label on manuscript paper. `square` is the topmost square of the first line; `beside` is true when
+    /// there is another label (place it to the right of that one). `taken` is where labels already are (if
+    /// they would overlap, this one is moved right or up). Screen coordinates.
+    pub(super) fn paint_break_tag(&mut self, ui: &mut Ui, id: &BlockId, square: Rect, beside: bool, look: Look, taken: &mut Vec<Rect>) {
         let painter = ui.painter_at(ui.clip_rect());
         let label = look.label(ui, 11.0);
         let size = label.size() + vec2(8.0, 3.0);
-        let bottom = square.top() - 3.0;
-        let left = if beside { square.right() + square.width() / 4.0 } else { square.center().x - size.x / 2.0 };
-        let at = Rect::from_min_size(pos2(left, bottom - size.y), size);
+        let mut bottom = square.top() - 3.0;
+        let mut left = if beside { square.right() + square.width() / 4.0 } else { square.center().x - size.x / 2.0 };
+        let place = |left: f32, bottom: f32| Rect::from_min_size(pos2(left, bottom - size.y), size);
+        // To the right if it only slightly covers the label on the left, otherwise up
+        if let Some(t) = taken.iter().find(|t| t.intersects(place(left, bottom)) && t.right() + 3.0 - left < size.x / 2.0) {
+            left = t.right() + 3.0;
+        }
+        while let Some(t) = taken.iter().find(|t| t.intersects(place(left, bottom))) {
+            bottom = t.top() - 3.0;
+        }
+        let at = place(left, bottom);
+        taken.push(at);
         self.break_part(ui, id, at.expand(2.0), look);
         painter.rect_filled(at, 3.0, look.fill().unwrap_or(PAPER));
         let line = Stroke::new(1.0, look.line().color);

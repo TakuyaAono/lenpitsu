@@ -341,6 +341,13 @@ impl GridFonts {
         form.and_then(|f| self.reg.other(f)).unwrap_or(id)
     }
 
+    /// If squares placed one after the other (`lower` right after `upper`) are dashes, the rectangle that
+    /// fills the gap between them (x, y of the top left, width and height).
+    pub fn dash_link(&self, upper: &pw_page::Cell, lower: &pw_page::Cell) -> Option<[f32; 4]> {
+        let next = (upper.x - lower.x).abs() < 0.01 && lower.y > upper.y && lower.y < upper.y + upper.size * 1.05;
+        if next { pw_page::dash_link(&self.reg.page[upper.run.font], upper, lower) } else { None }
+    }
+
     /// Fonts used by [`GridFonts::pick`] (in the order of their numbers).
     pub fn fonts(&self) -> &[pw_page::Font] {
         &self.reg.page

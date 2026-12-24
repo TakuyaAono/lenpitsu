@@ -55,6 +55,32 @@ fn shapes_and_justifies() {
     }
 }
 
+/// A dash set two characters wide is one connected line even in a font that leaves a gap between the lines
+/// (SimSun).
+#[test]
+fn dashes_of_a_pair_touch() {
+    use skrifa::MetadataProvider;
+    let path = "C:/Windows/Fonts/simsun.ttc";
+    let Ok(data) = std::fs::read(path) else { return may_skip(path) };
+    let mut fonts = FontSet::default();
+    fonts.add(Font::new(Arc::new(data.clone()), 0).unwrap());
+    let para = Paragraph { id: None, text: "他——走了……".into(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style() };
+    let mut gaps = Vec::new();
+    for pair_width in [0.0, 2.0] {
+        let rules = yokogumi::Rules { inseparable: "—…".into(), pair_width, ..Default::default() };
+        let l = &layout_paragraph(&fonts, &para, 500.0, &Options { rules: Arc::new(rules), ..Options::default() })[0];
+        assert!((l.width - 70.0).abs() < 0.01, "全体の幅は変わらない {}", l.width);
+        let face = skrifa::FontRef::from_index(&data, 0).unwrap();
+        let m = face.glyph_metrics(skrifa::instance::Size::new(10.0), skrifa::instance::LocationRef::default());
+        let g: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).filter(|g| g.text == "—").collect();
+        let ink = |i: usize| m.bounds(u32::from(g[i].id).into()).map(|b| (g[i].x + b.x_min, g[i].x + b.x_max)).unwrap();
+        gaps.push(ink(1).0 - ink(0).1);
+        let middle = (ink(0).0 + ink(1).1) / 2.0;
+        assert!((middle - 20.0).abs() < 0.1, "2 字分の中央 {middle}");
+    }
+    assert!(gaps[0] > 0.3 && (-0.3..0.0).contains(&gaps[1]), "{gaps:?}");
+}
+
 #[test]
 fn group_ruby_is_centered() {
     let Some(fonts) = font() else { return };

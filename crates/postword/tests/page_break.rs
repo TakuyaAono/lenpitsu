@@ -256,6 +256,27 @@ fn not_in_the_page_view() {
     assert_eq!(all(&h), "一");
 }
 
+/// On manuscript paper the labels do not overlap even when one-line paragraphs follow one another.
+#[test]
+fn tags_do_not_overlap() {
+    let mut h = open(vec![text("a", "一"), broken(text("b", "二")), text("c", "三")], Some((10, 5)));
+    {
+        let (session, ai) = h.state_mut().session_and_ai();
+        let rev = session.doc().rev();
+        let id = |s: &str| BlockId::new(s).unwrap();
+        let edits = vec![Edit::page_break(id("c"), true)];
+        ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, edits, "", "", 0).expect("提案");
+    }
+    h.run_steps(5);
+    // The clickable area extends 2 beyond the label on each side
+    let mut tags: Vec<_> = h.query_all_by_role_and_label(Role::Splitter, "改ページ").map(|n| n.rect().shrink(2.0)).collect();
+    assert_eq!(tags.len(), 2);
+    tags.push(h.get_by_role_and_label(Role::Button, &pw_i18n::t!("sheet-suggestion", n = 1)).rect().shrink(2.0));
+    for (i, a) in tags.iter().enumerate() {
+        assert!(tags[i + 1..].iter().all(|b| !a.intersects(*b)), "{tags:?}");
+    }
+}
+
 /// AI proposals: shows the band or tag, and accepting adds or removes the page break. The panel does not
 /// offer to edit it.
 #[test]

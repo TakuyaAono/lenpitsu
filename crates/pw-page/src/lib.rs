@@ -99,6 +99,12 @@ impl<'a> Face<'a> {
         self.font.outline_glyphs().get(GlyphId::from(id)).is_some_and(|g| g.draw(settings, pen).is_ok())
     }
 
+    /// The extent of the ink of a glyph (left, bottom, right, top; in font units, up from the baseline is
+    /// positive).
+    fn ink(&self, id: u16) -> Option<[f32; 4]> {
+        self.glyphs.bounds(GlyphId::from(id)).map(|b| [b.x_min, b.y_min, b.x_max, b.y_max])
+    }
+
     /// Whether the outlines are CFF (TrueType otherwise).
     pub(crate) fn is_cff(&self) -> bool {
         self.font.cff().is_ok()
@@ -316,6 +322,30 @@ struct CellFont {
     shaped: [HashMap<String, Vec<Shaped>>; 2],
 }
 
+/// Characters that should look like one line across squares (dashes).
+const DASHES: [&str; 3] = ["—", "―", "⸺"];
+
+/// The rectangle that fills the gap between the lines of two identical dashes set one below the other (x, y
+/// of the top left, width and height). `None` if they are not to be connected or already are. The square of
+/// `lower` must be right below that of `upper`. `font` is the font both share.
+pub fn dash_link(font: &Font, upper: &Cell, lower: &Cell) -> Option<[f32; 4]> {
+    if upper.text != lower.text || upper.run.font != lower.run.font || upper.tcy || lower.tcy || !DASHES.contains(&upper.text.as_str()) {
+        return None;
+    }
+    let face = font.face()?;
+    let ink = |c: &Cell| {
+        let [g] = c.run.glyphs.as_slice() else { return None };
+        let s = c.run.size / face.units_per_em();
+        let [l, b, r, t] = face.ink(g.id)?.map(|v| v * s);
+        // Cannot be connected if there is only a horizontal glyph
+        (t - b > r - l).then_some((g.x + l, r - l, c.run.baseline - t, c.run.baseline - b))
+    };
+    let ((x, w, _, end), (_, _, start, _)) = (ink(upper)?, ink(lower)?);
+    // Overlap a little above and below so that the seam does not show
+    let over = upper.run.size * 0.03;
+    (start > end - over).then_some([x, end - over, w, start - end + over * 2.0])
+}
+
 impl CellFont {
     fn new(font: &Font) -> Self {
         let face = font.face().expect("フォントを読めない");
@@ -444,6 +474,24 @@ mod tests {
         assert_eq!(quote.id, font.face().unwrap().glyph('﹃'));
         assert_eq!(quote.text, "“");
         assert_eq!((s.missing_form(0, &font, "“"), s.missing_form(0, &font, "字")), (None, Some('\u{10FFFD}')));
+    }
+
+    /// Dashes that follow one another vertically are connected between the squares with a line of the same
+    /// thickness.
+    #[test]
+    fn dashes_are_linked_over_cells() {
+        for path in ["yumin.ttf", "BIZ-UDMinchoM.ttc", "simsun.ttc"] {
+            let Ok(data) = std::fs::read(format!("C:/Windows/Fonts/{path}")) else { return may_skip(path) };
+            let font = Font { data: Arc::new(data), index: 0, family: "x".into(), weight: 400, generic: None, outline_in_xhtml: false };
+            let mut s = CellShaper::default();
+            let mut at = |y: f32, text: &str| s.cell(0, &font, (10.0, y, 20.0), 16.0, text, false);
+            let (a, b) = (at(0.0, "―"), at(20.0, "―"));
+            let [x, y, w, h] = dash_link(&font, &a, &b).unwrap();
+            assert!((x + w / 2.0 - 20.0).abs() < 0.3 && w > 0.4 && w < 1.5, "{path}: 列の中央で、線と同じ太さ {x} {w}");
+            assert!((y + h / 2.0 - 20.0).abs() < 1.0 && h > 4.0, "{path}: マスの境目をふさぐ {y} {h}");
+            assert_eq!(dash_link(&font, &a, &at(20.0, "一")), None);
+            assert_eq!(dash_link(&font, &at(0.0, "…"), &at(20.0, "…")), None);
+        }
     }
 
     /// Reusing the results for characters already looked up gives the same as looking them up every time

@@ -1000,7 +1000,7 @@ fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use egui::accesskit::Role;
     use pw_model::{BlockAttrs, BlockId, BlockKind, Block, Document, GridSetup, IdGen, Mode, Position, Selection, table_blocks};
     let id = |i: usize| BlockId::new(format!("b{i}")).unwrap();
-    for name in ["", "-picked", "-select", "-ai", "-table", "-small", "-genko", "-genko-picked", "-genko-ai", "-genko-table"] {
+    for name in ["", "-picked", "-select", "-ai", "-table", "-small", "-genko", "-genko-picked", "-genko-ai", "-genko-table", "-genko-near"] {
         let genko = name.starts_with("-genko");
         let mut blocks: Vec<Block> = library_texts(lang == "ja")
             .iter()
@@ -1017,6 +1017,11 @@ fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             blocks.splice(2..2, cells);
         } else {
             blocks[2].attrs.break_before = true;
+        }
+        // For one-line paragraphs in a row. Also used to look at how dashes connect
+        if name == "-genko-near" {
+            blocks[2] = Block::new(id(2), BlockAttrs { break_before: true, ..BlockAttrs::new(BlockKind::Paragraph) }, "二――二");
+            blocks[3] = Block::new(id(3), BlockAttrs::new(BlockKind::Paragraph), "三――――三");
         }
         let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
         if genko {
@@ -1054,6 +1059,11 @@ fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
                 h.run_steps(4);
                 h.state_mut().canvas_mut().open_card_at(&id(2));
             }
+        }
+        if name == "-genko-near" {
+            let (session, ai) = h.state_mut().session_and_ai();
+            let rev = session.doc().rev();
+            ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![Edit::page_break(id(3), true)], "", "", 0).expect("提案");
         }
         h.run_steps(6);
         if name.ends_with("-picked") || name == "-small" {

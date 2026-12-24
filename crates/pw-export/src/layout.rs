@@ -27,7 +27,7 @@ use crate::typeset::Typeset;
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
         Mode::Yokogaki => "yokogumi 0.4.0",
-        Mode::Genko => "genko-grid 0.1.0+ruby+tab+lang",
+        Mode::Genko => "genko-grid 0.1.0+ruby+tab+lang+dash",
     }
 }
 
@@ -821,12 +821,18 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
             if !cells.is_empty() {
                 pg.block_ids.push(doc.blocks()[i].id.to_string());
             }
+            let mut last: Option<pw_page::Cell> = None;
             for at in cells {
                 let cell = &g.cells[at];
                 let (x, y) = gk::cell_origin(&geo, first + cell.line, cell);
                 let (x, y) = (gk::pt(x), gk::pt(y));
                 pg.spots.push(pw_page::Spot { block: pg.block_ids.len() as u32 - 1, offset: cell.offset as u32, x, y, w: c, h: c });
-                pg.items.push(pw_page::Item::Cell(fonts.cell(picked[at], (x, y, c), font_pt, g.char(cell), cell.tcy)));
+                let made = fonts.cell(picked[at], (x, y, c), font_pt, g.char(cell), cell.tcy);
+                if let Some([x, y, w, h]) = last.and_then(|l| fonts.dash_link(&l, &made)) {
+                    pg.items.push(pw_page::Item::Rect { x, y, w, h, stroke: None, fill: Some(made.run.color) });
+                }
+                last = Some(made.clone());
+                pg.items.push(pw_page::Item::Cell(made));
             }
         }
         let body = fonts.body();

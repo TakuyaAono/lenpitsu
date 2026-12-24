@@ -447,30 +447,42 @@ impl Canvas {
                 }
             }
         }
-        // Tag of a page break. Placed to the right of the "Suggestion", "Table" or "Picture" tag if there is
-        // one
+        // Decide where the "proposal" labels go first
+        let tags: Vec<_> = tags
+            .into_iter()
+            .map(|(b, r)| {
+                let square = self.sheets.slot_rect(self.sheets.rows[b], 0);
+                let open = r.clone().find(|n| self.sheets.card.as_ref() == Some(&self.suggestions[order[*n]].key));
+                let short = if r.len() == 1 { pw_i18n::t!("sheet-suggestion-tag", n = r.start + 1) } else { pw_i18n::t!("sheet-suggestions-tag", from = r.start + 1, to = r.end) };
+                let text = self.tag_text(ui, short, if open.is_some() { Color32::WHITE } else { AI_BLUE }, 8.0);
+                let kind = doc.blocks()[b].kind();
+                // Shown over the tags of tables and pictures
+                let up = if kind.cell().is_some() || kind == BlockKind::Picture { 18.0 } else { 3.0 };
+                let size = text.size() + vec2(8.0, 3.0);
+                let at = Rect::from_min_size(pos2(square.center().x - size.x / 2.0, square.top() - up - size.y), size);
+                (b, r, open, text, at)
+            })
+            .collect();
+        // The page break label. If there is a "proposal", "table" or "image" label, it goes to the right of
+        // it; if it would hit a label of the neighboring line, it is moved right or up
+        let mut taken: Vec<Rect> = tags.iter().map(|t| t.4.translate(o)).collect();
+        let table = |i: usize| doc.blocks()[i].kind().cell().map(|c| c.table);
+        for i in blocks.clone().filter(|i| doc.blocks()[*i].picture().is_some() || table(*i).is_some_and(|t| *i == 0 || table(i - 1) != Some(t))) {
+            let top = self.sheets.slot_rect(self.sheets.rows[i], 0).center_top() - vec2(0.0, 3.0);
+            taken.push(Rect::from_min_max(top - vec2(12.0, 14.0), top + vec2(12.0, 0.0)).translate(o));
+        }
         for i in blocks.clone() {
             let Some(look) = self.break_look(doc, i) else { continue };
             let b = &doc.blocks()[i];
             let beside = tags.iter().any(|t| t.0 == i) || b.kind().cell().is_some() || b.picture().is_some();
             let square = self.sheets.slot_rect(self.sheets.rows[i], 0);
             if shown(&square.expand(40.0)) {
-                self.paint_break_tag(ui, &b.id, square.translate(o), beside, look);
+                self.paint_break_tag(ui, &b.id, square.translate(o), beside, look, &mut taken);
             }
         }
-        for (b, r) in tags {
-            let row = self.sheets.rows[b];
-            let square = self.sheets.slot_rect(row, 0);
+        for (b, r, open, text, at) in tags {
             let full = if r.len() == 1 { pw_i18n::t!("sheet-suggestion", n = r.start + 1) } else { pw_i18n::t!("sheet-suggestions", from = r.start + 1, to = r.end) };
-            let short = if r.len() == 1 { pw_i18n::t!("sheet-suggestion-tag", n = r.start + 1) } else { pw_i18n::t!("sheet-suggestions-tag", from = r.start + 1, to = r.end) };
-            let open = r.clone().find(|n| self.sheets.card.as_ref() == Some(&self.suggestions[order[*n]].key));
             let (fill, ink) = if open.is_some() { (AI_BLUE, Color32::WHITE) } else { (Color32::WHITE, AI_BLUE) };
-            let text = self.tag_text(ui, short, ink, 8.0);
-            let kind = doc.blocks()[b].kind();
-            // Shown over the tags of tables and pictures
-            let up = if kind.cell().is_some() || kind == BlockKind::Picture { 18.0 } else { 3.0 };
-            let size = text.size() + vec2(8.0, 3.0);
-            let at = Rect::from_min_size(pos2(square.center().x - size.x / 2.0, square.top() - up - size.y), size);
             if !shown(&at) {
                 continue;
             }
@@ -974,8 +986,10 @@ impl Canvas {
             for g in &made.run.glyphs {
                 atlas.add_glyph(&mut mesh, &fonts.data[font], u32::from(g.id), made.run.size * ppp, synth, pos2(g.x, made.run.baseline), ppp, color);
             }
+            made
         };
         let mut tags = Vec::new();
+        let mut links: Vec<[f32; 4]> = Vec::new();
         let mut table = blocks.start.checked_sub(1).and_then(|i| doc.blocks()[i].kind().cell()).map(|c| c.table);
         for i in blocks {
             let b = &doc.blocks()[i];
@@ -985,10 +999,13 @@ impl Canvas {
             let picked = para.fonts.get_or_insert_with(|| para.grid.cells.iter().map(|c| fonts.grid.pick(&para.grid, c)).collect());
             let s = &self.sheets;
             let size = s.cell() * 0.8;
+            let mut last: Option<pw_page::Cell> = None;
             for (c, font) in para.grid.cells.iter().zip(picked.iter()) {
                 let r = s.cell_rect(first, c);
                 if rows.contains(&(first + c.line)) && r.bottom() > vp.top() - 20.0 && r.top() < vp.bottom() + 20.0 {
-                    put(&mut fonts, *font, r.translate(o), size, para.grid.char(c), c.tcy, INK);
+                    let made = put(&mut fonts, *font, r.translate(o), size, para.grid.char(c), c.tcy, INK);
+                    links.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)));
+                    last = Some(made);
                 }
             }
             for r in para.grid.ruby(first, &s.geo).into_iter().filter(|r| rows.contains(&r.line)) {
@@ -1021,6 +1038,9 @@ impl Canvas {
             self.sheets.paras.insert(b.id.clone(), para);
         }
         painter.add(egui::Shape::mesh(mesh));
+        for [x, y, w, h] in links {
+            painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, INK);
+        }
         for (at, t) in tags {
             let g = self.tag_text(ui, t, TAG, 0.0);
             painter.galley(at - vec2(g.size().x / 2.0, g.size().y), g, TAG);

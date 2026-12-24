@@ -624,11 +624,29 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
         if let Some(g) = glyphs.last_mut().filter(|_| tab) {
             g.advance = size * 2.0;
         }
+        if end_i == i + 2 && rules.pair_width > 0.0 && matches!(c, '—' | '―') {
+            join_pair(&fonts.fonts[font], &mut glyphs, size);
+        }
         let adv = glyphs_width(&glyphs);
         units.push(Unit { shift, tag, ..simple_unit(start..end, kind, s, font, adv, size, glyphs, rules) });
         i = end_i;
     }
     units
+}
+
+/// In fonts that leave a gap between the lines of a two-character dash (such as SimSun), move them together
+/// until they overlap a little.
+fn join_pair(font: &Font, glyphs: &mut [ShapedGlyph], size: f32) {
+    let [a, b] = glyphs else { return };
+    let Ok(face) = FontRef::from_index(&font.data, font.index) else { return };
+    let metrics = face.glyph_metrics(Size::unscaled(), LocationRef::default());
+    let ink = |g: &ShapedGlyph| metrics.bounds(u32::from(g.id).into()).map(|r| (g.x + r.x_min * size / font.upem, g.x + r.x_max * size / font.upem));
+    let (Some(first), Some(second)) = (ink(a), ink(b)) else { return };
+    let over = second.0 - first.1 + size * 0.02;
+    if over > 0.0 {
+        a.advance -= over;
+        b.x -= over;
+    }
 }
 
 /// Unit of one character (or two that must not be split). Punctuation is treated as "half em + space" only if
