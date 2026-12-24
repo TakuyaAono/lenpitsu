@@ -506,6 +506,18 @@ pub fn number(
     range: std::ops::RangeInclusive<f32>,
     unit: &str,
 ) -> bool {
+    number_field(ui, width, label, value, range, unit).changed()
+}
+
+/// The same as [`number`], and returns the state of the box.
+pub fn number_field(
+    ui: &mut Ui,
+    width: f32,
+    label: &str,
+    value: &mut f32,
+    range: std::ops::RangeInclusive<f32>,
+    unit: &str,
+) -> Response {
     let unit_w = text_width(ui, unit, 13.0);
     let (rect, _) = ui.allocate_exact_size(vec2(width, theme::CONTROL_HEIGHT), Sense::hover());
     let mut ui = ui.new_child(UiBuilder::new().max_rect(rect).layout(egui::Layout::left_to_right(Align::Center)));
@@ -523,7 +535,7 @@ pub fn number(
         focus_ring(&ui, r.rect.shrink(2.0));
     }
     ui.label(theme::note(unit));
-    r.changed()
+    r
 }
 
 const NUMBER_WIDTH: f32 = 60.0;

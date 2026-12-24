@@ -210,7 +210,8 @@ impl App {
         }
         let shown = self.canvas.resizing().or(self.picture_width.as_ref().map(|w| (w.1 * 10.0).round() as u16)).unwrap_or(p.width);
         let doc = self.session.doc();
-        let measure = pw_export::layout::text_area(doc.page_setup(), doc.body_text.unwrap_or_default()).0;
+        // Even in a manuscript document, the width is relative to the horizontal page
+        let measure = pw_export::layout::text_area(doc.page_for(Mode::Yokogaki), doc.body_text.unwrap_or_default()).0;
         let coarse = Picture { width: shown, ..p.clone() }.is_coarse(measure);
         let mut percent = f32::from(shown) / 10.0;
         let mut set = None;

@@ -47,7 +47,14 @@ impl Geometry {
         let by_w = avail_w / (lpp + (lpp + 1.0) * gap_ratio);
         // Height: cpl cells + 1 cell for hanging
         let by_h = avail_h / (cpl + 1.0);
-        let cell = by_w.min(by_h);
+        Self::with_cell(spec, paper, by_w.min(by_h), gap_ratio)
+    }
+
+    /// Places the grid at the center of the paper with a given cell size. Does not check whether it fits (do
+    /// not make it larger than the cell of [`Geometry::fit`]).
+    pub fn with_cell(spec: &GridSpec, paper: Paper, cell: f64, gap_ratio: f64) -> Self {
+        let cpl = f64::from(spec.chars_per_line.max(1));
+        let lpp = f64::from(spec.lines_per_page.max(1));
         let gap = cell * gap_ratio;
         let grid_w = lpp * cell + (lpp + 1.0) * gap;
         let grid_h = cpl * cell;

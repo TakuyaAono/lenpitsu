@@ -17,8 +17,8 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use genko_grid::geometry::{Geometry, Paper};
-use genko_grid::{GridSpec, SlotPosition, UnitKind};
-use pw_model::{Block, BlockKind, BodyText, Document, Grid, MarkKind, Mode, PageSetup, table_range};
+use genko_grid::{GridSpec, KinsokuRules, SlotPosition, UnitKind};
+use pw_model::{Block, BlockKind, BodyText, Document, Grid, GridSetup, MarkKind, Mode, PageSetup, table_range};
 use yokogumi as yk;
 
 use crate::fonts::{FontBook, Loaded};
@@ -225,24 +225,56 @@ pub fn yokogaki_pitch_mm(t: BodyText) -> f32 {
     body_pt(t).1 * 25.4 / 72.0
 }
 
-/// The grid of the manuscript paper (400 characters), and its placement decided by paper and margins.
-fn genko_geometry(p: PageSetup) -> Geometry {
-    // The grid is centered on the paper, so match the margin to the widest side
+/// Margin around the manuscript paper (in units of 0.1mm). The grid is placed at the center of the paper, so
+/// it follows the widest side.
+pub fn genko_margin(p: PageSetup) -> u16 {
+    p.top.max(p.bottom).max(p.left).max(p.right).min(genko_max_margin(p))
+}
+
+/// Upper limit of [`genko_margin`].
+pub fn genko_max_margin(p: PageSetup) -> u16 {
+    p.width.min(p.height) / 3
+}
+
+/// Length of 1pt (mm).
+const PT_MM: f64 = 25.4 / 72.0;
+/// The side of a cell is 1.25 times the character, and the space between lines is 0.4 times the cell.
+const CELL: f64 = 1.25;
+const GAP: f64 = 0.4;
+
+fn grid_spec(g: GridSetup) -> GridSpec {
+    let kinsoku = if g.strict { KinsokuRules::strong() } else { KinsokuRules::default() };
+    GridSpec { chars_per_line: g.chars, lines_per_page: g.lines, burasage: g.hang, kinsoku }
+}
+
+/// Placement when it fills the paper.
+fn genko_fit(p: PageSetup, g: GridSetup) -> Geometry {
     let mm10 = |v: u16| f64::from(v) / 10.0;
     let paper = Paper { width_mm: mm10(p.width), height_mm: mm10(p.height) };
-    let margin = mm10(p.top.max(p.bottom).max(p.left).max(p.right).min(p.width.min(p.height) / 3));
-    Geometry::fit(&GridSpec::default(), paper, margin, 0.4)
+    Geometry::fit(&grid_spec(g), paper, mm10(genko_margin(p)), GAP)
+}
+
+/// The largest text that fits the paper (in units of 0.1pt, rounded down).
+pub fn genko_max_size(p: PageSetup, g: GridSetup) -> u16 {
+    (genko_fit(p, g).auto_font_size_pt() * 10.0 + 1e-6) as u16
+}
+
+/// Placement decided by the grid of the manuscript paper, the paper and the margins. If the chosen size does
+/// not fit the paper, it fills the paper.
+fn genko_geometry(p: PageSetup, g: GridSetup) -> Geometry {
+    let fit = genko_fit(p, g);
+    let cell = g.size.map(|s| f64::from(s) / 10.0 * CELL * PT_MM).filter(|c| *c < fit.cell_mm);
+    cell.map_or(fit, |c| Geometry::with_cell(&grid_spec(g), fit.paper, c, GAP))
 }
 
 /// The frame of each line of the manuscript paper (x, y, width, height; mm). Used for the paper preview.
-pub fn genko_columns_mm(p: PageSetup) -> Vec<[f32; 4]> {
-    let spec = GridSpec::default();
-    let geo = genko_geometry(p);
+pub fn genko_columns_mm(p: PageSetup, g: GridSetup) -> Vec<[f32; 4]> {
+    let geo = genko_geometry(p, g);
     let cell = geo.cell_mm as f32;
-    (0..u32::from(spec.lines_per_page))
+    (0..u32::from(g.lines))
         .map(|l| {
             let (x, y) = geo.cell_origin(l, 0);
-            [x as f32, y as f32, cell, cell * f32::from(spec.chars_per_line)]
+            [x as f32, y as f32, cell, cell * f32::from(g.chars)]
         })
         .collect()
 }
@@ -827,11 +859,12 @@ fn genko_para(b: &Block) -> GenkoPara {
 }
 
 fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMut(Step) -> bool) {
-    let spec = GridSpec::default();
+    let setup = doc.grid_setup();
+    let spec = grid_spec(setup);
     let sources: Vec<GenkoPara> = doc.blocks().iter().map(genko_para).collect();
     let paras: Vec<genko_grid::Paragraph> = sources.iter().map(|s| genko_grid::Paragraph::new(s.text.clone())).collect();
     let laid = genko_grid::layout(&spec, &paras);
-    let geo = genko_geometry(doc.page_setup());
+    let geo = genko_geometry(doc.page_setup(), setup);
     let pt = |mm: f64| (mm * 72.0 / 25.4) as f32;
     let font_pt = geo.auto_font_size_pt() as f32;
     let mut reg = Registry::new(f.book.clone());
@@ -872,7 +905,7 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
         .collect();
     for page in 0..laid.page_count {
         let mut pg = pw_page::Page { width: pt(geo.paper.width_mm), height: pt(geo.paper.height_mm), ..Default::default() };
-        for line in 0..u32::from(spec.lines_per_page) {
+        for line in 0..if setup.ruled { u32::from(spec.lines_per_page) } else { 0 } {
             for slot in 0..spec.chars_per_line {
                 let (x, y) = geo.cell_origin(line, slot);
                 pg.items.push(pw_page::Item::Rect { x: pt(x), y: pt(y), w: c, h: c, stroke: Some((grid, 0.45)), fill: None });
@@ -1209,6 +1242,63 @@ mod tests {
         assert_eq!(size(&d), (297.0, 210.0));
         d.page = None;
         assert_eq!(size(&d), (364.0, 257.0));
+    }
+
+    /// Grid settings: characters and lines, text size, ruled lines, line starts and ends.
+    #[cfg(windows)]
+    #[test]
+    fn grid_setup_changes_the_page() {
+        let mut d = doc(&[(BlockKind::Paragraph, "あいうえっ、かきくけこ")]);
+        d.set_mode(Mode::Genko);
+        let grid = GridSetup { chars: 5, lines: 60, ..GridSetup::default() };
+        let make = |d: &mut Document, g: GridSetup| {
+            d.grid = Some(g);
+            layout(d, "T").unwrap().pages.remove(0)
+        };
+        let rects = |p: &pw_page::Page| p.items.iter().filter(|i| matches!(i, pw_page::Item::Rect { .. })).count();
+        let at = |p: &pw_page::Page, c: &str| {
+            let i = p.items.iter().filter_map(|i| if let pw_page::Item::Cell(c) = i { Some(c) } else { None }).position(|x| x.text == c).unwrap();
+            let s = &p.spots[i];
+            (s.x, s.y)
+        };
+        // Default: the line is 「あいうえっ」, and 「、」 hangs at the 6th cell
+        let p = make(&mut d, grid);
+        assert_eq!(rects(&p), 300);
+        let (a, small, comma, next) = (at(&p, "あ"), at(&p, "っ"), at(&p, "、"), at(&p, "か"));
+        let cell = p.spots[0].h;
+        assert!((comma.1 - a.1 - cell * 5.0).abs() < 0.1 && comma.0 == a.0 && next.0 < a.0 && next.1 == a.1);
+        assert_eq!(small.0, a.0);
+        // Not hanging: shares the last cell
+        let p = make(&mut d, GridSetup { hang: false, ..grid });
+        assert!(at(&p, "、").1 - a.1 < cell * 4.5 && at(&p, "、").0 == a.0);
+        // Small characters are not put at the start of a line either
+        let mut e = doc(&[(BlockKind::Paragraph, "あいうえおっか")]);
+        e.set_mode(Mode::Genko);
+        let p = make(&mut e, grid);
+        assert_eq!(at(&p, "っ").1, at(&p, "あ").1, "行の頭に来る");
+        let p = make(&mut e, GridSetup { strict: true, ..grid });
+        assert!(at(&p, "っ").1 > at(&p, "あ").1);
+        // Without lines. The characters are in the same places
+        let q = make(&mut e, GridSetup { strict: true, ruled: false, ..grid });
+        assert_eq!((rects(&q), at(&q, "か")), (0, at(&p, "か")));
+
+        // Text size: the cell is 1.25 times the character, placed at the center of the paper
+        let g = GridSetup { chars: 30, lines: 15, size: Some(105), ..GridSetup::default() };
+        let p = make(&mut e, g);
+        assert!((p.spots[0].h - 10.5 * 1.25).abs() < 0.01);
+        let cols = genko_columns_mm(e.page_setup(), g);
+        let (left, right) = (cols[14][0], 364.0 - cols[0][0] - cols[0][2]);
+        assert!(cols.len() == 15 && (left - right).abs() < 0.01, "{left} {right}");
+        let size = p.items.iter().find_map(|i| if let pw_page::Item::Cell(c) = i { Some(c.run.size) } else { None });
+        assert!((size.unwrap() - 10.5).abs() < 0.01);
+        // A size that does not fit the paper fills the paper
+        let fit = make(&mut e, GridSetup { size: None, ..g }).spots[0].h;
+        assert_eq!(make(&mut e, GridSetup { size: Some(5000), ..g }).spots[0].h, fit);
+        let max = genko_max_size(e.page_setup(), g);
+        let near = make(&mut e, GridSetup { size: Some(max), ..g }).spots[0].h;
+        assert!(near <= fit && fit - near < 0.13, "{near} {fit}");
+        // The default margin is 12 mm
+        assert_eq!((genko_margin(e.page_setup()), genko_max_margin(e.page_setup())), (120, 856));
     }
 
     fn glyph_text(p: &pw_page::Document) -> String {

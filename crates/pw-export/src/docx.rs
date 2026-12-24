@@ -327,7 +327,7 @@ fn half_points(doc: &Document, kind: BlockKind) -> u32 {
         BlockKind::Heading(l) => HEADINGS[usize::from(l.clamp(1, 6)) - 1],
         _ => 20,
     };
-    (v * u32::from(doc.body_text.unwrap_or_default().size) / 100).max(2)
+    (v * u32::from(doc.horizontal_text().unwrap_or_default().size) / 100).max(2)
 }
 
 fn styles(doc: &Document) -> String {
@@ -338,7 +338,7 @@ fn styles(doc: &Document) -> String {
     // Sizes are in half points, line spacing in 1/20 points. For documents that do not specify it, line
     // spacing is left to the default of the word processor
     let size = half_points(doc, BlockKind::Paragraph);
-    let spacing = doc.body_text.map_or_else(String::new, |t| {
+    let spacing = doc.horizontal_text().map_or_else(String::new, |t| {
         format!("<w:pPr><w:spacing w:line=\"{}\" w:lineRule=\"atLeast\"/></w:pPr>", u32::from(t.pitch) * 2)
     });
     let mut s = format!(

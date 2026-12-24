@@ -464,7 +464,8 @@ impl App {
             .map(|(b, _)| b.clone())
     }
 
-    fn ai_action(&mut self, a: crate::ai::PanelAction) {
+    /// Does what was chosen in the proposal panel or on a tag in the text.
+    pub fn ai_action(&mut self, a: crate::ai::PanelAction) {
         use crate::ai::PanelAction;
         if let PanelAction::Jump(id) = &a {
             let doc = self.session.doc();
@@ -597,7 +598,8 @@ impl App {
         let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
         let zoom = self.page_view.as_ref().map_or(self.canvas.zoom(), |v| v.zoom());
         let mode = match (&self.page_view, doc.mode) {
-            (None, _) => t!("status-mode-yokogaki"),
+            (None, pw_model::Mode::Yokogaki) => t!("status-mode-yokogaki"),
+            (None, pw_model::Mode::Genko) => t!("status-mode-genko"),
             (Some(_), pw_model::Mode::Yokogaki) => t!("status-mode-pages"),
             (Some(_), pw_model::Mode::Genko) => t!("status-mode-pages-genko"),
         };
@@ -1036,7 +1038,9 @@ impl App {
             ids::AI_PROTECT => on(doc
                 .block(&sel.focus.block)
                 .is_some_and(|b| b.attrs.protected)),
-            ids::YOKOGAKI => on(true),
+            ids::YOKOGAKI => on(doc.mode == pw_model::Mode::Yokogaki),
+            ids::GENKO => on(doc.mode == pw_model::Mode::Genko),
+            ids::GRID => CmdState { enabled: doc.mode == pw_model::Mode::Genko, checked: false, why: Some("only-in-genko") },
             ids::RIBBON_COMPACT => on(self.ribbon.is_compact()),
             ids::COMMAND_SEARCH => on(false),
             ids::DOCUMENT_FORMAT | ids::PAPER | ids::MARGINS | ids::AI_CONNECT | ids::AI_LOG | ids::LANGUAGE => on(false),
@@ -1286,6 +1290,18 @@ impl App {
             }
             ids::PAPER | ids::MARGINS => {
                 self.open_doc_settings(doc_settings::Tab::Page);
+                return;
+            }
+            ids::YOKOGAKI => {
+                self.make_horizontal();
+                return;
+            }
+            ids::GENKO => {
+                self.open_genko_settings();
+                return;
+            }
+            ids::GRID => {
+                self.open_doc_settings(doc_settings::Tab::Layout);
                 return;
             }
             ids::ORIENTATION => {

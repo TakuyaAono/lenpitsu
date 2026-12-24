@@ -18,7 +18,7 @@ use epub_multi::{
     nav_xhtml, resolve_href,
 };
 use crate::flow::{PackagePart, Width};
-use pw_model::{MarkKind, BaseFonts, BodyText, Document, IdGen, ImageData, Mode, PageSetup, Picture};
+use pw_model::{MarkKind, BaseFonts, BodyText, Document, GridSetup, IdGen, ImageData, Mode, PageSetup, Picture};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -61,9 +61,15 @@ pub struct AppManifest {
     /// old files without a record.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub title_from_file: Option<bool>,
-    /// Paper and margins of the author's layout version (only when specified).
+    /// Paper and margins of the author's layout version (for the current layout. Only if specified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub page: Option<PageRecord>,
+    /// Paper and margins of the other layout (only if specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub other_page: Option<PageRecord>,
+    /// Grid of the manuscript paper (only if specified).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub grid: Option<GridRecord>,
     /// Character size and line spacing of the body text in the author's layout version (only when specified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub body_text: Option<BodyTextRecord>,
@@ -94,6 +100,31 @@ pub struct PageRecord {
 pub struct BodyTextRecord {
     pub size: u16,
     pub pitch: u16,
+}
+
+/// Record of the grid of the manuscript paper. The text size is in units of 0.1pt, and if missing, as large
+/// as the paper allows.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GridRecord {
+    pub chars: u16,
+    pub lines: u16,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size: Option<u16>,
+    pub ruled: bool,
+    pub hang: bool,
+    pub strict: bool,
+}
+
+impl From<GridSetup> for GridRecord {
+    fn from(g: GridSetup) -> Self {
+        Self { chars: g.chars, lines: g.lines, size: g.size, ruled: g.ruled, hang: g.hang, strict: g.strict }
+    }
+}
+
+impl From<GridRecord> for GridSetup {
+    fn from(g: GridRecord) -> Self {
+        Self { chars: g.chars, lines: g.lines, size: g.size, ruled: g.ruled, hang: g.hang, strict: g.strict }.normalized()
+    }
 }
 
 /// Record of the base fonts (family names). Those not specified are "Automatic".
@@ -488,7 +519,10 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     if let Some(p) = doc.page {
         hash.update(format!("\n{p:?}").as_bytes());
     }
-    if let Some(t) = doc.body_text {
+    if let Some(g) = doc.grid.filter(|_| doc.mode == Mode::Genko) {
+        hash.update(format!("\n{g:?}").as_bytes());
+    }
+    if let Some(t) = doc.horizontal_text() {
         hash.update(format!("\n{t:?}").as_bytes());
     }
     if doc.fonts != BaseFonts::default() {
@@ -553,6 +587,8 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         reflow_only: opts.reflow_only,
         title_from_file: Some(opts.title_from_file),
         page: doc.page.map(PageRecord::from),
+        other_page: doc.other_page.map(PageRecord::from),
+        grid: doc.grid.map(GridRecord::from),
         body_text: doc.body_text.map(|t| BodyTextRecord { size: t.size, pitch: t.pitch }),
         fonts: (doc.fonts != BaseFonts::default()).then(|| FontsRecord {
             body: doc.fonts.body.clone(),
@@ -664,7 +700,10 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         Some("genko") => Mode::Genko,
         _ => Mode::Yokogaki,
     };
+    // In a file with only one paper and margins (an earlier version), they belong to the layout of that file
     doc.page = manifest.as_ref().and_then(|m| m.page).map(PageSetup::from);
+    doc.other_page = manifest.as_ref().and_then(|m| m.other_page).map(PageSetup::from);
+    doc.grid = manifest.as_ref().and_then(|m| m.grid).map(GridSetup::from);
     if let Some(f) = manifest.as_ref().and_then(|m| m.fonts.clone()) {
         doc.fonts = BaseFonts { body: f.body, heading: f.heading, math: f.math };
     }
@@ -794,7 +833,7 @@ fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
     };
     // The reader chooses the character size, so do not write it. Only the line spacing ratio follows the
     // document settings
-    let line = doc.body_text.map_or(1.8, |t| f32::from(t.pitch) / f32::from(t.size));
+    let line = doc.horizontal_text().map_or(1.8, |t| f32::from(t.pitch) / f32::from(t.size));
     let line = (line * 100.0).round() / 100.0;
     let family = |f: &Option<String>| f.as_ref().map(|f| format!("{}, ", flow::css_family(f))).unwrap_or_default();
     let (body, heading) = (family(&base.body), family(&base.heading));
@@ -852,6 +891,11 @@ fn utc_now() -> String {
         .duration_since(std::time::UNIX_EPOCH)
         .map(|d| d.as_secs() as i64)
         .unwrap_or(0);
+    utc(secs)
+}
+
+/// Turns seconds since 1970-01-01 into the form `2026-01-02T03:04:05Z`.
+fn utc(secs: i64) -> String {
     let (days, rem) = (secs.div_euclid(86_400), secs.rem_euclid(86_400));
     // Days since 1970-01-01 to year, month and day (civil_from_days by Howard Hinnant)
     let z = days + 719_468;
@@ -1179,7 +1223,17 @@ mod tests {
         assert_eq!(roots[0].full_path, LAYOUT_OPF);
         assert_eq!(roots[1].full_path, FLOW_OPF);
         let page = r.read_string("layout/page-0001.xhtml").unwrap();
-        assert!(page.contains("守られた段落") || page.contains("守"), "本文が文字のまま入る");
+        let mut shown = String::new();
+        let mut inside = false;
+        for c in page.split_once("<body").unwrap().1.chars() {
+            match c {
+                '<' => inside = true,
+                '>' => inside = false,
+                c if !inside && !c.is_whitespace() => shown.push(c),
+                _ => {}
+            }
+        }
+        assert!(shown.contains("第一章守られた段落"), "本文が文字のまま入る: {shown}");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
         assert_eq!(m.layout_engine, "yokogumi 0.3.1");
@@ -1223,6 +1277,40 @@ mod tests {
         assert!(load(&bytes).unwrap().has_fixed);
     }
 
+    /// Paper and grid of each layout. A change to a setting that the layout does not use does not cause a new
+    /// layout.
+    #[test]
+    fn both_directions_are_saved() {
+        let mut d = doc();
+        let mut cache = LayoutCache::default();
+        let mine = d.page_setup().with_paper("B5");
+        d.page = Some(mine);
+        d.body_text = Some(BodyText { size: 120, pitch: 240 });
+        // In a file of an earlier version with only one paper, it belongs to the layout of that file
+        let l = load(&save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap()).unwrap().doc;
+        assert_eq!((l.page_for(Mode::Yokogaki), l.page_for(Mode::Genko)), (mine, PageSetup::default_for(Mode::Genko)));
+        let grid = GridSetup { chars: 30, lines: 15, size: Some(105), ruled: false, hang: false, strict: true };
+        d.grid = Some(grid);
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 1, "横書きでは、マス目は使わない");
+        d.set_mode(Mode::Genko);
+        let genko = d.page_setup().with_paper("A4");
+        d.page = Some(genko);
+        let bytes = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 2);
+        let css = EpubReader::new(Cursor::new(&bytes[..])).unwrap().read_string("flow/css/theme.css").unwrap();
+        assert!(css.contains("line-height: 1.8;"), "横書きの行送りは使わない: {css}");
+        let l = load(&bytes).unwrap().doc;
+        assert_eq!((l.mode, l.page, l.other_page, l.grid), (Mode::Genko, Some(genko), Some(mine), Some(grid)));
+        assert_eq!(l.body_text, d.body_text);
+        d.grid = None;
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 3, "マス目が変われば組み直す");
+        d.other_page = None;
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 3);
+    }
+
     #[test]
     fn page_setup_is_saved_and_rebuilds_layout() {
         let mut d = doc();
@@ -1263,8 +1351,36 @@ mod tests {
 
     #[test]
     fn utc_format() {
-        let s = utc_now();
-        assert_eq!(s.len(), 20);
-        assert!(s.starts_with("20") && s.ends_with('Z'), "{s}");
+        for (secs, want) in [
+            (0, "1970-01-01T00:00:00Z"),
+            (951_782_400, "2000-02-29T00:00:00Z"),
+            (1_767_225_599, "2025-12-31T23:59:59Z"),
+            (1_772_323_445, "2026-03-01T00:04:05Z"),
+        ] {
+            assert_eq!(utc(secs), want);
+        }
+    }
+
+    /// If a chapter cannot be read, refuses instead of silently skipping it (if it were skipped, saving would
+    /// delete that chapter).
+    #[test]
+    fn an_unreadable_chapter_is_refused() {
+        let bytes = save(&mut doc(), &SaveOptions::default()).unwrap();
+        for broken in [None, Some("<html><body><p>途中</div></body></html>")] {
+            let mut from = zip::ZipArchive::new(Cursor::new(&bytes[..])).unwrap();
+            let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for i in 0..from.len() {
+                let f = from.by_index_raw(i).unwrap();
+                if !f.name().unwrap().ends_with("ch-001.xhtml") {
+                    to.raw_copy_file(f).unwrap();
+                } else if let Some(s) = broken {
+                    let name = f.name().unwrap().to_string();
+                    to.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+                    std::io::Write::write_all(&mut to, s.as_bytes()).unwrap();
+                }
+            }
+            let made = to.finish().unwrap().into_inner();
+            assert!(load(&made).is_err(), "{broken:?}");
+        }
     }
 }

@@ -117,6 +117,43 @@ impl BodyText {
     }
 }
 
+/// Grid of the manuscript paper (per document).
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+pub struct GridSetup {
+    /// Characters per line.
+    pub chars: u16,
+    /// Lines per sheet.
+    pub lines: u16,
+    /// Text size (in units of 0.1pt). `None` is as large as the paper allows.
+    pub size: Option<u16>,
+    /// Shows the lines of the grid.
+    pub ruled: bool,
+    /// Hangs 「、」「。」 outside the line (if false, they share the last cell).
+    pub hang: bool,
+    /// 「っ」「ー」 and the like are not put at the start of a line either.
+    pub strict: bool,
+}
+
+impl Default for GridSetup {
+    /// 400 characters per sheet.
+    fn default() -> Self {
+        Self { chars: 20, lines: 20, size: None, ruled: true, hang: true, strict: false }
+    }
+}
+
+impl GridSetup {
+    /// Characters and lines that can be chosen.
+    pub const COUNTS: std::ops::RangeInclusive<u16> = 5..=60;
+    /// Lower limit of the text size (in units of 0.1pt). The upper limit depends on the paper and the grid.
+    pub const MIN_SIZE: u16 = 50;
+
+    /// Brings it within the range that can be laid out.
+    pub fn normalized(self) -> Self {
+        let count = |v: u16| v.clamp(*Self::COUNTS.start(), *Self::COUNTS.end());
+        Self { chars: count(self.chars), lines: count(self.lines), size: self.size.map(|s| s.max(Self::MIN_SIZE)), ..self }
+    }
+}
+
 /// Base fonts of the document (family names). `None` is "Automatic".
 #[derive(Clone, Debug, Default, PartialEq, Eq, Hash)]
 pub struct BaseFonts {
@@ -149,6 +186,16 @@ mod tests {
         assert_eq!(BodyText::with_ratio(10, t.ratio()), BodyText { size: 50, pitch: 88 });
         assert_eq!(BodyText { size: 200, pitch: 10 }.normalized(), BodyText { size: 200, pitch: 200 });
         assert_eq!(BodyText { size: 0, pitch: 9999 }.normalized(), BodyText { size: 50, pitch: 200 });
+    }
+
+    #[test]
+    fn grid_counts_stay_in_range() {
+        let g = GridSetup::default();
+        assert_eq!(g.normalized(), g);
+        let n = GridSetup { chars: 4, lines: 61, size: Some(1), ..g }.normalized();
+        assert_eq!((n.chars, n.lines, n.size), (5, 60, Some(50)));
+        let n = GridSetup { chars: 60, lines: 5, ..g }.normalized();
+        assert_eq!((n.chars, n.lines, n.size), (60, 5, None));
     }
 
     #[test]

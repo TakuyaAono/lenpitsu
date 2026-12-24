@@ -309,6 +309,7 @@ status-paragraphs = { $count ->
    *[other] { $count } paragraphs
 }
 status-mode-yokogaki = Horizontal (writing view)
+status-mode-genko = Manuscript paper (writing view)
 status-mode-pages = Horizontal (page view)
 status-mode-pages-genko = Manuscript paper (page view)
 status-saved = Saved: { $file }
@@ -626,6 +627,7 @@ cmd-layout-document_format = Document format
     .tip = Choose how this document is saved (both renditions, or reflowable only) and the language of the document
     .aliases = Reflow|Reflowable|Fixed layout|Save format|Document language|Set proofing language|リフロー
 doc-settings-title = Document settings
+doc-settings-layout = Layout
 doc-settings-page = Paper and margins
 doc-settings-form = Saved form and language
 doc-settings-meta = Title and author
@@ -656,6 +658,7 @@ page-paper-custom = Custom size
 page-portrait = Portrait
 page-landscape = Landscape
 page-margins = Margins
+page-all-sides = All sides
 page-top = Top
 page-bottom = Bottom
 page-left = Left
@@ -669,6 +672,47 @@ page-text-pitch = Line pitch
 page-reset = Back to default
 page-now-landscape = The paper is now landscape
 page-now-portrait = The paper is now portrait
+page-now-yokogaki = Now horizontal. Vertical on manuscript grid brings the grid back
+
+## Layout
+layout-direction = Writing direction
+layout-horizontal = Horizontal
+layout-manuscript = Manuscript (vertical)
+grid-title = Grid
+grid-preset = { $count } characters ({ $chars } × { $lines })
+grid-custom = Custom grid
+# .unit goes after the number. English needs none.
+grid-chars = Characters
+    .unit = { "" }
+grid-lines = Lines
+    .unit = { "" }
+grid-size = Text size
+grid-fit = As large as the paper allows
+grid-ruled = Show the lines
+grid-edges = Line starts and ends
+grid-hang = Hang 、 and 。 outside the line
+grid-strict = No small kana at line starts
+grid-too-large = The largest size that fits this paper is { $max } pt.
+grid-too-small = The text is too small. Use larger paper, or fewer characters or lines.
+# These become the start of genko-lost, joined by genko-lost-two or genko-lost-three.
+genko-lost-tables = { $count ->
+    [one] 1 table shows only its text
+   *[other] { $count } tables show only their text
+}
+genko-lost-math = { $count ->
+    [one] 1 equation shows as typed
+   *[other] { $count } equations show as typed
+}
+genko-lost-pictures = { $count ->
+    [one] 1 picture shows its description
+   *[other] { $count } pictures show their descriptions
+}
+genko-lost-two = { $a } and { $b }
+genko-lost-three = { $a }, { $b }, and { $c }
+genko-lost = { $list }. Nothing is removed. Switch back to horizontal to see { $count ->
+    [one] it
+   *[other] them
+} again.
 
 ## Settings window
 
@@ -1141,9 +1185,16 @@ page-view-waiting = { $count ->
 page-view-waiting-go = See suggestions
 page-view-reflow = These pages show how it looks in print and PDF.
 page-view-reflow-go = Document settings
+page-view-as-text = { $count ->
+    [one] 1 table, equation or picture is shown as text.
+   *[other] { $count } tables, equations or pictures are shown as text.
+}
+page-view-as-text-go = Go to the first
+page-view-now-genko = This is now manuscript paper. To write, choose Back to writing.
 page-view-failed = The pages could not be made.
 page-view-save-failed = The page view choice could not be saved: { $error }
 only-in-writing = Available in the writing view.
+only-in-genko = Works in manuscript documents.
 
 # Printing
 print-title = Print

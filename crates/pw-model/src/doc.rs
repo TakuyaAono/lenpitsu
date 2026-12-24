@@ -118,8 +118,13 @@ pub struct Applied {
 pub struct Document {
     pub meta: Metadata,
     pub mode: Mode,
-    /// Paper and margins of the author's layout version. `None` is the default for each layout mode.
+    /// Paper and margins of the author's layout version (for the current layout). `None` is the default of
+    /// each layout.
     pub page: Option<crate::PageSetup>,
+    /// Paper and margins of the other layout. Used when the layout is switched back ([`Document::set_mode`]).
+    pub other_page: Option<crate::PageSetup>,
+    /// Grid of the manuscript paper. `None` is the default (400 characters). Used only with manuscript paper.
+    pub grid: Option<crate::GridSetup>,
     /// Character size and line spacing of the body text in the author's layout version. `None` is the default
     /// (10pt, 17.5pt). Used only for horizontal writing.
     pub body_text: Option<crate::BodyText>,
@@ -151,6 +156,8 @@ impl Document {
             },
             mode: Mode::default(),
             page: None,
+            other_page: None,
+            grid: None,
             body_text: None,
             fonts: Default::default(),
             embed_fonts: Vec::new(),
@@ -183,6 +190,32 @@ impl Document {
     /// Paper and margins of the author's layout version (the default if not specified).
     pub fn page_setup(&self) -> crate::PageSetup {
         self.page.unwrap_or_else(|| crate::PageSetup::default_for(self.mode))
+    }
+
+    /// Paper and margins for `mode` (the default if not specified).
+    pub fn page_for(&self, mode: Mode) -> crate::PageSetup {
+        let p = if mode == self.mode { self.page } else { self.other_page };
+        p.unwrap_or_else(|| crate::PageSetup::default_for(mode))
+    }
+
+    /// Changes the layout. Neither the text nor the settings are deleted, and the paper and margins become
+    /// those last used with that layout.
+    pub fn set_mode(&mut self, mode: Mode) {
+        if mode != self.mode {
+            self.mode = mode;
+            std::mem::swap(&mut self.page, &mut self.other_page);
+        }
+    }
+
+    /// Character settings of horizontal body text. `None` on manuscript paper, where the grid decides the
+    /// text size.
+    pub fn horizontal_text(&self) -> Option<crate::BodyText> {
+        self.body_text.filter(|_| self.mode == Mode::Yokogaki)
+    }
+
+    /// Grid of the manuscript paper (the default if not specified).
+    pub fn grid_setup(&self) -> crate::GridSetup {
+        self.grid.unwrap_or_default()
     }
 
     pub fn rev(&self) -> u64 {

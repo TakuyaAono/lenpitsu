@@ -11,11 +11,12 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use pw_i18n::t;
-use pw_model::{BaseFonts, BlockId, BlockKind, BodyText, Document, Mode, PageSetup, Position, Selection};
+use pw_model::{BaseFonts, BlockId, BlockKind, BodyText, Document, GridSetup, Mode, PageSetup, Position, Selection};
 use pw_ui::widgets::{self, Icon};
 use pw_ui::theme;
 
 use super::App;
+use super::doc_settings::Lost;
 use crate::settings::PagePrefs;
 
 /// Color around the paper.
@@ -56,6 +57,7 @@ struct Source {
     rev: u64,
     mode: Mode,
     page: Option<PageSetup>,
+    grid: Option<GridSetup>,
     text: Option<BodyText>,
     fonts: BaseFonts,
     book: Arc<pw_export::fonts::FontBook>,
@@ -63,11 +65,11 @@ struct Source {
 
 impl Source {
     fn of(doc: &Document) -> Self {
-        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, text: doc.body_text, fonts: doc.fonts.clone(), book: pw_export::fonts::book() }
+        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, grid: doc.grid, text: doc.body_text, fonts: doc.fonts.clone(), book: pw_export::fonts::book() }
     }
 
     fn same(&self, o: &Self) -> bool {
-        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.text == o.text && self.fonts == o.fonts && Arc::ptr_eq(&self.book, &o.book)
+        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.grid == o.grid && self.text == o.text && self.fonts == o.fonts && Arc::ptr_eq(&self.book, &o.book)
     }
 }
 
@@ -156,6 +158,10 @@ pub(super) struct PageView {
     toast: Option<Instant>,
     /// Places to show in color (range in each paragraph, and whether it is the current one).
     marks: HashMap<String, Vec<(std::ops::Range<usize>, bool)>>,
+    /// What is shown as text only on manuscript paper.
+    lost: Lost,
+    /// It was just switched to manuscript paper.
+    switched: bool,
 }
 
 /// What happened in the page view.
@@ -175,9 +181,13 @@ pub(super) enum PageAction {
 #[derive(Debug, PartialEq)]
 enum Notice {
     Holes(usize, usize),
+    /// Number of places shown as text only on manuscript paper.
+    AsText(usize),
     Making(usize, f32),
     Waiting(usize),
     Reflow,
+    /// Switched to manuscript paper.
+    Switched,
 }
 
 /// Facts about the document, passed from outside.
@@ -363,6 +373,8 @@ impl PageView {
             number_focus: false,
             toast: None,
             marks: HashMap::new(),
+            lost: Lost::default(),
+            switched: false,
         }
     }
 
@@ -377,6 +389,11 @@ impl PageView {
     /// Go to the page with this paragraph.
     pub(super) fn go_to(&mut self, block: BlockId) {
         self.go_to_place(Position::new(block, 0));
+    }
+
+    /// Whether it was just switched to manuscript paper (the notice bar is shown).
+    pub(super) fn set_switched(&mut self, on: bool) {
+        self.switched = on;
     }
 
     /// Moves to the page with this character (once it is ready, if it is not yet).
@@ -494,6 +511,7 @@ impl PageView {
             let now = Source::of(doc);
             if !self.source.as_ref().is_some_and(|s| s.same(&now)) {
                 self.source = Some(now);
+                self.lost = if doc.mode == Mode::Genko { Lost::of(doc) } else { Lost::default() };
                 self.turn += 1;
                 self.failed = None;
                 self.making = Some(make(doc.clone(), title.to_string(), ctx.clone()));
@@ -514,13 +532,19 @@ impl PageView {
         if let Some((n, page)) = self.shown().map(|b| b.holes).filter(|h| h.0 > 0) {
             return Some(Notice::Holes(n, page));
         }
+        if self.lost.count() > 0 {
+            return Some(Notice::AsText(self.lost.count()));
+        }
         if let Some(m) = self.making.as_ref().filter(|m| m.since.elapsed() > Duration::from_millis(500)) {
             return Some(Notice::Making(m.book.as_ref().map_or(0, |b| b.pages.len()), m.progress));
         }
         if a.waiting > 0 {
             return Some(Notice::Waiting(a.waiting));
         }
-        a.reflow_only.then_some(Notice::Reflow)
+        if a.reflow_only {
+            return Some(Notice::Reflow);
+        }
+        self.switched.then_some(Notice::Switched)
     }
 
     /// One frame.
@@ -696,15 +720,17 @@ impl PageView {
 
     /// The notice bar.
     fn notice_bar(&mut self, ui: &mut Ui, r: Rect, n: &Notice, action: &mut Option<PageAction>) {
-        let warn = matches!(n, Notice::Holes(..));
+        let warn = matches!(n, Notice::Holes(..) | Notice::AsText(_));
         let (fill, mark, ink) = if warn { (theme::WARN_TINT, theme::WARN, theme::WARN_INK) } else { (theme::AI_TINT, theme::AI_BLUE, theme::INK) };
         ui.painter().rect_filled(r, 0, fill);
         let icon = if warn { Icon::Warn } else { Icon::Info };
         let (text, button) = match n {
             Notice::Holes(c, p) => (t!("page-view-holes", count = *c, page = p + 1), Some(t!("page-view-holes-go"))),
+            Notice::AsText(c) => (t!("page-view-as-text", count = *c), self.lost.first.as_ref().map(|_| t!("page-view-as-text-go"))),
             Notice::Making(c, _) => (t!("page-view-making", count = *c), None),
             Notice::Waiting(c) => (t!("page-view-waiting", count = *c), Some(t!("page-view-waiting-go"))),
             Notice::Reflow => (t!("page-view-reflow"), Some(t!("page-view-reflow-go"))),
+            Notice::Switched => (t!("page-view-now-genko"), None),
         };
         let inner = r.shrink2(vec2(12.0, 0.0));
         ui.scope_builder(egui::UiBuilder::new().max_rect(inner).layout(egui::Layout::right_to_left(egui::Align::Center)), |ui| {
@@ -714,11 +740,15 @@ impl PageView {
                 let done = Rect::from_min_size(b.min, vec2(b.width() * part.clamp(0.0, 1.0), b.height()));
                 ui.painter().rect_filled(done, CornerRadius::same(2), theme::AI_BLUE);
             }
+            if *n == Notice::Switched && widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked() {
+                self.switched = false;
+            }
             if let Some(b) = &button
                 && widgets::small_button(ui, b).clicked()
             {
                 match n {
                     Notice::Holes(_, p) => self.go_page(*p),
+                    Notice::AsText(_) => self.target = self.lost.first.clone().map(Target::Place),
                     Notice::Waiting(_) => *action = Some(PageAction::ShowProposals),
                     _ => *action = Some(PageAction::DocSettings),
                 }

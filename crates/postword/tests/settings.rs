@@ -241,6 +241,8 @@ fn typing_a_text_size_keeps_the_line_pitch_ratio() {
         h.state_mut().set_body_text(pw_model::BodyText::default());
         h.state_mut().run(ids::PAPER, &ctx);
         h.run_steps(3);
+        h.get_by_label("組み方").click();
+        h.run_steps(3);
         type_number(&mut h, "大きさ", typed);
         h.get_by_label("決定").click();
         h.run_steps(3);

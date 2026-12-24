@@ -833,6 +833,107 @@ fn find_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// "Layout", and the pages after switching to manuscript paper.
+fn genko_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::ids;
+    use pw_i18n::tr;
+    use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, GridSetup, IdGen, ImageData, Mark, MarkKind, Mode, PageSetup, Picture};
+    let texts = library_texts(lang == "ja");
+    let make = |lost: bool| {
+        let mut n = 0;
+        let mut block = |kind, t: &str| {
+            n += 1;
+            Block::new(BlockId::new(format!("b{n}")).unwrap(), BlockAttrs::new(kind), t)
+        };
+        let mut blocks: Vec<Block> =
+            texts.iter().map(|(l, t)| block(if *l == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*l) }, t)).collect();
+        if lost {
+            for i in 0..4 {
+                let cell = Cell { table: 1 + i / 2, row: 0, col: i as u16 % 2, header: false, rows: 1, cols: 1 };
+                blocks.push(block(BlockKind::Cell(cell), "1"));
+            }
+            let math = |at: usize| Mark::new(MarkKind::Math { latex: "x+1".into(), display: false }, at..at + 1);
+            blocks.push(block(BlockKind::Paragraph, "\u{fffc} \u{fffc} \u{fffc}").with_marks([math(0), math(2), math(4)]));
+            let mut b = block(BlockKind::Picture, "");
+            let mut p = Picture::new(ImageData::new("a.png", "image/png", vec![1], Some((10, 10))), 500);
+            p.alt = texts[0].1.into();
+            b.attrs.picture = Some(p);
+            blocks.push(b);
+        }
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.title = texts[0].1.into();
+        doc
+    };
+    let wait = |h: &mut Harness<'static, App>| {
+        for _ in 0..400 {
+            h.run_steps(2);
+            if h.state().pages_ready() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
+        h.run_steps(3);
+    };
+    let own = GridSetup { chars: 30, lines: 15, size: Some(105), ruled: false, strict: true, ..GridSetup::default() };
+    for name in ["", "-lost", "-own", "-yoko", "-paper", "-small", "-tiny", "-done", "-done-lost", "-done-own", "-done-30", "-grid-off"] {
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        let mut doc = make(name.contains("lost"));
+        if matches!(name, "-own" | "-tiny" | "-done-own" | "-done-30") {
+            doc.set_mode(Mode::Genko);
+            doc.page = Some(PageSetup::default_for(Mode::Genko).with_paper("A4").rotated());
+            doc.grid = Some(match name {
+                "-tiny" => GridSetup { chars: 60, lines: 60, ..GridSetup::default() },
+                "-done-30" => GridSetup { chars: 30, lines: 15, ..GridSetup::default() },
+                _ => own,
+            });
+        }
+        app.replace_document(doc, None);
+        let mut h = harness(app, scale);
+        if name == "-small" {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        h.state_mut().ribbon_mut().set_active_tab("layout");
+        h.run_steps(3);
+        let ctx = h.ctx.clone();
+        let click = |h: &mut Harness<'static, App>, key: &str| {
+            // In English, a ribbon tab and a box in the window have the same name (the window comes later).
+            // In a narrow window some buttons are not shown
+            if let Some(n) = h.query_all_by_label(&tr(key)).last() {
+                n.click();
+            }
+            h.run_steps(4);
+        };
+        match name {
+            "-yoko" => {
+                h.state_mut().run(ids::PAPER, &ctx);
+                h.run_steps(3);
+                click(&mut h, "doc-settings-layout");
+            }
+            "-done-own" | "-done-30" => h.state_mut().run(ids::VIEW_PAGE, &ctx),
+            "-grid-off" => {
+                let at = h.get_by_label_contains(&tr("cmd-layout-grid")).rect().center();
+                h.hover_at(at);
+                h.run_steps(40);
+            }
+            _ => h.state_mut().run(ids::GENKO, &ctx),
+        }
+        h.run_steps(4);
+        if name == "-paper" {
+            click(&mut h, "doc-settings-page");
+        }
+        if name.starts_with("-done") {
+            if h.state().page_position().is_none() && !h.state().page_view_open() {
+                click(&mut h, "doc-settings-apply");
+            }
+            wait(&mut h);
+            click(&mut h, "page-view-whole");
+            wait(&mut h);
+        }
+        save(&mut h, dir, &format!("{lang}-genko{name}{suffix}.png"));
+    }
+}
+
 fn math_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     let ja = lang == "ja";
@@ -1091,6 +1192,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("pages") {
                 page_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("genko") {
+                genko_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("find") {
                 find_shots(&dir, lang, scale, suffix);
             }
@@ -1105,7 +1209,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find")) {
+            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

@@ -302,6 +302,7 @@ proposal-apply-failed = 提案を入れられない: { $error }
 status-chars = { $count } 字
 status-paragraphs = { $count } 段落
 status-mode-yokogaki = 横書き（書く画面）
+status-mode-genko = 原稿用紙（書く画面）
 status-mode-pages = 横書き（ページで見る）
 status-mode-pages-genko = 原稿用紙（ページで見る）
 status-saved = 保存済み: { $file }
@@ -581,6 +582,7 @@ cmd-layout-document_format = 文書フォーマット
     .tip = この文書の保存の形（2 版同梱／リフロー版だけ）と、文書の言語を決めます
     .aliases = 文書フォーマット設定|リフロー|リフロー版だけで保存|固定レイアウト|保存の形式|文書の言語|校正言語の設定|reflow
 doc-settings-title = 文書の設定
+doc-settings-layout = 組み方
 doc-settings-page = 用紙と余白
 doc-settings-form = 保存の形と言語
 doc-settings-meta = 題名と作者
@@ -611,6 +613,7 @@ page-paper-custom = 自由な大きさ
 page-portrait = 縦長
 page-landscape = 横長
 page-margins = 余白
+page-all-sides = まわり
 page-top = 上
 page-bottom = 下
 page-left = 左
@@ -624,6 +627,34 @@ page-text-pitch = 行送り
 page-reset = 既定に戻す
 page-now-landscape = 用紙を横長にしました
 page-now-portrait = 用紙を縦長にしました
+page-now-yokogaki = 横書きにしました。「原稿用紙で縦書き」で、前のマス目に戻せます
+
+## Layout
+layout-direction = 組み方向
+layout-horizontal = 横書き
+layout-manuscript = 原稿用紙（縦書き）
+grid-title = マス目
+grid-preset = { $count } 字詰め（{ $chars } 字 × { $lines } 行）
+grid-custom = 自由な字数
+grid-chars = 1 行
+    .unit = 字
+grid-lines = 1 枚
+    .unit = 行
+grid-size = 文字の大きさ
+grid-fit = 用紙いっぱいに合わせる
+grid-ruled = 線を出す
+grid-edges = 行の頭と終わり
+grid-hang = 「、」「。」を行の外に出す
+grid-strict = 「っ」「ー」も行の頭に置かない
+grid-too-large = この用紙に入る大きさは { $max } pt までです。
+grid-too-small = 文字が小さすぎます。用紙を大きくするか、字数か行数を減らしてください。
+genko-lost-tables = 表 { $count } 個は中の文字だけ
+genko-lost-math = 数式 { $count } 個は式の文字
+genko-lost-pictures = 画像 { $count } 枚は説明の文
+genko-lost-two = { $a }、{ $b }
+genko-lost-three = { $a }、{ $b }、{ $c }
+# English uses $count to choose between "it" and "them"
+genko-lost = { $list }で出ます。文書からは消えず、横書きに戻すと元どおりです。
 
 ## Settings window
 
@@ -1039,9 +1070,13 @@ page-view-waiting = 承認待ちの提案 { $count } 件は、このページに
 page-view-waiting-go = 提案を見る
 page-view-reflow = ここに出るのは、印刷と PDF の見え方です。
 page-view-reflow-go = 文書の設定
+page-view-as-text = 表、数式、画像の { $count } か所は、文字で出ています。
+page-view-as-text-go = 最初の場所へ
+page-view-now-genko = 原稿用紙にしました。書くときは「書く画面に戻る」を押します。
 page-view-failed = ページを作れませんでした。
 page-view-save-failed = ページの見方を設定に残せない: { $error }
 only-in-writing = 書く画面で使えます。
+only-in-genko = 原稿用紙の文書で使えます。
 
 # Printing
 print-title = 印刷

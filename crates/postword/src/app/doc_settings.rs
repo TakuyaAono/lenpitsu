@@ -1,5 +1,5 @@
-//! Document settings window: paper, margins and body text, save format and language, title and author (all
-//! per document).
+//! Document settings window: layout (horizontal or manuscript paper), paper and margins, save format and
+//! language, title and author (all per document).
 //!
 //! The window changes a copy, and "OK" puts it into the document. This is not text, so it is not covered by
 //! undo, but a change counts as an unsaved change. The save format is the same value as "File type" in the
@@ -7,7 +7,8 @@
 
 use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
-use pw_model::{BaseFonts, BodyText, Document, Mode, PAPERS, PageSetup};
+use pw_export::layout::{genko_margin, genko_max_margin, genko_max_size};
+use pw_model::{BaseFonts, BodyText, Document, GridSetup, MarkKind, Mode, PAPERS, PageSetup, Position};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
@@ -23,8 +24,14 @@ pub struct DocFormat {
     pub reflow_only: bool,
     /// Document language (`dc:language` of EPUB).
     pub language: String,
-    /// Paper and margins. `None` is the default.
+    /// Layout.
+    pub mode: Mode,
+    /// Paper and margins (for the current layout). `None` is the default.
     pub page: Option<PageSetup>,
+    /// Paper and margins of the other layout.
+    pub other_page: Option<PageSetup>,
+    /// Grid of the manuscript paper. `None` is the default.
+    pub grid: Option<GridSetup>,
     /// Character size and line spacing of the body text. `None` is the default.
     pub body_text: Option<BodyText>,
     /// Title set by the author. `None` follows the file name.
@@ -42,19 +49,26 @@ pub struct DocFormat {
 /// The list on the left of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Tab {
+    /// Layout.
+    Layout,
     Page,
     Form,
     Meta,
     Fonts,
 }
 
-const TABS: [Tab; 4] = [Tab::Page, Tab::Form, Tab::Meta, Tab::Fonts];
+const TABS: [Tab; 5] = [Tab::Layout, Tab::Page, Tab::Form, Tab::Meta, Tab::Fonts];
 
 /// The copy being changed in the window.
 #[derive(Clone, Debug, PartialEq)]
 pub(super) struct Draft {
     pub tab: Tab,
-    page: PageSetup,
+    mode: Mode,
+    /// Paper and margins (horizontal, manuscript paper).
+    pages: [PageSetup; 2],
+    grid: GridSetup,
+    /// The text size was corrected to one that fits the paper.
+    shrunk: bool,
     text: BodyText,
     /// Ratio of line spacing to character size. Kept when only the size changes (it changes only when the
     /// line spacing is changed).
@@ -74,7 +88,84 @@ pub(super) struct Draft {
     replace: Vec<Replace>,
 }
 
+/// Index into [`Draft::pages`].
+fn slot(mode: Mode) -> usize {
+    usize::from(mode == Mode::Genko)
+}
+
+/// What becomes text only on manuscript pages.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct Lost {
+    pub tables: usize,
+    pub math: usize,
+    pub pictures: usize,
+    /// The first place. If it has no characters (an empty cell, a picture without a description), the next
+    /// place that has some.
+    pub first: Option<Position>,
+}
+
+impl Lost {
+    pub(super) fn of(doc: &Document) -> Self {
+        let mut out = Self::default();
+        let mut table = None;
+        for b in doc.blocks() {
+            let cell = b.kind().cell().map(|c| c.table);
+            let new_table = cell.is_some() && cell != table;
+            table = cell;
+            let math: Vec<usize> = b.marks().iter().filter(|m| matches!(m.kind, MarkKind::Math { .. })).map(|m| m.range.start).collect();
+            let picture = b.picture();
+            out.tables += usize::from(new_table);
+            out.math += math.len();
+            out.pictures += usize::from(picture.is_some());
+            let written = picture.map_or(!b.is_empty(), |p| !p.alt.is_empty());
+            if out.first.is_none() && out.count() > 0 && written {
+                out.first = Some(Position::new(b.id.clone(), if cell.is_some() { 0 } else { math.into_iter().min().unwrap_or(0) }));
+            }
+        }
+        out
+    }
+
+    pub(super) fn count(&self) -> usize {
+        self.tables + self.math + self.pictures
+    }
+
+    /// The note shown above the layout settings. Lists only what the document has.
+    fn note(&self) -> Option<String> {
+        let mut items = Vec::new();
+        for (key, n) in [("genko-lost-tables", self.tables), ("genko-lost-math", self.math), ("genko-lost-pictures", self.pictures)] {
+            if n > 0 {
+                items.push(pw_i18n::tr_args(key, &[("count", n.into())]));
+            }
+        }
+        let list = match items.as_slice() {
+            [] => return None,
+            [a] => a.clone(),
+            [a, b] => t!("genko-lost-two", a = a.as_str(), b = b.as_str()),
+            [a, b, c, ..] => t!("genko-lost-three", a = a.as_str(), b = b.as_str(), c = c.as_str()),
+        };
+        Some(t!("genko-lost", list = list, count = self.count()))
+    }
+}
+
 impl Draft {
+    fn page(&self) -> PageSetup {
+        self.pages[slot(self.mode)]
+    }
+
+    /// The largest text that fits the paper.
+    fn max_size(&self) -> u16 {
+        genko_max_size(self.pages[slot(Mode::Genko)], self.grid)
+    }
+
+    /// If the chosen size does not fit the paper, corrects it to one that does.
+    fn fit_size(&mut self) {
+        let max = self.max_size().max(GridSetup::MIN_SIZE);
+        if self.grid.size.is_some_and(|s| s > max) {
+            self.grid.size = Some(max);
+            self.shrunk = true;
+        }
+    }
+
     /// A copy of the document with the contents of the window (fonts only).
     pub(super) fn preview(&self, doc: &Document) -> Document {
         let mut d = doc.clone();
@@ -108,7 +199,10 @@ impl App {
         DocFormat {
             reflow_only: self.reflow_only,
             language: doc.meta.language.clone(),
+            mode: doc.mode,
             page: doc.page,
+            other_page: doc.other_page,
+            grid: doc.grid,
             body_text: doc.body_text,
             title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
@@ -142,6 +236,31 @@ impl App {
         let doc = self.session.doc_for_ops();
         let p = p.normalized();
         doc.page = (p != PageSetup::default_for(doc.mode)).then_some(p);
+    }
+
+    /// Changes the layout. The text stays the same, and the paper and margins become those last used with
+    /// that layout.
+    pub fn set_mode(&mut self, mode: Mode) {
+        self.session.doc_for_ops().set_mode(mode);
+        if mode == Mode::Yokogaki
+            && let Some(v) = &mut self.page_view
+        {
+            v.set_switched(false);
+        }
+    }
+
+    /// Changes the grid of the manuscript paper. If it equals the default, goes back to "not specified".
+    pub fn set_grid(&mut self, g: GridSetup) {
+        let g = g.normalized();
+        self.session.doc_for_ops().grid = (g != GridSetup::default()).then_some(g);
+    }
+
+    /// Switches to horizontal, and says so in the bar at the bottom.
+    pub(super) fn make_horizontal(&mut self) {
+        if self.session.doc().mode != Mode::Yokogaki {
+            self.set_mode(Mode::Yokogaki);
+            self.notify(t!("page-now-yokogaki"));
+        }
     }
 
     /// Changes the character size and line spacing of the body text. If equal to the default, goes back to
@@ -186,7 +305,10 @@ impl App {
         let title = f.title.unwrap_or_default();
         Draft {
             tab,
-            page: self.session.doc().page_setup(),
+            mode: f.mode,
+            pages: [Mode::Yokogaki, Mode::Genko].map(|m| self.session.doc().page_for(m)),
+            grid: self.session.doc().grid_setup(),
+            shrunk: false,
             text,
             pitch_ratio: text.ratio(),
             reflow_only: f.reflow_only,
@@ -206,6 +328,11 @@ impl App {
         self.doc_settings = Some(self.draft(tab));
     }
 
+    /// Opens "Layout" with manuscript paper chosen.
+    pub(super) fn open_genko_settings(&mut self) {
+        self.doc_settings = Some(Draft { mode: Mode::Genko, ..self.draft(Tab::Layout) });
+    }
+
     /// Whether something was changed in the window and not confirmed yet.
     pub(super) fn doc_settings_changed(&self) -> bool {
         self.doc_settings.as_ref().is_some_and(|d| {
@@ -214,8 +341,26 @@ impl App {
         })
     }
 
-    fn apply_doc_settings(&mut self, d: &Draft) {
-        self.set_page_setup(d.page);
+    fn apply_doc_settings(&mut self, mut d: Draft, ctx: &egui::Context) {
+        let was = self.session.doc().mode;
+        d.fit_size();
+        // The paper of each layout is put in while that layout is on
+        for mode in [Mode::Yokogaki, Mode::Genko] {
+            self.session.doc_for_ops().set_mode(mode);
+            self.set_page_setup(d.pages[slot(mode)]);
+        }
+        self.session.doc_for_ops().set_mode(was);
+        self.set_grid(d.grid);
+        if d.mode == Mode::Yokogaki {
+            self.make_horizontal();
+        } else if was != Mode::Genko {
+            self.set_mode(Mode::Genko);
+            // The writing view stays horizontal, so the pages are shown to make the change visible
+            self.open_page_view(ctx);
+            if let Some(v) = &mut self.page_view {
+                v.set_switched(true);
+            }
+        }
         self.set_body_text(d.text);
         self.session.doc_for_ops().fonts = d.fonts.clone();
         self.session.doc_for_ops().embed_fonts = d.embed_fonts.clone();
@@ -260,17 +405,18 @@ impl App {
             ],
             focus_button: Some(0),
         };
-        let mode = self.session.doc().mode;
+        let lost = if draft.tab == Tab::Layout && draft.mode == Mode::Genko { Lost::of(self.session.doc()).note() } else { None };
         // The name shown faintly in the box when the title is empty (the file name)
         let hint = self.title.clone();
         let mut fonts_act = None;
         let mut lists = std::mem::take(&mut self.doc_font_lists);
         let out = show(ctx, &d, |ui, _| {
-            let names = [t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
+            let names = [t!("doc-settings-layout"), t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let at = TABS.iter().position(|t| *t == draft.tab).unwrap_or(0);
             let (picked, ()) = widgets::with_nav(ui, at, &names, false, |ui| match draft.tab {
-                Tab::Page => page_tab(ui, &mut draft, mode),
+                Tab::Layout => layout_tab(ui, &mut draft, lost.as_deref()),
+                Tab::Page => page_tab(ui, &mut draft),
                 Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
                 Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| {
@@ -284,8 +430,8 @@ impl App {
         });
         // Also look at a language tag edited in the same frame (when confirmed with Enter)
         if out.button == Some(0) && pw_i18n::normalize_tag(&draft.language).is_some() {
-            self.apply_doc_settings(&draft);
             self.doc_settings = None;
+            self.apply_doc_settings(draft, ctx);
         } else if out.cancelled || out.button == Some(1) {
             self.doc_settings = None;
         } else {
@@ -300,17 +446,184 @@ impl App {
     }
 }
 
-fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
+/// Settings on the left, sample on the right. `width` is the width of the settings.
+fn beside_preview(ui: &mut egui::Ui, id: &str, width: f32, d: &mut Draft, add: impl FnOnce(&mut egui::Ui, &mut Draft)) {
+    let full = ui.available_rect_before_wrap();
+    let (left, right) = full.split_left_right_at_x((full.left() + width + 48.0).min(full.right()));
+    widgets::padded(&mut ui.new_child(UiBuilder::new().max_rect(left)), id, |ui| add(ui, d));
+    preview(ui, right, d);
+}
+
+/// "Reset to default" without a frame. The left edge of its text is aligned with the heading.
+fn reset_button(ui: &mut egui::Ui) -> bool {
+    let reset = t!("page-reset");
+    let size = vec2(widgets::button_width(ui, ButtonKind::Quiet, &reset), theme::CONTROL_HEIGHT);
+    let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
+    let mut quiet = ui.new_child(UiBuilder::new().max_rect(r.translate(vec2(-8.0, 0.0))));
+    widgets::button(&mut quiet, ButtonKind::Quiet, &reset).clicked()
+}
+
+/// Makes it a number in steps of 0.1.
+fn tenths(v: f32) -> u16 {
+    (v * 10.0).round() as u16
+}
+
+/// "Layout". `lost` is the note about what becomes text only on manuscript paper.
+fn layout_tab(ui: &mut egui::Ui, d: &mut Draft, lost: Option<&str>) {
+    if let Some(text) = lost {
+        ui.spacing_mut().item_spacing.y = 0.0;
+        egui::Frame::new().fill(theme::WARN_TINT).inner_margin(egui::Margin::symmetric(24, 10)).show(ui, |ui| {
+            ui.set_width(ui.available_width());
+            widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(text).color(theme::WARN_INK));
+        });
+    }
+    let names = [t!("layout-horizontal"), t!("layout-manuscript")];
+    let names = [names[0].as_str(), names[1].as_str()];
+    let text = [(t!("page-text-size"), "pt".to_string()), (t!("page-text-pitch"), "pt".to_string())];
+    let grid = [(t!("grid-chars"), t!("grid-chars.unit")), (t!("grid-lines"), t!("grid-lines.unit"))];
+    // Made wider in languages with long item names
+    let need = text.iter().chain(&grid).map(|(l, u)| widgets::number_width(ui, l, u)).fold(124.0, f32::max);
+    let inner = (need * 2.0 + 24.0).max(widgets::segmented_width(ui, &names));
+    let col = (inner - 24.0) / 2.0;
+    beside_preview(ui, "pw-doc-layout", inner, d, |ui, d| {
+        ui.label(theme::heading(t!("layout-direction")));
+        ui.add_space(10.0);
+        let at = slot(d.mode);
+        if let Some(i) = widgets::segmented(ui, inner, at, &names.map(|n| (None, n))) {
+            d.mode = [Mode::Yokogaki, Mode::Genko][i];
+        }
+        ui.add_space(16.0);
+        match d.mode {
+            Mode::Yokogaki => text_fields(ui, d, col, &text),
+            Mode::Genko => grid_fields(ui, d, inner, col, &grid),
+        }
+    });
+}
+
+/// Characters of horizontal body text.
+fn text_fields(ui: &mut egui::Ui, d: &mut Draft, col: f32, labels: &[(String, String); 2]) {
+    ui.label(theme::heading(t!("page-text")));
+    ui.add_space(10.0);
+    let pt = |v: u16| f32::from(v) / 10.0;
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 24.0;
+        let t = &mut d.text;
+        let mut size = pt(t.size);
+        if widgets::number(ui, col, &labels[0].0, &mut size, 5.0..=40.0, "pt") {
+            // Compute from the remembered ratio, not from the current line spacing (so that the "1" while
+            // typing "12" does not break the ratio)
+            *t = BodyText::with_ratio(tenths(size), d.pitch_ratio);
+        }
+        // Read the value after the size change (the earlier value would be rounded up by the new lower limit
+        // and change the line spacing too)
+        let mut pitch = pt(t.pitch);
+        if widgets::number(ui, col, &labels[1].0, &mut pitch, pt(t.size)..=pt(t.size) * 4.0, "pt") {
+            *t = BodyText { pitch: tenths(pitch), ..*t }.normalized();
+            d.pitch_ratio = t.ratio();
+        }
+    });
+    ui.add_space(20.0);
+    if reset_button(ui) {
+        d.text = BodyText::default();
+        d.pitch_ratio = d.text.ratio();
+    }
+}
+
+/// List of grids (characters, lines).
+const GRIDS: [(u16, u16); 2] = [(20, 20), (20, 10)];
+
+/// Grid of the manuscript paper.
+fn grid_fields(ui: &mut egui::Ui, d: &mut Draft, inner: f32, col: f32, labels: &[(String, String); 2]) {
+    let before = d.grid;
+    // The text size is not corrected while a number is being typed
+    let mut typing = false;
+    ui.label(theme::heading(t!("grid-title")));
+    ui.add_space(10.0);
+    let g = &mut d.grid;
+    let items = GRIDS.map(|(c, l)| ((g.chars, g.lines) == (c, l), t!("grid-preset", count = u32::from(c) * u32::from(l), chars = c, lines = l)));
+    let shown = items.iter().find(|i| i.0).map_or_else(|| t!("grid-custom"), |i| i.1.clone());
+    if let Some(i) = widgets::select(ui, "pw-grid", inner, &shown, &t!("grid-title"), &items) {
+        (g.chars, g.lines) = GRIDS[i];
+    }
+    ui.add_space(8.0);
+    let counts = f32::from(*GridSetup::COUNTS.start())..=f32::from(*GridSetup::COUNTS.end());
+    ui.horizontal(|ui| {
+        ui.spacing_mut().item_spacing.x = 24.0;
+        for (v, (name, unit)) in [&mut g.chars, &mut g.lines].into_iter().zip(labels) {
+            let mut n = f32::from(*v);
+            let r = widgets::number_field(ui, col, name, &mut n, counts.clone(), unit);
+            typing |= r.has_focus();
+            if r.changed() {
+                *v = n.round() as u16;
+            }
+        }
+    });
+    ui.add_space(8.0);
+    let max = d.max_size();
+    let mut size = f32::from(d.grid.size.unwrap_or(max)) / 10.0;
+    let free = d.grid.size.is_some();
+    ui.add_enabled_ui(free, |ui| {
+        // Sizes that do not fit the paper can be typed too, and are corrected on leaving the box
+        let least = if free { f32::from(GridSetup::MIN_SIZE) / 10.0 } else { 0.0 };
+        let r = widgets::number_field(ui, inner, &t!("grid-size"), &mut size, least..=999.0, "pt");
+        typing |= r.has_focus();
+        if free && r.changed() {
+            d.grid.size = Some(tenths(size));
+        }
+    });
+    if d.grid != before {
+        d.shrunk = false;
+    }
+    let over = d.grid.size.is_some_and(|s| s > max.max(GridSetup::MIN_SIZE));
+    if !typing {
+        d.fit_size();
+    }
+    let max = d.max_size();
+    let note = if max < GridSetup::MIN_SIZE {
+        Some(t!("grid-too-small"))
+    } else if over || d.shrunk {
+        Some(t!("grid-too-large", max = f64::from(max) / 10.0))
+    } else {
+        None
+    };
+    if let Some(n) = note {
+        ui.add_space(4.0);
+        widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(n).color(theme::WARN_INK));
+        ui.add_space(4.0);
+    }
+    if widgets::checkbox(ui, !free, &t!("grid-fit")).clicked() {
+        d.grid.size = if free { None } else { Some(max.max(GridSetup::MIN_SIZE)) };
+        d.shrunk = false;
+    }
+    let g = &mut d.grid;
+    if widgets::checkbox(ui, g.ruled, &t!("grid-ruled")).clicked() {
+        g.ruled = !g.ruled;
+    }
+    ui.add_space(8.0);
+    ui.label(theme::heading(t!("grid-edges")));
+    ui.add_space(4.0);
+    if widgets::checkbox(ui, g.hang, &t!("grid-hang")).clicked() {
+        g.hang = !g.hang;
+    }
+    if widgets::checkbox(ui, g.strict, &t!("grid-strict")).clicked() {
+        g.strict = !g.strict;
+    }
+    ui.add_space(2.0);
+    if reset_button(ui) {
+        d.grid = GridSetup::default();
+        d.shrunk = false;
+    }
+}
+
+/// "Paper and margins".
+fn page_tab(ui: &mut egui::Ui, d: &mut Draft) {
     let labels = [t!("page-top"), t!("page-bottom"), t!("page-left"), t!("page-right")];
-    let text_labels = [t!("page-text-size"), t!("page-text-pitch")];
     // Margins in 2 columns. Widen for languages with long labels
-    let need = labels.iter().chain(&text_labels).map(|l| widgets::number_width(ui, l, "mm")).fold(0.0, f32::max);
-    let col = need.max(124.0);
+    let col = labels.iter().map(|l| widgets::number_width(ui, l, "mm")).fold(124.0, f32::max);
     let inner = col * 2.0 + 24.0;
-    let full = ui.max_rect();
-    let (left, right) = full.split_left_right_at_x((full.left() + inner + 48.0).min(full.right()));
-    widgets::padded(&mut ui.new_child(UiBuilder::new().max_rect(left)), "pw-doc-page", |ui| {
-        let p = &mut d.page;
+    beside_preview(ui, "pw-doc-page", inner, d, |ui, d| {
+        let mode = d.mode;
+        let p = &mut d.pages[slot(mode)];
         ui.label(theme::heading(t!("page-paper")));
         ui.add_space(10.0);
         let item = |name: &str, w: u16, h: u16| {
@@ -332,65 +645,44 @@ fn page_tab(ui: &mut egui::Ui, d: &mut Draft, mode: Mode) {
         ui.add_space(20.0);
         ui.label(theme::heading(t!("page-margins")));
         ui.add_space(10.0);
-        let mut v = [p.top, p.bottom, p.left, p.right].map(|v| f32::from(v) / 10.0);
-        let mut changed = false;
-        for pair in [0, 2] {
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 24.0;
-                for i in [pair, pair + 1] {
-                    changed |= widgets::number(ui, col, &labels[i], &mut v[i], 0.0..=600.0, "mm");
-                }
-            });
+        if mode == Mode::Genko {
+            // The grid is placed at the center of the paper, so there is only one margin
+            let name = t!("page-all-sides");
+            let mut v = f32::from(genko_margin(*p)) / 10.0;
+            let max = f32::from(genko_max_margin(*p)) / 10.0;
+            let w = widgets::number_width(ui, &name, "mm").max(col);
+            if widgets::number(ui, w, &name, &mut v, 0.0..=max, "mm") {
+                let v = tenths(v);
+                *p = PageSetup { top: v, bottom: v, left: v, right: v, ..*p }.normalized();
+            }
             ui.add_space(8.0);
-        }
-        if changed {
-            let [top, bottom, left, right] = v.map(|v| (v * 10.0).round() as u16);
-            *p = PageSetup { top, bottom, left, right, ..*p }.normalized();
-        }
-        // On manuscript paper the grid decides the character size
-        if mode == Mode::Yokogaki {
-            ui.add_space(12.0);
-            ui.label(theme::heading(t!("page-text")));
-            ui.add_space(10.0);
-            let pt = |v: u16| f32::from(v) / 10.0;
-            let units = |v: f32| (v * 10.0).round() as u16;
-            ui.horizontal(|ui| {
-                ui.spacing_mut().item_spacing.x = 24.0;
-                let t = &mut d.text;
-                let mut size = pt(t.size);
-                if widgets::number(ui, col, &text_labels[0], &mut size, 5.0..=40.0, "pt") {
-                    // Compute from the remembered ratio, not from the current line spacing (so that the "1"
-                    // while typing "12" does not break the ratio)
-                    *t = BodyText::with_ratio(units(size), d.pitch_ratio);
-                }
-                // Read the value after the size change (the earlier value would be rounded up by the new
-                // lower limit and change the line spacing too)
-                let mut pitch = pt(t.pitch);
-                if widgets::number(ui, col, &text_labels[1], &mut pitch, pt(t.size)..=pt(t.size) * 4.0, "pt") {
-                    *t = BodyText { pitch: units(pitch), ..*t }.normalized();
-                    d.pitch_ratio = t.ratio();
-                }
-            });
-            ui.add_space(8.0);
+        } else {
+            let mut v = [p.top, p.bottom, p.left, p.right].map(|v| f32::from(v) / 10.0);
+            let mut changed = false;
+            for pair in [0, 2] {
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().item_spacing.x = 24.0;
+                    for i in [pair, pair + 1] {
+                        changed |= widgets::number(ui, col, &labels[i], &mut v[i], 0.0..=600.0, "mm");
+                    }
+                });
+                ui.add_space(8.0);
+            }
+            if changed {
+                let [top, bottom, left, right] = v.map(tenths);
+                *p = PageSetup { top, bottom, left, right, ..*p }.normalized();
+            }
         }
         ui.add_space(12.0);
-        // This button has no frame, so align the left edge of its text with the heading
-        let reset = t!("page-reset");
-        let size = vec2(widgets::button_width(ui, ButtonKind::Quiet, &reset), theme::CONTROL_HEIGHT);
-        let (r, _) = ui.allocate_exact_size(size, egui::Sense::hover());
-        let mut quiet = ui.new_child(UiBuilder::new().max_rect(r.translate(vec2(-8.0, 0.0))));
-        let fresh = PageSetup::default_for(mode);
-        if widgets::button(&mut quiet, ButtonKind::Quiet, &reset).clicked() {
-            *p = fresh;
-            d.text = BodyText::default();
-            d.pitch_ratio = d.text.ratio();
+        if reset_button(ui) {
+            *p = PageSetup::default_for(mode);
         }
     });
-    preview(ui, right, d.page, d.text, mode);
 }
 
 /// Paper preview.
-fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, t: BodyText, mode: Mode) {
+fn preview(ui: &mut egui::Ui, area: Rect, d: &Draft) {
+    let (p, t, g, mode) = (d.page(), d.text, d.grid, d.mode);
     if area.width() < 140.0 {
         return;
     }
@@ -399,7 +691,7 @@ fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, t: BodyText, mode: Mode)
     paint.vline(area.left(), area.y_range(), Stroke::new(1.0, theme::RULE));
     let (chars, lines) = match mode {
         Mode::Yokogaki => pw_export::layout::yokogaki_capacity(p, t),
-        Mode::Genko => (20, 20),
+        Mode::Genko => (g.chars.into(), g.lines.into()),
     };
     let mm = |v: u16| f32::from(v) / 10.0;
     let text = t!("page-capacity", chars = chars, lines = lines);
@@ -429,12 +721,14 @@ fn preview(ui: &mut egui::Ui, area: Rect, p: PageSetup, t: BodyText, mode: Mode)
             }
         }
         Mode::Genko => {
-            let line = Stroke::new(0.7, Color32::from_rgb(0xD9, 0x9A, 0x8C));
-            for [x, y, w, h] in pw_export::layout::genko_columns_mm(p) {
+            // Even without lines, the grid is shown faintly so that its place can be seen
+            let color = if g.ruled { Color32::from_rgb(0xD9, 0x9A, 0x8C) } else { Color32::from_rgb(0xEE, 0xE2, 0xDE) };
+            let line = Stroke::new(0.7, color);
+            for [x, y, w, h] in pw_export::layout::genko_columns_mm(p, g) {
                 let col = Rect::from_min_size(sheet.min + vec2(x, y) * k, vec2(w, h) * k);
                 paint.rect_stroke(col, 0, line, StrokeKind::Middle);
-                for i in 1..20 {
-                    paint.hline(col.x_range(), col.top() + col.height() * i as f32 / 20.0, line);
+                for i in 1..g.chars {
+                    paint.hline(col.x_range(), col.top() + col.height() * f32::from(i) / f32::from(g.chars), line);
                 }
             }
         }
