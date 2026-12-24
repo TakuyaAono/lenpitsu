@@ -1117,6 +1117,8 @@ page-view-as-text = 表、数式、画像の { $count } か所は、文字で出
 page-view-as-text-go = 最初の場所へ
 page-view-failed = ページを作れませんでした。
 page-view-save-failed = ページの見方を設定に残せない: { $error }
+# Shown when hovering over the button of a command that is not made yet
+not-yet = この版ではまだ使えません。
 only-in-writing = 書く画面で使えます。
 only-in-genko = 原稿用紙の文書で使えます。
 # Reasons why "Sideways in vertical" cannot be pressed

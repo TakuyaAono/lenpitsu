@@ -920,6 +920,9 @@ impl App {
             checked,
             why: None,
         };
+        if NOT_YET.contains(&c) {
+            return CmdState { enabled: false, checked: false, why: Some("not-yet") };
+        }
         if self.page_view.is_some() && edits_text(c) {
             return CmdState { enabled: false, checked: false, why: Some("only-in-writing") };
         }
@@ -1029,7 +1032,6 @@ impl App {
                 let t = edit::tcy_state(doc, sel);
                 CmdState { enabled: t.is_ok(), checked: t == Ok(true), why: t.err() }
             }
-            // Does not work yet
             _ => CmdState {
                 enabled: false,
                 checked: false,
@@ -1351,6 +1353,10 @@ fn edits_text(c: CommandId) -> bool {
             | ids::AI_PROTECT
     )
 }
+
+/// Commands that have a button but are not made yet. The button is gray, and says so on hover.
+const NOT_YET: [CommandId; 8] =
+    [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::PAGE_BREAK, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

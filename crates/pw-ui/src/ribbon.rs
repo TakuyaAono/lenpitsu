@@ -1031,6 +1031,7 @@ fn search_row(
     let info = command::info(h.id)?;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, st.enabled, info.label()));
+    let resp = if st.enabled { resp } else { resp.on_hover_text(tooltip(info, st)) };
     let p = ui.painter();
     if selected || resp.hovered() {
         p.rect_filled(rect, 4.0, theme::AI_TINT);

@@ -1237,6 +1237,8 @@ page-view-as-text = { $count ->
 page-view-as-text-go = Go to the first
 page-view-failed = The pages could not be made.
 page-view-save-failed = The page view choice could not be saved: { $error }
+# Shown on buttons for commands that are not made yet
+not-yet = Not available in this version yet.
 only-in-writing = Available in the writing view.
 only-in-genko = Works in manuscript documents.
 # Why "Sideways in vertical" is off

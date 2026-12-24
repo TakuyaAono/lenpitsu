@@ -16,6 +16,14 @@ Getting started
    you accept them (this is the initial setting).
 
 
+What it does not do yet
+-----------------------
+Footnotes, table of contents, page breaks, columns, and changing themes or styles are
+not available yet. Their buttons are gray, and pointing at one tells you so.
+Manuscript paper does not show text formatting, and shows tables, math and pictures as
+text only.
+
+
 If you see "Windows protected your PC"
 --------------------------------------
 This trial version is not signed yet, so Windows may ask you to confirm when you open

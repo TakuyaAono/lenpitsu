@@ -141,3 +141,50 @@ fn picking_a_font_keeps_the_selection_and_typing() {
     h.run_steps(3);
     assert!(h.query_by_label(&tr("font-follow-body")).is_none() && fonts(&h).is_empty());
 }
+
+/// Pressing the button of a command that is not made yet does nothing, and hovering says so. The same in the
+/// list of the command search.
+#[test]
+fn commands_not_made_yet_say_so() {
+    let not_yet = [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::PAGE_BREAK, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+    for lang in ["ja", "en"] {
+        let mut h = harness(Document::new(), lang, 1280.0);
+        let why = tr("not-yet");
+        assert_ne!(why, "not-yet");
+        for t in h.state().ribbon().tabs().to_vec() {
+            h.state_mut().ribbon_mut().set_active_tab(t.id);
+            h.run_steps(3);
+            for cmd in t.groups.iter().flat_map(|g| &g.items).map(|i| i.cmd) {
+                let says = h.state().cmd_state(cmd).why == Some("not-yet");
+                assert_eq!(says, not_yet.contains(&cmd), "{cmd:?}");
+                if !says {
+                    continue;
+                }
+                let before = h.state().session().doc().clone();
+                let name = command::info(cmd).unwrap().label();
+                h.get_by_role_and_label(egui::accesskit::Role::Button, &name).click();
+                h.run_steps(2);
+                assert_eq!(h.state().session().doc().blocks(), before.blocks());
+                h.get_by_role_and_label(egui::accesskit::Role::Button, &name).hover();
+                h.run_steps(8);
+                assert!(h.query_by_label(&why).is_some(), "{lang} {name}");
+            }
+        }
+        // It does not say "works in the writing view" even while looking at the pages
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::VIEW_PAGE, &ctx);
+        assert_eq!(h.state().cmd_state(ids::INSERT_FOOTNOTE).why, Some("not-yet"));
+        h.state_mut().run(ids::VIEW_EDIT, &ctx);
+
+        h.state_mut().ribbon_mut().set_active_tab("home");
+        h.run_steps(3);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("command-search")).click();
+        h.run_steps(3);
+        let name = command::info(ids::INSERT_FOOTNOTE).unwrap().label();
+        h.event(egui::Event::Text(name.clone()));
+        h.run_steps(4);
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &name).hover();
+        h.run_steps(8);
+        assert!(h.query_by_label(&why).is_some(), "{lang} 検索");
+    }
+}
