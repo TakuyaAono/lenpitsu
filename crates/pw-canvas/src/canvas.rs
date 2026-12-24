@@ -894,7 +894,7 @@ impl Canvas {
                     StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(format!("{}, {family}", inline::quote(f))))),
                     r,
                 ),
-                MarkKind::Ruby { .. } | MarkKind::Math { .. } => {}
+                MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => {}
             }
         }
         let mut gaps = spacing.clone();

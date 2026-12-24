@@ -1213,6 +1213,9 @@ page-view-failed = The pages could not be made.
 page-view-save-failed = The page view choice could not be saved: { $error }
 only-in-writing = Available in the writing view.
 only-in-genko = Works in manuscript documents.
+# Why "Sideways in vertical" is off
+tcy-select = Select two or three characters first.
+tcy-in-ruby = Select all of the text that shares the reading aid.
 
 # Printing
 print-title = Print

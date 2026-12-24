@@ -590,7 +590,12 @@ impl Canvas {
                     let (s, e) = edit::ordered(doc, &self.sel);
                     if fwd { e } else { s }
                 } else {
-                    step(doc, &focus, fwd, m.command)
+                    // Characters set side by side move as one
+                    let mut p = step(doc, &focus, fwd, m.command);
+                    if let Some(r) = doc.block(&p.block).and_then(|b| b.tcy_ranges().into_iter().find(|r| r.start < p.offset && p.offset < r.end)) {
+                        p.offset = if fwd { r.end } else { r.start };
+                    }
+                    p
                 };
                 self.move_to(p, m.shift);
             }

@@ -10,7 +10,7 @@ use egui::{Event, Key, Modifiers, PointerButton, Pos2, Rect, pos2, vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use postword::App;
-use pw_canvas::Composition;
+use pw_canvas::{Composition, edit};
 use pw_core::{DeleteGuard, Edit, EditKind};
 use pw_core::command::ids;
 use pw_i18n::{t, tr};
@@ -566,4 +566,116 @@ fn suggestions_on_the_squares() {
     assert_eq!(shown(&h), None);
     assert_eq!(doc(&h).blocks().last().unwrap().text(), "足した段落");
     assert!(h.state().canvas().is_focused());
+}
+
+/// Setting characters side by side in vertical text.
+#[test]
+fn letters_side_by_side() {
+    let ruby = Mark::new(MarkKind::Ruby { text: "ひ".into(), alt: false }, 4..5);
+    let mut h = sheets(vec![text("a", "八月31日と12月").with_marks([ruby]), text("b", "あ")], 5, 5);
+    let pick = |h: &mut Harness<'_, App>, from: usize, to: usize| {
+        let d = doc(h).clone();
+        let id = d.blocks()[0].id.clone();
+        h.state_mut().canvas_mut().set_selection(&d, Selection { anchor: Position::new(id.clone(), from), focus: Position::new(id, to) });
+        h.run_steps(2);
+    };
+    let state = |h: &Harness<'_, App>| {
+        let s = h.state().cmd_state(ids::INSERT_TCY);
+        (s.enabled, s.checked, s.why)
+    };
+    let press = |h: &mut Harness<'_, App>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::INSERT_TCY, &ctx);
+        h.run_steps(3);
+    };
+    let place = |h: &Harness<'_, App>, i: usize| h.state().canvas().range_rect(doc(h), &BlockId::new("a").unwrap(), i..i + 1).unwrap();
+    let ranges = |h: &Harness<'_, App>| doc(h).blocks()[0].tcy_ranges();
+    for (from, to, why) in [(2, 3, "tcy-select"), (0, 4, "tcy-select"), (2, 2, "tcy-select")] {
+        pick(&mut h, from, to);
+        assert_eq!(state(&h), (false, false, Some(why)), "{from}..{to}");
+    }
+    // 「31」 and 「12」 in one cell each
+    pick(&mut h, 2, 4);
+    assert_eq!(state(&h), (true, false, None));
+    press(&mut h);
+    assert_eq!(state(&h), (true, true, None));
+    pick(&mut h, 6, 8);
+    press(&mut h);
+    assert_eq!(ranges(&h), [2..4, 6..8]);
+    assert_eq!((place(&h, 2), place(&h, 3), place(&h, 4)), (square(&h, 0, 2), square(&h, 0, 2), square(&h, 0, 3)));
+    // One more character fits on the line
+    assert_eq!((place(&h, 5), place(&h, 6), place(&h, 7)), (square(&h, 0, 4), square(&h, 1, 0), square(&h, 1, 0)));
+    // The same on the page
+    let made = pw_export::layout::layout(doc(&h), "").unwrap();
+    let cells = made.pages[0].items.iter().filter_map(|i| if let pw_page::Item::Cell(c) = i { Some((c.text.clone(), c.tcy)) } else { None });
+    assert_eq!(cells.filter(|c| c.1).map(|c| c.0).collect::<Vec<_>>(), ["31", "12"]);
+    // The caret moves over them as one
+    put(&mut h, "a", 2);
+    key(&mut h, Key::ArrowDown);
+    assert_eq!((at(&h).1, caret(&h)), (4, (0, 3)));
+    key(&mut h, Key::ArrowUp);
+    assert_eq!((at(&h).1, caret(&h)), (2, (0, 2)));
+
+    // Remains after saving and reading. Neighboring ones do not mix
+    let bytes = save(doc(&h));
+    let back = load(&bytes);
+    assert_eq!(back.blocks()[0].tcy_ranges(), [2..4, 6..8]);
+    assert_eq!(back.blocks()[0].text(), "八月31日と12月");
+    // Remains after copying and pasting, and does not mix when pasted side by side. A part that was cut off
+    // does not remain
+    pick(&mut h, 2, 4);
+    let copied = edit::copy_blocks(doc(&h), h.state().canvas().selection());
+    pick(&mut h, 9, 9);
+    for _ in 0..2 {
+        let at = h.state().canvas().selection().clone();
+        let next = edit::insert_blocks(h.state_mut().session_and_ai().0, &at, &copied, 0).unwrap();
+        let d = doc(&h).clone();
+        h.state_mut().canvas_mut().set_selection(&d, next);
+    }
+    assert_eq!(ranges(&h), [2..4, 6..8, 9..11, 11..13]);
+    pick(&mut h, 3, 6);
+    assert!(edit::copy_blocks(doc(&h), h.state().canvas().selection())[0].tcy_ranges().is_empty());
+
+    let three = block("x", BlockKind::Paragraph, "100").with_marks([Mark::new(MarkKind::tcy(), 0..3)]);
+    let part = Document::from_blocks(vec![three], IdGen::new()).unwrap();
+    let id = part.blocks()[0].id.clone();
+    let cut = edit::copy_blocks(&part, &Selection { anchor: Position::new(id.clone(), 0), focus: Position::new(id, 2) });
+    assert!(cut[0].tcy_ranges().is_empty());
+
+    // Backspace deletes the characters inside one by one. When only one remains the mark is removed, and does
+    // not come back when typing after it
+    put(&mut h, "a", 4);
+    key(&mut h, Key::Backspace);
+    assert_eq!((doc(&h).blocks()[0].text(), ranges(&h).len()), ("八月3日と12月3131", 3));
+    h.event(Event::Text("0".into()));
+    h.run_steps(3);
+    assert_eq!((doc(&h).blocks()[0].text(), ranges(&h).len()), ("八月30日と12月3131", 3));
+    // Pressing again puts it back. Ctrl+Z sets them side by side again
+    pick(&mut h, 6, 8);
+    press(&mut h);
+    assert_eq!((ranges(&h), state(&h)), (vec![9..11, 11..13], (true, false, None)));
+    let ctx = h.ctx.clone();
+    h.state_mut().run(ids::UNDO, &ctx);
+    h.run_steps(2);
+    assert_eq!(ranges(&h), [6..8, 9..11, 11..13]);
+    // Something that would cut furigana in the middle
+    let ruby = Mark::new(MarkKind::Ruby { text: "に".into(), alt: false }, 1..3);
+    let mut h = sheets(vec![text("a", "あ12い").with_marks([ruby])], 5, 5);
+    pick(&mut h, 0, 2);
+    assert_eq!(state(&h), (false, false, Some("tcy-in-ruby")));
+    pick(&mut h, 1, 3);
+    press(&mut h);
+    assert_eq!(load(&save(doc(&h))).blocks()[0].source(), doc(&h).blocks()[0].source());
+    // Cannot be used in horizontal writing
+    let mut h = common::show(App::new(Document::new(), None), (1280.0, 800.0), 1.0 / 60.0, 3);
+    h.state_mut().set_autosave_root(None);
+    assert_eq!(state(&h), (false, false, Some("only-in-genko")));
+}
+
+fn save(d: &Document) -> Vec<u8> {
+    pw_export::epub::save(&mut d.clone(), &Default::default()).unwrap()
+}
+
+fn load(bytes: &[u8]) -> Document {
+    pw_export::epub::load(bytes).unwrap().doc
 }

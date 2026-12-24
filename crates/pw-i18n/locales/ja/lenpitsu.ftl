@@ -1093,6 +1093,9 @@ page-view-failed = ページを作れませんでした。
 page-view-save-failed = ページの見方を設定に残せない: { $error }
 only-in-writing = 書く画面で使えます。
 only-in-genko = 原稿用紙の文書で使えます。
+# Reasons why "Sideways in vertical" cannot be pressed
+tcy-select = 2 字か 3 字を選ぶと使えます。
+tcy-in-ruby = ふりがなの付いた字は、全部を選ぶと使えます。
 
 # Printing
 print-title = 印刷

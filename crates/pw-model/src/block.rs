@@ -163,6 +163,27 @@ impl Block {
         &self.marks
     }
 
+    /// Ranges of characters set side by side in one cell (from the front). Only those of 2 or 3 characters
+    /// that contain no objects and do not cut a furigana range in the middle.
+    pub fn tcy_ranges(&self) -> Vec<Range<usize>> {
+        let mut out: Vec<Range<usize>> = Vec::new();
+        for m in self.marks.iter().filter(|m| matches!(m.kind, crate::MarkKind::Tcy(_))) {
+            if self.can_tcy(&m.range) && out.iter().all(|r| m.range.end <= r.start || r.end <= m.range.start) {
+                out.push(m.range.clone());
+            }
+        }
+        out.sort_by_key(|r| r.start);
+        out
+    }
+
+    /// Whether `r` can be set side by side in one cell.
+    pub fn can_tcy(&self, r: &Range<usize>) -> bool {
+        let inside = |at: usize| r.start < at && at < r.end;
+        (2..=3).contains(&r.len())
+            && text::slice(&self.text, r.clone()).is_some_and(|t| !t.contains([crate::OBJECT, '\n', '\t']))
+            && !self.marks.iter().any(|m| matches!(m.kind, crate::MarkKind::Ruby { .. }) && (inside(m.range.start) || inside(m.range.end)))
+    }
+
     /// Whether it is plain text only, without objects such as math and without furigana.
     pub fn is_plain(&self) -> bool {
         !self.marks.iter().any(|m| m.kind.is_content())

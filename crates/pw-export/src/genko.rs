@@ -83,6 +83,8 @@ pub struct GridText {
     from: Vec<(usize, usize)>,
     fonts: Vec<(Range<usize>, String)>,
     ruby: Vec<(Range<usize>, String)>,
+    /// Characters set side by side in one cell.
+    tcy: Vec<Range<usize>>,
 }
 
 impl GridText {
@@ -121,6 +123,8 @@ impl GridText {
                 out.ruby.push((ruby_from..out.text.len(), rt.to_string()));
             }
         }
+        let byte = |at: usize| out.from.iter().find(|f| f.1 >= at).map_or(out.text.len(), |f| f.0);
+        out.tcy = b.tcy_ranges().into_iter().map(|r| byte(r.start)..byte(r.end)).collect();
         out
     }
 
@@ -173,7 +177,8 @@ pub struct RubyCell<'a> {
 impl ParaGrid {
     pub fn new(b: &Block, spec: &GridSpec) -> Self {
         let text = GridText::of(b);
-        let laid = genko_grid::layout(spec, &[genko_grid::Paragraph::new(text.text.clone())]);
+        let para = genko_grid::Paragraph { text: text.text.clone(), tcy: text.tcy.clone() };
+        let laid = genko_grid::layout(spec, &[para]);
         let mut cells = Vec::with_capacity(laid.placements.len());
         for p in &laid.placements {
             let line = laid.global_line(p);

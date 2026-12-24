@@ -150,7 +150,7 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
         let to = if i0 + i == i1 { e.offset } else { b.len() };
         let marks = b.marks().iter().filter_map(|m| {
             let r = m.range.start.max(from)..m.range.end.min(to);
-            let cut = matches!(m.kind, MarkKind::Ruby { .. }) && r != m.range;
+            let cut = matches!(m.kind, MarkKind::Ruby { .. } | MarkKind::Tcy(_)) && r != m.range;
             (r.start < r.end && !cut).then(|| Mark::new(m.kind.clone(), r.start - from..r.end - from))
         });
         let mut attrs = b.attrs.clone();
@@ -194,6 +194,13 @@ pub fn can_insert(doc: &Document, sel: &Selection, blocks: &[Block]) -> bool {
 /// A table becomes a new table. Something with a table inserted into a table cell goes after that table.
 pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], now_ms: u64) -> Result<Selection, ModelError> {
     let mut blocks = blocks.to_vec();
+    // So that characters set side by side do not merge with their neighbors when the same thing is pasted
+    // next to itself
+    for b in blocks.iter_mut().filter(|b| b.marks().iter().any(is_tcy)) {
+        let fresh = |m: &Mark| if is_tcy(m) { Mark::new(MarkKind::tcy(), m.range.clone()) } else { m.clone() };
+        let marks: Vec<Mark> = b.marks().iter().map(fresh).collect();
+        *b = b.clone().with_marks(marks);
+    }
     if blocks.iter().any(is_cell) {
         let doc = session.doc();
         let genko = doc.mode == pw_model::Mode::Genko;
@@ -373,6 +380,51 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
     let (rest, at) = delete_range_ops(&scratch, &Selection { anchor: from, focus: to })?;
     ops.extend(rest);
     Ok((ops, at))
+}
+
+fn is_tcy(m: &Mark) -> bool {
+    matches!(m.kind, MarkKind::Tcy(_))
+}
+
+/// Whether the selected characters can be set side by side in one cell. True if they already are. If not
+/// possible, the key of the text with the reason.
+pub fn tcy_state(doc: &Document, sel: &Selection) -> Result<bool, &'static str> {
+    const COUNT: &str = "tcy-select";
+    let (s, e) = ordered(doc, sel);
+    let b = doc.block(&s.block).filter(|_| s.block == e.block).ok_or(COUNT)?;
+    let r = s.offset..e.offset;
+    if b.tcy_ranges().contains(&r) {
+        return Ok(true);
+    }
+    if b.can_tcy(&r) {
+        return Ok(false);
+    }
+    // If the number of characters is right, it is in the middle of a furigana range
+    let plain = Block::new(b.id.clone(), b.attrs.clone(), b.text());
+    Err(if plain.can_tcy(&r) { "tcy-in-ruby" } else { COUNT })
+}
+
+/// Sets the selected characters side by side in one cell. If they already are, puts them back.
+pub fn toggle_tcy(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Selection, ModelError> {
+    let doc = session.doc();
+    let Ok(on) = tcy_state(doc, sel) else { return Ok(sel.clone()) };
+    let (s, e) = ordered(doc, sel);
+    let b = doc.block(&s.block).ok_or(ModelError::NoBlock(s.block.clone()))?;
+    let set = |kind: &MarkKind, before: Vec<std::ops::Range<usize>>, after| Op::SetMarks { block: b.id.clone(), kind: kind.clone(), before, after };
+    let mut kinds: Vec<&MarkKind> = b.marks().iter().filter(|m| is_tcy(m) && m.range.start < e.offset && s.offset < m.range.end).map(|m| &m.kind).collect();
+    kinds.dedup();
+    let mut ops: Vec<Op> = kinds
+        .into_iter()
+        .map(|k| {
+            let before = b.marks().ranges_of(k);
+            let after = before.iter().filter(|r| r.end <= s.offset || e.offset <= r.start).cloned().collect();
+            set(k, before, after)
+        })
+        .collect();
+    if !on {
+        ops.push(set(&MarkKind::tcy(), Vec::new(), std::iter::once(s.offset..e.offset).collect()));
+    }
+    commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
 fn is_ruby(m: &Mark) -> bool {

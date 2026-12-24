@@ -856,6 +856,7 @@ figure img { max-width: 100%; }\n",
     }
     if doc.mode == Mode::Genko {
         s.push_str("html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }\n");
+        s.push_str(".tcy { -webkit-text-combine: horizontal; -epub-text-combine: horizontal; text-combine-upright: all; }\n");
     }
     s
 }
@@ -1300,6 +1301,7 @@ mod tests {
         assert_eq!(cache.builds(), 2);
         let css = EpubReader::new(Cursor::new(&bytes[..])).unwrap().read_string("flow/css/theme.css").unwrap();
         assert!(css.contains("line-height: 1.8;"), "横書きの行送りは使わない: {css}");
+        assert!(css.contains(".tcy {") && css.contains("text-combine-upright: all;"), "{css}");
         let l = load(&bytes).unwrap().doc;
         assert_eq!((l.mode, l.page, l.other_page, l.grid), (Mode::Genko, Some(genko), Some(mine), Some(grid)));
         assert_eq!(l.body_text, d.body_text);

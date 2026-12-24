@@ -268,12 +268,13 @@ fn replace_ops(b: &Block, hits: &[&Hit], with: &str) -> Result<(Vec<Op>, Replace
         if gone.is_empty() && put.is_empty() {
             continue;
         }
+        let put_len = text::grapheme_len(&put);
         let at = h.range.start + head..h.range.start + head + gone.len();
         // Styles of the first character that changes. When only adding, those of the character just before
         let from = if gone.is_empty() && head > 0 { at.start - 1 } else { at.start };
-        let marks: Vec<MarkKind> = now.marks().kinds_at(from).into_iter().filter(|k| !k.is_content()).collect();
+        let marks: Vec<MarkKind> = now.marks().kinds_at(from).into_iter().filter(|k| !k.is_content() && (gone.len() == put_len || !matches!(k, MarkKind::Tcy(_)))).collect();
         let keep = folded(&gone.concat(), same) == folded(&put, same);
-        let (cut, n) = (gone.len(), text::grapheme_len(&put));
+        let (cut, n) = (gone.len(), put_len);
         let put_at = |at: usize| (n > 0).then(|| scratch.insert_text_op(&b.id, at, &put, &marks));
         let cut_op = if cut > 0 { Some(scratch.delete_text_op(&b.id, at.clone())?) } else { None };
         // Inserts first and then deletes (so that the characters on both sides do not join into one where
@@ -533,6 +534,16 @@ mod tests {
         let mut s = doc(vec![("母", vec![ruby("はは", 0..1)])]);
         assert_eq!(swap(&mut s, "は", "ば", o).count, 2);
         assert_eq!(readings(&s.doc().blocks()[0]), [(0..1, "ばば".into())]);
+    }
+
+    /// Characters set side by side stay so only when replaced by the same number of characters.
+    #[test]
+    fn letters_side_by_side_stay_when_the_count_is_the_same() {
+        for (with, left) in [("30", vec![0..2]), ("45", vec![0..2]), ("456", vec![])] {
+            let mut s = doc(vec![("31日", vec![Mark::new(MarkKind::tcy(), 0..2)])]);
+            assert_eq!(swap(&mut s, "31", with, OFF).count, 1);
+            assert_eq!(s.doc().blocks()[0].tcy_ranges(), left, "{with}");
+        }
     }
 
     #[test]

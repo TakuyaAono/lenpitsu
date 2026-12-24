@@ -20,12 +20,24 @@ pub enum MarkKind {
     Ruby { text: String, alt: bool },
     /// Math (LaTeX). Applies to one [`OBJECT`] character. `display` means display math.
     Math { latex: String, display: bool },
+    /// Tate-chu-yoko (characters set side by side in one cell on manuscript paper). The number is a mark that
+    /// keeps neighboring ranges from merging into one, and has no meaning. A range whose number of characters
+    /// became wrong, for example by deleting, is the same as having no mark
+    /// ([`Block::tcy_ranges`](crate::Block::tcy_ranges)).
+    Tcy(u32),
 }
 
 /// The character that marks the place of something other than a character (math and so on) in the text.
 pub const OBJECT: char = '\u{FFFC}';
 
 impl MarkKind {
+    /// A new tate-chu-yoko mark.
+    pub fn tcy() -> Self {
+        use std::sync::atomic::{AtomicU32, Ordering};
+        static NEXT: AtomicU32 = AtomicU32::new(1);
+        MarkKind::Tcy(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+
     pub fn math(latex: &str, display: bool) -> Self {
         // `$` separates math in exchanges with the AI, so leave no bare `$`
         let mut out = String::new();
@@ -53,7 +65,7 @@ impl MarkKind {
 
     /// Whether the mark is taken over by characters typed right after it.
     pub fn is_inherited(&self) -> bool {
-        !(self.is_content() || matches!(self, MarkKind::Link(_)))
+        !(self.is_content() || matches!(self, MarkKind::Link(_) | MarkKind::Tcy(_)))
     }
 }
 

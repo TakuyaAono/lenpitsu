@@ -838,7 +838,7 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_canvas::Composition;
     use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, GridSetup, IdGen, ImageData, Mark, MarkKind, Mode, Picture, Position, Selection, text};
     let id = |s: &str| BlockId::new(s).unwrap();
-    for name in ["", "-things", "-ime", "-ai", "-select", "-find", "-ruby", "-own", "-60", "-small"] {
+    for name in ["", "-things", "-ime", "-ai", "-tcy", "-select", "-find", "-ruby", "-own", "-60", "-small"] {
         let mut app = App::new(Document::new(), None);
         app.set_autosave_root(None);
         let block = |n: &str, kind, t: &str| Block::new(id(n), BlockAttrs::new(kind), t);
@@ -906,6 +906,17 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
                 h.run_steps(2);
                 std::thread::sleep(std::time::Duration::from_millis(200));
                 h.run_steps(4);
+            }
+            "-tcy" => {
+                let ctx = h.ctx.clone();
+                let d = h.state().session().doc().clone();
+                let b = d.block(&id("b")).unwrap();
+                let at = Position::new(b.id.clone(), 1);
+                let app = h.state_mut();
+                pw_canvas::edit::insert_text(app.session_and_ai().0, &Selection::caret(at), "8月31日は休みです。", &[], 0).unwrap();
+                let doc = app.session().doc().clone();
+                app.canvas_mut().set_selection(&doc, Selection { anchor: Position::new(id("b"), 3), focus: Position::new(id("b"), 5) });
+                app.run(pw_core::ids::INSERT_TCY, &ctx);
             }
             "-ai" => {
                 let (session, ai) = h.state_mut().session_and_ai();

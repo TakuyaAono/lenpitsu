@@ -172,7 +172,7 @@ fn tags(k: &MarkKind, html: bool) -> (String, String) {
         MarkKind::Superscript => tag("sup"),
         MarkKind::Subscript => tag("sub"),
         // Markdown cannot express fonts. Furigana and math are written with the segments
-        MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } => Default::default(),
+        MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => Default::default(),
         MarkKind::Link(url) => {
             ("[".into(), format!("](<{}>)", link_target(url)))
         }

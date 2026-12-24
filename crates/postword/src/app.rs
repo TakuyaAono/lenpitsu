@@ -1076,6 +1076,11 @@ impl App {
                 let t = ruby::target(doc, sel);
                 CmdState { enabled: self.ruby.is_some() || t.is_ok(), checked: self.ruby.is_some(), why: t.err() }
             }
+            ids::INSERT_TCY if doc.mode != pw_model::Mode::Genko => CmdState { enabled: false, checked: false, why: Some("only-in-genko") },
+            ids::INSERT_TCY => {
+                let t = edit::tcy_state(doc, sel);
+                CmdState { enabled: t.is_ok(), checked: t == Ok(true), why: t.err() }
+            }
             // Does not work yet
             _ => CmdState {
                 enabled: false,
@@ -1115,6 +1120,12 @@ impl App {
             if sel.is_caret() {
                 self.canvas.toggle_pending_mark(self.session.doc(), k);
             } else if let Ok(s) = edit::toggle_mark(&mut self.session, &sel, k, now) {
+                self.canvas.set_selection(self.session.doc(), s);
+            }
+            return;
+        }
+        if c == ids::INSERT_TCY {
+            if let Ok(s) = edit::toggle_tcy(&mut self.session, &sel, now) {
                 self.canvas.set_selection(self.session.doc(), s);
             }
             return;
@@ -1388,6 +1399,7 @@ fn edits_text(c: CommandId) -> bool {
             | ids::INSERT_IMAGE
             | ids::INSERT_MATH
             | ids::INSERT_RUBY
+            | ids::INSERT_TCY
             | ids::AI_PROTECT
     )
 }

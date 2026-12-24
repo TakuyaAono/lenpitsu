@@ -322,7 +322,7 @@ impl Composer<'_> {
                     }
                     MarkKind::Link(u) => d.link = Some(u.clone()),
                     MarkKind::Font(f) => family = Some(f.as_str()),
-                    MarkKind::Ruby { .. } | MarkKind::Math { .. } => {}
+                    MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => {}
                 }
             }
             let mut text = seg.text.replace('\n', " ");

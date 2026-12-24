@@ -233,8 +233,8 @@ fn order(k: &MarkKind) -> u8 {
         MarkKind::Strike => 4,
         MarkKind::Superscript => 5,
         MarkKind::Subscript => 6,
-        // These do not appear among the marks of a segment ([`Segment::ruby`], [`Segment::math`])
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } => 7,
+        // Does not appear in the styles of a segment ([`Segment::ruby`], [`Segment::math`], [`inline`])
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => 7,
     }
 }
 
@@ -248,7 +248,7 @@ fn open_tag(k: &MarkKind) -> String {
         MarkKind::Superscript => "<sup>".into(),
         MarkKind::Subscript => "<sub>".into(),
         MarkKind::Font(f) => format!("<span style=\"font-family: {}\">", escape(&css_family(f))),
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } => String::new(),
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => String::new(),
     }
 }
 
@@ -262,7 +262,7 @@ fn close_tag(k: &MarkKind) -> &'static str {
         MarkKind::Superscript => "</sup>",
         MarkKind::Subscript => "</sub>",
         MarkKind::Font(_) => "</span>",
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } => "",
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => "",
     }
 }
 
@@ -317,9 +317,16 @@ impl Segment<'_> {
 
 /// Divides the text of a block where the marks change. Each math is a segment of its own.
 pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
+    segments_cut(b, &[])
+}
+
+/// Divides [`segments`] at the ends of the ranges in `also` too.
+fn segments_cut<'a>(b: &'a Block, also: &[std::ops::Range<usize>]) -> Vec<Segment<'a>> {
     let g = text::graphemes(b.text());
     let mut cuts: Vec<usize> = vec![0, g.len()];
-    for m in b.marks().iter() {
+    cuts.extend(also.iter().flat_map(|r| [r.start, r.end]));
+    let shown = |m: &&Mark| !matches!(m.kind, MarkKind::Tcy(_));
+    for m in b.marks().iter().filter(shown) {
         cuts.push(m.range.start.min(g.len()));
         cuts.push(m.range.end.min(g.len()));
     }
@@ -331,7 +338,7 @@ pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
     cuts.windows(2)
         .map(|w| {
             let (a, z) = (w[0], w[1]);
-            let over = || b.marks().iter().filter(|m| m.range.start <= a && z <= m.range.end);
+            let over = || b.marks().iter().filter(shown).filter(|m| m.range.start <= a && z <= m.range.end);
             let mut kinds: Vec<&MarkKind> = over().map(|m| &m.kind).filter(|k| !k.is_content()).collect();
             kinds.sort_by_key(|k| order(k));
             let ruby = over().find_map(|m| match &m.kind {
@@ -354,11 +361,16 @@ pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
 /// Text and marks of a block. Elements are opened and closed for each segment. The `ruby` of furigana goes
 /// outside the marks.
 fn inline(s: &mut String, b: &Block) {
-    let segs = segments(b);
+    // Characters set side by side in one cell go outside the styles and inside the furigana
+    let tcy = b.tcy_ranges();
+    let segs = segments_cut(b, &tcy);
     for (i, seg) in segs.iter().enumerate() {
         // Adjacent furigana are put side by side in one ruby
         if seg.ruby_start && !i.checked_sub(1).is_some_and(|p| segs[p].ruby.is_some()) {
             s.push_str("<ruby>");
+        }
+        if tcy.iter().any(|r| r.start == seg.at) {
+            s.push_str("<span class=\"tcy\">");
         }
         if !seg.is_blank() {
             for k in &seg.kinds {
@@ -371,6 +383,10 @@ fn inline(s: &mut String, b: &Block) {
             for k in seg.kinds.iter().rev() {
                 s.push_str(close_tag(k));
             }
+        }
+        let end = segs.get(i + 1).map_or(b.len(), |n| n.at);
+        if tcy.iter().any(|r| r.end == end) {
+            s.push_str("</span>");
         }
         if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end) {
             s.push_str(&format!("<rt>{}</rt>", escape(rt)));
@@ -770,6 +786,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                                 "sup" => Some(MarkKind::Superscript),
                                 "sub" => Some(MarkKind::Subscript),
                                 "a" => attr(&e, "href").map(MarkKind::Link),
+                                "span" if attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == "tcy")) => Some(MarkKind::tcy()),
                                 "span" => attr(&e, "style").and_then(|s| first_family(&s)).map(MarkKind::Font),
                                 "ruby" => {
                                     b.ruby = Some(text::grapheme_len(&b.text));
@@ -1404,6 +1421,29 @@ mod tests {
         })
         .collect();
         round_trip(blocks);
+    }
+
+    /// Characters set side by side are written outside the styles and inside the furigana. Ranges with a
+    /// wrong number of characters are not written.
+    #[test]
+    fn letters_side_by_side() {
+        let marks = |v: &[(usize, usize, MarkKind)]| v.iter().map(|(a, z, k)| Mark::new(k.clone(), *a..*z)).collect::<Vec<_>>();
+        let ruby = MarkKind::Ruby { text: "ひ".into(), alt: false };
+        let b = Block::new(BlockId::new("a").unwrap(), BlockAttrs::new(BlockKind::Paragraph), "12日3456789").with_marks(marks(&[
+            (0, 2, MarkKind::tcy()),
+            (0, 2, ruby),
+            (1, 3, MarkKind::Bold),
+            (3, 4, MarkKind::tcy()),
+            (4, 8, MarkKind::tcy()),
+        ]));
+        let mut s = String::new();
+        inline(&mut s, &b);
+        assert_eq!(s, "<ruby><span class=\"tcy\">1<strong>2</strong></span><rt>ひ</rt></ruby><strong>日</strong>3456789");
+        let (out, notes) = read("<p>一<span class=\"x tcy\">12</span><span class=\"tcy\">34</span></p>", false);
+        assert_eq!(out[0].tcy_ranges(), [1..3, 3..5]);
+        assert_eq!(notes, ReadNotes::default());
+        // In horizontal layout, there is not even a division
+        assert_eq!(segments(&out[0]).len(), 1);
     }
 
     #[test]
