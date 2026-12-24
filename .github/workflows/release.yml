@@ -42,6 +42,8 @@ jobs:
           - { name: windows-x64, os: windows-2025, attach: true }
           - { name: linux-x64, os: ubuntu-22.04, attach: false }
           - { name: macos-arm64, os: macos-26, attach: false }
+    # A package that is not attached to the release does not stop it
+    continue-on-error: ${{ !matrix.attach }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:

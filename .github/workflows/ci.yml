@@ -35,6 +35,9 @@ jobs:
           - { name: windows, os: windows-2025 }
           - { name: linux, os: ubuntu-24.04 }
           - { name: macos, os: macos-26 }
+    # Only the Windows package is released, so for a version tag a failure on the others does not stop the draft release.
+    # Pushes and pull requests still fail on every system
+    continue-on-error: ${{ github.ref_type == 'tag' && matrix.name != 'windows' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
