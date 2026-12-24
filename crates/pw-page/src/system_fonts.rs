@@ -184,7 +184,7 @@ mod tests {
     fn windows_default_math_font_is_cambria_math() {
         let path = PathBuf::from(r"C:\Windows\Fonts\cambria.ttc");
         if !path.exists() {
-            return;
+            return crate::may_skip("cambria.ttc");
         }
         let fonts = SystemFonts::from_files(std::slice::from_ref(&path));
         let f = fonts.math_font().expect("Cambria Math が見つからない");

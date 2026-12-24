@@ -297,6 +297,11 @@ fn long_jobs_can_be_stopped() {
     click(&mut h, &t!("print-go"));
     assert!(h.query_by_label(&t!("print-stop")).is_none(), "1 秒までは出さない");
     until(&mut h, "進み具合の窓", |h| h.query_by_label(&t!("print-stop")).is_some());
+    // Does not close while sending (the remaining pages would not be printed)
+    h.input_mut().viewports.entry(egui::ViewportId::ROOT).or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let asked = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    assert!(asked.contains(&egui::ViewportCommand::CancelClose), "{asked:?}");
     click(&mut h, &t!("print-stop"));
     until(&mut h, "止めた知らせ", |h| h.state().message() == Some(t!("print-stopped").as_str()));
     assert!(f.seen.lock().unwrap().sheets.len() <= 3);

@@ -1,6 +1,7 @@
 //! Starts the relay `lenpitsu-mcp.exe` as a child process and speaks MCP on standard input and output
 //! (connected the way Claude Desktop does). This test listens on this user's pipe in place of Lenpitsu. If
-//! Lenpitsu is running, the pipe name is taken, so the test is skipped.
+//! Lenpitsu is running, the pipe name is taken, so the test fails (it does not report success without
+//! checking anything). To skip it without closing Lenpitsu, set `LENPITSU_SKIP_RELAY_TEST=1`.
 #![cfg(windows)]
 
 use std::sync::{Arc, mpsc};
@@ -45,7 +46,9 @@ fn relay_carries_mcp_over_stdio() {
     match rx.recv_timeout(Duration::from_secs(5)).unwrap() {
         ListenState::Listening(_) => {}
         ListenState::Failed(e) => {
-            eprintln!("飛ばす: このユーザーのパイプで待ち受けられない（連筆が起動中かもしれない）: {e}");
+            let ok = std::env::var_os("LENPITSU_SKIP_RELAY_TEST").is_some_and(|v| v == "1");
+            assert!(ok, "パイプで待ち受けられない: {e}。連筆を閉じるか、LENPITSU_SKIP_RELAY_TEST=1 を付ける");
+            eprintln!("飛ばした: このユーザーのパイプで待ち受けられない（連筆が起動中かもしれない）: {e}");
             return;
         }
     }

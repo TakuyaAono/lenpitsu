@@ -732,6 +732,11 @@ impl App {
         self.autosave_at(self.start.elapsed().as_secs_f64());
     }
 
+    /// Moves the clock forward by `secs` seconds (for tests, to avoid waiting 30 seconds for autosave).
+    pub fn pass_time(&mut self, secs: f64) {
+        self.start -= std::time::Duration::from_secs_f64(secs);
+    }
+
     /// Autosave at time `now` (seconds since startup). Writing takes time for documents with many pictures,
     /// so it is written on another thread, and the next call after it finishes receives the result.
     pub fn autosave_at(&mut self, now: f64) {

@@ -19,7 +19,11 @@ pub fn catalog() -> Catalog {
 /// The language of a document without one (new documents, files without `dc:language`): that of the OS locale
 /// (not the UI language). If the OS does not give one, the UI language.
 pub fn default_document_language() -> String {
-    pw_i18n::system_locale_language().unwrap_or_else(pw_i18n::language)
+    document_language(pw_i18n::system_locale_language())
+}
+
+fn document_language(system: Option<String>) -> String {
+    system.unwrap_or_else(pw_i18n::language)
 }
 
 /// A new document. Its language (`dc:language` of EPUB) is [`default_document_language`].
@@ -78,8 +82,9 @@ mod tests {
     fn new_document_takes_locale_language() {
         for tag in ["ja", "en"] {
             let _g = pw_i18n::override_for_thread(Catalog::embedded().localizer(tag));
-            let want = pw_i18n::system_locale_language().unwrap_or_else(|| tag.to_string());
-            assert_eq!(new_document().meta.language, want);
+            assert_eq!(document_language(Some("fr".into())), "fr");
+            assert_eq!(document_language(None), tag);
+            assert_eq!(new_document().meta.language, default_document_language());
         }
     }
 }

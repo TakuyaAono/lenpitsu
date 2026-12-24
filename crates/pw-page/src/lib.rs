@@ -384,6 +384,15 @@ fn place_cell(font_id: usize, square: (f32, f32, f32), font_size: f32, (text, tc
     }
 }
 
+/// Fails if there is no font (does not report success without checking anything). To skip where there is
+/// none, set `LENPITSU_SKIP_FONT_TESTS=1`.
+#[cfg(test)]
+pub(crate) fn may_skip(what: &str) {
+    let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+    assert!(ok, "検査に使うフォントがない: {what}。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
+    eprintln!("飛ばした: {what}");
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -392,7 +401,7 @@ mod tests {
     /// (vertical characters and tate-chu-yoko are not mixed up).
     #[test]
     fn cells_are_reused_without_changes() {
-        let Ok(data) = std::fs::read("C:/Windows/Fonts/BIZ-UDMinchoM.ttc") else { return };
+        let Ok(data) = std::fs::read("C:/Windows/Fonts/BIZ-UDMinchoM.ttc") else { return may_skip("BIZ-UDMinchoM.ttc") };
         let font = Font { data: Arc::new(data), index: 0, family: "x".into(), weight: 400, generic: None, outline_in_xhtml: false };
         let mut shared = CellShaper::default();
         for size in [12.0, 18.5] {

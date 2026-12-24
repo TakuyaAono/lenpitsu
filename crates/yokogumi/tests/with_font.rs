@@ -1,15 +1,26 @@
 //! Tests that lay out with a real font, given in the environment variable `YOKOGUMI_TEST_FONT`
-//! (.ttf/.otf/.ttc). Without it, looks for BIZ UDMincho on Windows, and does nothing if neither is found.
+//! (.ttf/.otf/.ttc). Without it, looks for BIZ UDMincho on Windows, and fails if neither is found.
 
 use std::sync::Arc;
 
 use yokogumi::{Flow, Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
 
+/// Fails if there is no font (does not report success without checking anything). To skip where there is
+/// none, set `LENPITSU_SKIP_FONT_TESTS=1`.
+fn may_skip(what: &str) {
+    let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+    assert!(ok, "検査に使うフォントがない: {what}。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
+    eprintln!("飛ばした: {what}");
+}
+
 fn font() -> Option<FontSet> {
     let path = std::env::var("YOKOGUMI_TEST_FONT").unwrap_or_else(|_| "C:/Windows/Fonts/BIZ-UDMinchoM.ttc".into());
-    let data = std::fs::read(path).ok()?;
+    let Ok(data) = std::fs::read(&path) else {
+        may_skip(&path);
+        return None;
+    };
     let mut set = FontSet::default();
-    set.add(Font::new(Arc::new(data), 0)?);
+    set.add(Font::new(Arc::new(data), 0).expect("フォントとして読めない"));
     Some(set)
 }
 
@@ -101,7 +112,7 @@ fn long_words_and_readings_are_split() {
 #[test]
 fn styles_inside_a_ruby_base() {
     let Some(mut fonts) = font() else { return };
-    let Ok(data) = std::fs::read("C:/Windows/Fonts/consola.ttf") else { return };
+    let Ok(data) = std::fs::read("C:/Windows/Fonts/consola.ttf") else { return may_skip("consola.ttf") };
     let other = fonts.add(Font::new(Arc::new(data), 0).unwrap());
     let mut p = plain("漢字X");
     p.ruby = vec![Ruby { base: 0..7, text: "かんじえっくす".into() }];

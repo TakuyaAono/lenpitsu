@@ -338,7 +338,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn faces_point_to_the_reader_or_to_the_file() {
-        let Some(doc) = doc_with(r"C:\Windows\Fonts\cambria.ttc", 0) else { return };
+        let Some(doc) = doc_with(r"C:\Windows\Fonts\cambria.ttc", 0) else { return crate::may_skip("cambria.ttc") };
         let r = epub_fonts(&doc, &|_| None);
         assert_eq!(r.len(), 1, "輪郭で描くフォントは含めない");
         assert!(r[0].sources.contains(&fx::FontSource::Local("Cambria".into())), "{:?}", r[0].sources);
@@ -352,7 +352,10 @@ mod tests {
     fn a_subset_keeps_the_letters_and_vertical_forms() {
         use skrifa::raw::TableProvider;
         for path in [r"C:\Windows\Fonts\yumin.ttf", r"C:\Windows\Fonts\msgothic.ttc"] {
-            let Some(doc) = doc_with(path, 0) else { continue };
+            let Some(doc) = doc_with(path, 0) else {
+                crate::may_skip(path);
+                continue;
+            };
             let chars = "春、「図書室」ーAB".chars().collect();
             let data = font_subset(&doc.fonts[0], &chars).expect("取り出し");
             let face = crate::Face::new(&data, 0).unwrap();

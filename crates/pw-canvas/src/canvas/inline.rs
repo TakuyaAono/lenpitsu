@@ -474,6 +474,9 @@ mod tests {
     fn bold_is_bold_in_every_font() {
         use pw_model::{BlockKind, Mark, MarkKind};
         if !std::path::Path::new("C:/Windows/Fonts/BIZ-UDMinchoM.ttc").exists() {
+            // Does not report success without checking anything
+            let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+            assert!(ok, "BIZ UD明朝がない。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
             return;
         }
         let mut c = Canvas::new(&pw_model::Document::new());

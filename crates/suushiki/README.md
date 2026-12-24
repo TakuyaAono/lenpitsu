@@ -64,6 +64,7 @@ cargo test -p suushiki
 
 Tests that need a font run when a math font is given in the environment variables `SUUSHIKI_TEST_FONT` (and `SUUSHIKI_TEST_FONT_INDEX`)
 (on Windows, Cambria Math is used automatically).
+The tests fail if there is no font. To skip them, set `LENPITSU_SKIP_FONT_TESTS=1`.
 
 ## License
 

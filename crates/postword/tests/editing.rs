@@ -9,7 +9,9 @@ use postword::{App, Export};
 use pw_model::{BlockKind, Document, MarkKind};
 
 fn harness() -> Harness<'static, App> {
-    common::show(App::new(Document::new(), None), (1000.0, 700.0), 0.25, 2)
+    let mut a = App::new(Document::new(), None);
+    a.set_autosave_root(None);
+    common::show(a, (1000.0, 700.0), 0.25, 2)
 }
 
 fn key(h: &mut Harness<'static, App>, k: Key, m: Modifiers) {

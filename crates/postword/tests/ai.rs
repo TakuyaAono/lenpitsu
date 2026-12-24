@@ -14,7 +14,9 @@ use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
 
 fn harness() -> Harness<'static, App> {
-    common::show(App::new(sample_document(), None), (1280.0, 800.0), 0.25, 2)
+    let mut a = App::new(sample_document(), None);
+    a.set_autosave_root(None);
+    common::show(a, (1280.0, 800.0), 0.25, 2)
 }
 
 fn call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
@@ -186,25 +188,53 @@ fn human_edit_makes_proposal_stale() {
     assert_eq!(p.status(), pw_core::ProposalStatus::Stale);
 }
 
+/// With "Read only", reading works, but changes to real paragraphs and to the title are both refused.
 #[test]
 fn read_only_policy_refuses() {
     let mut h = harness();
     h.state_mut().ai_mut().policy = pw_core::AiPolicy::ReadOnly;
+    let before = h.state().session().doc().plain_text();
     let t = client(&h, |c| async move {
-        let r = c
-            .call_tool(call(
-                "propose_edit",
-                serde_json::json!({"doc_id": "doc-1", "base_rev": 0, "summary": "x",
-                    "edits": [{"target_id": "p-x", "op": "delete"}]}),
-            ))
-            .await
-            .unwrap();
+        let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+        let edit = serde_json::json!({"doc_id": "doc-1", "base_rev": rev_of(&read), "summary": "x",
+            "edits": [{"target_id": id_of(&read, "連筆で書く"), "op": "delete"}]});
+        let title = serde_json::json!({"doc_id": "doc-1", "base_rev": rev_of(&read), "title": "題", "summary": "x"});
+        let a = c.call_tool(call("propose_edit", edit)).await.unwrap();
+        let b = c.call_tool(call("propose_title", title)).await.unwrap();
         c.cancel().await.unwrap();
-        (r.is_error, text_of(&r))
+        [a, b].map(|r| (r.is_error, text_of(&r)))
     });
-    let (is_err, msg) = pump(&mut h, t);
-    assert_eq!(is_err, Some(true));
-    assert!(msg.contains("p-x") || msg.contains("read only"), "{msg}");
+    for (is_err, msg) in pump(&mut h, t) {
+        assert_eq!(is_err, Some(true));
+        assert!(msg.contains("read only") || msg.contains("read-only"), "{msg}");
+    }
+    assert!(h.state().ai().queue.proposals().is_empty());
+    assert_eq!(h.state().session().doc().plain_text(), before);
+}
+
+/// Even with automatic approval, a change to the paragraph a person is typing in waits for approval. Other
+/// paragraphs are changed at once.
+#[test]
+fn auto_approval_waits_for_the_paragraph_being_typed() {
+    let mut h = harness();
+    h.state_mut().ai_mut().policy = pw_core::AiPolicy::Auto;
+    let ids: Vec<String> = h.state().session().doc().blocks().iter().map(|b| b.id.to_string()).collect();
+    h.event(egui::Event::Text("あ".into()));
+    h.run_steps(1);
+    let t = client(&h, move |c| async move {
+        let mut out = Vec::new();
+        for id in &ids[..2] {
+            let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+            let edit = serde_json::json!({"doc_id": "doc-1", "base_rev": rev_of(&read), "summary": "x",
+                "edits": [{"target_id": id, "op": "insert_after", "text": "足した文"}]});
+            out.push(c.call_tool(call("propose_edit", edit)).await.unwrap().is_error);
+        }
+        c.cancel().await.unwrap();
+        out
+    });
+    assert!(pump(&mut h, t).iter().all(|e| *e != Some(true)));
+    let states: Vec<_> = h.state().ai().queue.proposals().iter().map(|p| p.status()).collect();
+    assert_eq!(states, [pw_core::ProposalStatus::Pending, pw_core::ProposalStatus::Accepted]);
 }
 
 #[test]

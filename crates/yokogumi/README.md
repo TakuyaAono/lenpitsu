@@ -69,6 +69,7 @@ cargo test -p yokogumi
 
 Tests that need a font run when the environment variable `YOKOGUMI_TEST_FONT` holds the path of a .ttf/.otf/.ttc
 (on Windows, BIZ UDMincho is used automatically).
+The tests fail if there is no font. To skip them, set `LENPITSU_SKIP_FONT_TESTS=1`.
 
 ## License
 

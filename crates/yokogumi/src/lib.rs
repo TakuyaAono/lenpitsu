@@ -1468,10 +1468,12 @@ mod tests {
             let ls = lines(text, m as f32);
             let n = ls.len();
             for (i, l) in ls.iter().enumerate() {
-                let first = classify(l.text.chars().next().unwrap());
-                let last = classify(l.text.chars().last().unwrap());
-                assert!(!class::forbids_line_start(first, true), "行長 {m}: 行頭禁則 {}", l.text);
-                assert!(!class::forbids_line_end(last), "行長 {m}: 行末禁則 {}", l.text);
+                // Lists here the characters that cannot be placed, without using the table of the
+                // implementation
+                let first = l.text.chars().next().unwrap();
+                let last = l.text.chars().last().unwrap();
+                assert!(!"」）】、。，．・：；？！ゝ々ーぁぃぅぇぉっゃゅょァィゥェォッャュョ".contains(first), "行長 {m}: 行頭禁則 {}", l.text);
+                assert!(!"「（【".contains(last), "行長 {m}: 行末禁則 {}", l.text);
                 assert!(!l.forced, "行長 {m}: 強制分割 {}", l.text);
                 // A line with a single Latin word has nowhere to stretch, so it is not justified
                 let one_word = l.text.chars().all(|c| c.is_ascii_alphabetic());
@@ -1483,6 +1485,20 @@ mod tests {
             }
             // Must not be split
             assert!(ls.iter().all(|l| !l.text.ends_with('―') || l.text.ends_with("――")), "行長 {m}");
+        }
+    }
+
+    /// Tries the characters that cannot start a line one by one, at a length that would bring each to the
+    /// start of a line.
+    #[test]
+    fn each_forbidden_letter_stays_off_the_line_start() {
+        for c in "」』）］｝〉》】〕、。，．・：；？！ヽヾゝゞ々〻ーぁぃぅぇぉっゃゅょゎァィゥェォッャュョヮヵヶ".chars() {
+            let ls = lines(&format!("亜亜亜亜亜{c}亜亜亜"), 5.0);
+            assert!(ls.len() > 1 && ls.iter().all(|l| !l.text.starts_with(c)), "{c}");
+        }
+        for c in "「『（［｛〈《【〔".chars() {
+            let ls = lines(&format!("亜亜亜亜{c}亜亜亜"), 5.0);
+            assert!(ls.len() > 1 && ls.iter().all(|l| !l.text.ends_with(c)), "{c}");
         }
     }
 

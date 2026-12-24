@@ -365,4 +365,58 @@ mod tests {
         assert_eq!(*slow.done.lock().unwrap(), ["read_range"]);
         assert_eq!(slow.cancelled.load(Ordering::SeqCst), 1);
     }
+
+    /// The other end that cuts the connection on receiving (when Lenpitsu exits midway).
+    #[derive(Clone, Default)]
+    struct Dying {
+        got: Arc<std::sync::Mutex<Vec<String>>>,
+        cut: Arc<tokio::sync::Notify>,
+    }
+    impl ServerHandler for Dying {
+        fn get_info(&self) -> ServerConfig {
+            ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().build())
+        }
+        async fn call_tool(&self, r: CallToolRequestParams, _: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
+            self.got.lock().unwrap().push(r.name.to_string());
+            self.cut.notify_one();
+            std::future::pending().await
+        }
+    }
+
+    /// If the connection is cut after sending, a change is not sent again (the same proposal would go in
+    /// twice). A call that only reads is sent again just once.
+    #[tokio::test]
+    async fn a_change_is_never_sent_twice() {
+        let dying = Dying::default();
+        let d = dying.clone();
+        let connect: Connect = Arc::new(move || {
+            let d = d.clone();
+            Box::pin(async move {
+                let (a, b) = tokio::io::duplex(1 << 16);
+                tokio::spawn(async move {
+                    let cut = d.cut.clone();
+                    if let Ok(s) = d.serve(a).await {
+                        cut.notified().await;
+                        let _ = s.cancel().await;
+                    }
+                });
+                Ok(Box::new(b) as Box<dyn Io>)
+            })
+        });
+        let (a, b) = tokio::io::duplex(1 << 16);
+        tokio::spawn(async move {
+            if let Ok(s) = Forwarder::new(connect).serve(a).await {
+                let _ = s.waiting().await;
+            }
+        });
+        let client = ().serve(b).await.unwrap();
+        for (tool, times, says) in [("propose_edit", 1, "Read the document again"), ("propose_title", 1, "Read the document again"), ("read_range", 2, "no answer")] {
+            let call = client.call_tool(CallToolRequestParams::new(tool));
+            let r = tokio::time::timeout(std::time::Duration::from_secs(10), call).await.expect("答えが返らない").unwrap();
+            assert_eq!(r.is_error, Some(true));
+            let text = r.content[0].as_text().unwrap().text.clone();
+            assert!(text.contains(says), "{tool}: {text}");
+            assert_eq!(std::mem::take(&mut *dying.got.lock().unwrap()), vec![tool; times]);
+        }
+    }
 }

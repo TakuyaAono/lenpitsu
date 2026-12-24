@@ -1638,6 +1638,34 @@ mod tests {
         assert!(q.needs_confirmation(&d, &big, DeleteGuard::default(), 0));
     }
 
+    /// In a long document, asks if more than 2,000 characters would be lost even if the share is small.
+    /// Characters lost by replacement count too, and what was deleted within 5 minutes is added up.
+    #[test]
+    fn many_deleted_letters_need_confirmation() {
+        let long = |n: usize| "字".repeat(n);
+        let texts = [long(2001), long(2000), long(1500), long(1500), long(20_000)];
+        let run = |edits: &[(usize, EditKind, usize, u64)]| {
+            let d = doc(&texts.iter().map(String::as_str).collect::<Vec<_>>());
+            let ids: Vec<_> = (0..5).map(|i| id(&d, i)).collect();
+            let mut s = Session::new(d);
+            let mut q = ProposalQueue::new();
+            let mut one = |&(i, kind, keep, at): &(usize, EditKind, usize, u64)| {
+                let rev = s.doc().rev();
+                let e = vec![edit(ids[i].clone(), kind, &long(keep))];
+                let r = q.propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", rev, e, "", "", at).unwrap();
+                matches!(r, Submitted::NeedsConfirmation(_))
+            };
+            edits.iter().map(&mut one).collect::<Vec<_>>()
+        };
+        use EditKind::{Delete, Replace};
+        assert_eq!(run(&[(0, Delete, 0, 0)]), [true]);
+        assert_eq!(run(&[(1, Delete, 0, 0)]), [false]);
+        assert_eq!(run(&[(4, Replace, 17_999, 0)]), [true]);
+        assert_eq!(run(&[(4, Replace, 18_000, 0)]), [false]);
+        assert_eq!(run(&[(2, Delete, 0, 0), (3, Delete, 0, 299_000)]), [false, true]);
+        assert_eq!(run(&[(2, Delete, 0, 0), (3, Delete, 0, 300_000)]), [false, false]);
+    }
+
     #[test]
     fn formulas_and_readings_go_through_the_ai() {
         let mut d = doc(&["図書館の式"]);

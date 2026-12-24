@@ -1,13 +1,20 @@
 //! Tests that typeset with a real math font, given in `SUUSHIKI_TEST_FONT` (path) and
-//! `SUUSHIKI_TEST_FONT_INDEX`. Without them, looks for Cambria Math on Windows, and does nothing if it is
-//! missing.
+//! `SUUSHIKI_TEST_FONT_INDEX`. Without them, looks for Cambria Math on Windows, and fails if it is missing.
 
 use suushiki::{MathFont, MathItem};
+
+/// Fails if there is no font (does not report success without checking anything). To skip where there is
+/// none, set `LENPITSU_SKIP_FONT_TESTS=1`.
+fn may_skip(what: &str) {
+    let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+    assert!(ok, "検査に使うフォントがない: {what}。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
+    eprintln!("飛ばした: {what}");
+}
 
 fn with_font(f: impl FnOnce(&MathFont<'_>)) {
     let path = std::env::var("SUUSHIKI_TEST_FONT").unwrap_or_else(|_| "C:/Windows/Fonts/cambria.ttc".into());
     let index = std::env::var("SUUSHIKI_TEST_FONT_INDEX").ok().and_then(|s| s.parse().ok()).unwrap_or(1);
-    let Ok(data) = std::fs::read(path) else { return };
+    let Ok(data) = std::fs::read(&path) else { return may_skip(&path) };
     let font = MathFont::new(&data, index).expect("MATH 表のあるフォント");
     f(&font);
 }

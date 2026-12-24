@@ -1077,6 +1077,18 @@ mod tests {
         assert_eq!(ai.editing, Some(typed));
     }
 
+    /// When the document is changed for another, reasons for rejection and half-edited text written for the
+    /// previous document are not carried over.
+    #[test]
+    fn a_new_document_starts_with_an_empty_panel() {
+        let mut ai = Ai::new();
+        ai.comment = "前の文書の理由".into();
+        ai.editing = Some(("pr_1".into(), 0, "x".into()));
+        ai.comparing = Some(("pr_1".into(), 0));
+        ai.next_document();
+        assert!(ai.comment.is_empty() && ai.editing.is_none() && ai.comparing.is_none());
+    }
+
     /// The result column of the activity log uses the UI language, not the English text returned to the AI.
     #[test]
     fn log_result_follows_screen_language() {
