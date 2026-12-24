@@ -49,6 +49,9 @@ THIRD-PARTY-LICENSES.txt  Licenses of other software contained in Lenpitsu
 RUST-LIBRARY-LICENSES.html
                           Licenses of the Rust standard library
 
+You can also see the licenses in the app: File tab, About Lenpitsu. The version and
+other details to include when you report a problem can be copied there too.
+
 
 Removing Lenpitsu
 -----------------

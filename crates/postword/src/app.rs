@@ -35,6 +35,7 @@ mod picture;
 mod popup;
 mod ruby;
 mod settings_window;
+mod about;
 mod status;
 mod table;
 mod trust;
@@ -77,6 +78,11 @@ pub struct App {
     doc_settings: Option<doc_settings::Draft>,
     /// The "Settings" window (only while open).
     settings: Option<settings_window::State>,
+    about: Option<about::State>,
+    /// The way of drawing and the name of the graphics (shown in "About Lenpitsu").
+    graphics: Option<(String, String)>,
+    /// Picture of the application (shown in "About Lenpitsu").
+    logo: Option<egui::TextureHandle>,
     /// Location of the settings file (without one, settings are not kept).
     settings_path: Option<PathBuf>,
     /// Widths of the side panels as dragged.
@@ -252,6 +258,9 @@ impl App {
             show_proposals: false,
             doc_settings: None,
             settings: None,
+            about: None,
+            graphics: None,
+            logo: None,
             settings_path: None,
             panels: Default::default(),
             losses: None,
@@ -536,7 +545,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -781,6 +790,7 @@ impl App {
         self.font_embed_window(ui.ctx());
         self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
+        self.about_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.overwrite_window(ui.ctx());
         self.print_window(ui.ctx());
@@ -979,7 +989,8 @@ impl App {
             | ids::EXPORT_MD
             | ids::EXPORT_EPUB_FIXED
             | ids::EXPORT_EPUB_REFLOW
-            | ids::PRINT => on(false),
+            | ids::PRINT
+            | ids::ABOUT => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
                 checked: false,
@@ -1229,6 +1240,10 @@ impl App {
             }
             ids::PRINT => {
                 self.open_print(ctx);
+                return;
+            }
+            ids::ABOUT => {
+                self.open_about();
                 return;
             }
             ids::ACCEPT | ids::REJECT => {

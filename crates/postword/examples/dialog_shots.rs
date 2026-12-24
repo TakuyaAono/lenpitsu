@@ -142,6 +142,38 @@ fn app(title: &str, dirty: bool, proposals: usize) -> App {
     app
 }
 
+/// "About Lenpitsu".
+fn about_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_i18n::tr;
+    for small in [false, true] {
+        let mut a = app(if lang == "ja" { "原稿" } else { "Draft" }, false, 0);
+        a.set_graphics("Direct3D 12", "Intel Iris Xe");
+        a.open_about();
+        let mut h = harness(a, scale);
+        if small {
+            h.set_size(egui::Vec2::new(640.0, 400.0));
+        }
+        let small = if small { "-small" } else { "" };
+        h.run_steps(4);
+        h.get_by_label(&tr("about-copy")).click_accesskit();
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-about{small}{suffix}.png"));
+        for (key, name) in [("about-tab-license", "license"), ("about-tab-software", "software")] {
+            h.get_by_label(&tr(key)).click();
+            h.run_steps(4);
+            save(&mut h, dir, &format!("{lang}-about-{name}{small}{suffix}.png"));
+        }
+        h.get_by_label(&tr("about-software-find")).focus();
+        h.run_steps(2);
+        h.event(egui::Event::Text("self_c".into()));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-about-find{small}{suffix}.png"));
+        h.get_by_label_contains("self_cell, ").click();
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-about-one{small}{suffix}.png"));
+    }
+}
+
 /// The "Settings" window. The states of the AI apps and the log are samples; the settings of this PC are
 /// neither read nor written.
 fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
@@ -1506,7 +1538,10 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if only.is_none() || only.as_deref() == Some("about") {
+                about_shots(&dir, lang, scale, suffix);
+            }
+            if matches!(only.as_deref(), Some("about" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

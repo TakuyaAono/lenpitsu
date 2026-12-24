@@ -52,6 +52,11 @@ fn main() -> Res<()> {
     let target = PathBuf::from(meta["target_directory"].as_str().ok_or("target_directory がない")?).join("dist");
     let mut build = command(&root, &["build", "--release", "--locked", "-p", "postword", "-p", "postword-mcp", "--target-dir"]);
     build.arg(&target).env("CARGO_ENCODED_RUSTFLAGS", rust_flags(&private));
+    // Shown in "About Lenpitsu". When made from source without git, it is a "development build"
+    match commit(&root) {
+        Some(c) => build.env("LENPITSU_BUILD", c),
+        None => build.env_remove("LENPITSU_BUILD"),
+    };
     if !build.status()?.success() {
         return Err("製品版のビルドが失敗しました".into());
     }
@@ -187,6 +192,18 @@ fn command(root: &Path, args: &[&str]) -> Command {
     let mut c = Command::new(std::env::var_os("CARGO").unwrap_or_else(|| "cargo".into()));
     c.args(args).current_dir(root);
     c
+}
+
+/// The date and short number of the current commit (`2026-12-24 7ef9b10`). If there are uncommitted changes,
+/// `+` is added after the number.
+fn commit(root: &Path) -> Option<String> {
+    let git = |args: &[&str]| {
+        let o = Command::new("git").args(args).current_dir(root).output().ok()?;
+        o.status.success().then(|| String::from_utf8_lossy(&o.stdout).trim().to_string())
+    };
+    let c = git(&["show", "-s", "--format=%cs %h", "HEAD"])?;
+    let changed = !git(&["status", "--porcelain", "--untracked-files=no"])?.is_empty();
+    Some(if changed { c + "+" } else { c })
 }
 
 fn cargo(root: &Path, args: &[&str]) -> Res<Vec<u8>> {

@@ -896,6 +896,7 @@ impl App {
         self.ruby = None;
         self.font_embed = None;
         self.settings = None;
+        self.about = None;
         self.overwrite = None;
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
         self.commit_ime();

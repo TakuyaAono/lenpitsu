@@ -67,6 +67,11 @@ pub fn set(tag: &str) -> String {
     t
 }
 
+/// Name of a language in that language (the tag if it is not in the language file).
+pub fn name(tag: &str) -> String {
+    languages().into_iter().find(|l| l.tag == tag).map_or_else(|| tag.to_string(), |l| l.name)
+}
+
 /// The languages that can be chosen.
 pub fn languages() -> Vec<Language> {
     catalog().languages()

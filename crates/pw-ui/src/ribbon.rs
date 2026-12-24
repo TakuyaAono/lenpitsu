@@ -147,6 +147,7 @@ pub fn default_tabs() -> Vec<Tab> {
                     ],
                 ),
                 g("group-file-print", vec![l(ids::PRINT)]),
+                g("group-file-about", vec![l(ids::ABOUT)]),
             ],
         ),
         tab(

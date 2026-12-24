@@ -69,6 +69,17 @@ fn main() -> eframe::Result {
                 set_window_icon(h);
             }
             let mut app = App::new(doc, hwnd);
+            if let Some(g) = &cc.wgpu_render_state {
+                let i = g.adapter.get_info();
+                let method = match i.backend.to_str() {
+                    "dx12" => "Direct3D 12",
+                    "vulkan" => "Vulkan",
+                    "metal" => "Metal",
+                    "gl" => "OpenGL",
+                    other => other,
+                };
+                app.set_graphics(method, &i.name);
+            }
             app.set_settings_path(postword::settings::Settings::path());
             if !font_ok {
                 app.notify(pw_i18n::tr("ui-font-missing"));

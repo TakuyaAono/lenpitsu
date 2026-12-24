@@ -149,6 +149,7 @@ cmds! {
     EXPORT_EPUB_FIXED = "file.export_epub_fixed", None;
     EXPORT_EPUB_REFLOW = "file.export_epub_reflow", None;
     PRINT = "file.print", c('P');
+    ABOUT = "file.about", None;
 
     // Home
     UNDO = "home.undo", c('Z');
