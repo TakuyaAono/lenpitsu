@@ -29,7 +29,7 @@ impl Host for AppHost {
             path: None,
             mode: Mode::Yokogaki,
             policy: AiPolicy::Approval,
-            request: None, readability: false,
+            request: None, readability: false, steps: Default::default(),
         }]
     }
     fn document(&self, id: &str) -> Option<&Document> {

@@ -67,9 +67,10 @@ The same steps are shown under "Install as an extension" in the Claude Desktop r
 
 ### The permission windows of Claude Desktop
 
-Claude Desktop decides whether to ask for permission each time a tool is used. Lenpitsu cannot change that, and does not rewrite the settings of Claude Desktop. Lenpitsu does the following 2 things on its side.
+Claude Desktop decides whether to ask for permission each time a tool is used. Lenpitsu cannot change that, and does not rewrite the settings of Claude Desktop. Lenpitsu does the following 3 things on its side.
 
-- Corrections are given together in one call of `propose_corrections`. Each correction is approved on the screen of Lenpitsu. So that nothing is overlooked when they are given together, the points to look at and the steps are given in `proofreading_steps` in the answer of `list_documents`
+- Corrections are given together in one call of `propose_corrections`. Each correction is approved on the screen of Lenpitsu. So that nothing is overlooked when they are given together, the points to look at and the steps are given in `proofreading_steps`
+- The steps are attached to the answer of `read_range` (`proofreading: true`), which reads the text. The number of the document is written in the request, so `list_documents` is not needed, and 2 calls are enough: reading, and giving the corrections. With an old extension, they are given in the answer of `list_documents` as before
 - Tool annotations state the facts. Tools that only read have `readOnlyHint: true`. `propose_corrections` only adds to the list and does not change the text, so it has `destructiveHint: false`. `propose_edit` and `propose_title` rewrite the text or title at once in documents with automatic approval, so they have `destructiveHint: true`
 
 According to the official help, users decide permissions in "Connectors" → Lenpitsu → "Tool permissions" under "Permissions", choosing "Always allow", "Always ask" or "Blocked" for each tool (<https://support.claude.com/en/articles/13345190-get-started-with-claude-cowork>, checked 2026-12-26). The help does not say whether this is the same for extensions (.mcpb), and users have reported being asked every time even with "Always allow" (<https://github.com/anthropics/claude-code/issues/106284>). Until this is checked, it is not put in the guidance on screen.

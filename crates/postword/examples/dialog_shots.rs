@@ -1724,6 +1724,40 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.get_by_role_and_label(egui::accesskit::Role::Button, &tr("cmd-review-proofread_options")).click();
         h.run_steps(5);
         shot(&mut h, "options");
+        click(&mut h, "proof-steps-link");
+        shot(&mut h, "steps");
+        click(&mut h, "proof-steps-raw");
+        shot(&mut h, "steps-raw");
+        click(&mut h, "proof-steps-view");
+        click(&mut h, "proof-steps-edit");
+        h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(match lang {
+            "ja" => "\n敬語をそろえる",
+            "en" => "\nKeep the polite style consistent",
+            _ => "\n统一敬语",
+        });
+        h.run_steps(4);
+        shot(&mut h, "steps-edit");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        shot(&mut h, "steps-discard");
+        click(&mut h, "proof-steps-discard-no");
+        click(&mut h, "proof-steps-save");
+        shot(&mut h, "steps-edited");
+        click(&mut h, "proof-steps-reset");
+        shot(&mut h, "steps-reset");
+        // Only the selected part
+        let mut h = start(Status::Registered, true, size);
+        run(&mut h, ids::PROOFREAD);
+        click(&mut h, "proof-open-claude");
+        let doc = h.state().session().doc().clone();
+        let id = doc.blocks().iter().find(|b| b.len() > 12 && b.kind() == pw_model::BlockKind::Paragraph).unwrap().id.clone();
+        let at = |o| pw_model::Position::new(id.clone(), o);
+        h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection { anchor: at(2), focus: at(12) });
+        run(&mut h, ids::PROOFREAD);
+        click(&mut h, "tab-review");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &tr("cmd-review-proofread")).hover();
+        h.run_steps(40);
+        shot(&mut h, "part");
         // Corrections, and points for the author to check
         let mut h = start(Status::Registered, true, size);
         let (session, ai) = h.state_mut().session_and_ai();

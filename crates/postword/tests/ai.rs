@@ -653,3 +653,61 @@ fn insertion_underlines_are_not_covered_by_the_next_row() {
         assert_eq!(shown, 2, "{kind:?}: 枠とパネルの 2 か所");
     }
 }
+
+/// Proofreading only part of a paragraph. The answer of no tool contains anything but the selected part and
+/// the rest of that paragraph (for reference). After the answer, everything can be read again.
+#[test]
+fn a_selected_part_is_all_that_is_given() {
+    use postword::clients::{Panel, Status, def};
+    let doc = common::paragraphs(&["はじめの段落。", "手前の段落。", "ここは外。選んだ誤字です。ここも外。", "すぐ後の段落。", "おわりの段落。"]);
+    let mut a = App::new(doc, None);
+    a.set_autosave_root(None);
+    a.set_settings_path(None);
+    a.set_link_opener(Box::new(|_| Ok(())));
+    let state = |id: &str| if id == "claude-desktop" { Status::Registered } else { Status::NotInstalled };
+    a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+    let mut h = common::show(a, (1280.0, 800.0), 0.25, 2);
+    let doc = h.state().session().doc().clone();
+    let at = |o| pw_model::Position::new(doc.blocks()[2].id.clone(), o);
+    h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection { anchor: at(5), focus: at(13) });
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::PROOFREAD, &ctx);
+    h.run_steps(4);
+    h.get_by_label(&pw_i18n::tr("proof-open-claude")).click_accesskit();
+    h.run_steps(4);
+
+    let t = client(&h, |c| async move {
+        let one = async |name: &str, args: serde_json::Value| {
+            text_of(&c.call_tool(call(name, args)).await.unwrap())
+        };
+        let mut all = String::new();
+        for (name, args) in [
+            ("list_documents", serde_json::json!({})),
+            ("get_outline", serde_json::json!({"doc_id": "doc-1"})),
+            ("read_range", serde_json::json!({"doc_id": "doc-1", "proofreading": true})),
+            ("search", serde_json::json!({"doc_id": "doc-1", "query": "段落"})),
+            ("search", serde_json::json!({"doc_id": "doc-1-s1", "query": "段落"})),
+        ] {
+            all += &one(name, args).await;
+        }
+        let read = one("read_range", serde_json::json!({"doc_id": "doc-1-s1", "proofreading": true})).await;
+        let (rev, id) = (rev_of(&read), id_of(&read, "選んだ誤字です。"));
+        let fix = serde_json::json!({"doc_id": "doc-1-s1", "base_rev": rev, "summary": "校正",
+            "corrections": [{"target_id": id, "text": "選んだ文字です。", "reason": "誤字"}]});
+        let done = one("propose_corrections", fix).await;
+        let after = one("read_range", serde_json::json!({"doc_id": "doc-1"})).await;
+        c.cancel().await.unwrap();
+        (all, read, done, after)
+    });
+    let (all, read, done, after) = pump(&mut h, t);
+    for out in ["はじめの段落", "手前の段落", "すぐ後の段落", "おわりの段落"] {
+        assert!(!all.contains(out) && !read.contains(out), "{out}: {all}\n{read}");
+        assert!(after.contains(out), "{after}");
+    }
+    assert!(read.contains("do not correct it) ここは外。") && read.contains("do not correct it) ここも外。") && read.contains("proofreading_steps"), "{read}");
+    assert!(done.contains("pending"), "{done}");
+    // When accepted, only the selected part is corrected
+    h.query_all_by_label("承認").last().unwrap().click_accesskit();
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().blocks()[2].text(), "ここは外。選んだ文字です。ここも外。");
+}

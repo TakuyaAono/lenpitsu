@@ -8,6 +8,7 @@
 
 use std::fmt::Write as _;
 
+use pw_core::proofread::{Part, Steps};
 use pw_core::proposal::{PAGE_BREAK_TAG, ProposeError, sort_out};
 use pw_core::{AiPolicy, Edit, EditKind, EditState, Proposal, ProposalStatus, Submitted};
 use pw_model::{Block, BlockId, BlockKind, Document, Mode, text};
@@ -17,6 +18,9 @@ use serde::Deserialize;
 /// Default and maximum number of characters for read_range.
 pub const READ_DEFAULT_CHARS: usize = 8000;
 pub const READ_MAX_CHARS: usize = 50_000;
+/// The default when reading for proofreading. Some AI apps ask for permission at every call, so it is long
+/// enough for most documents to be read in one call.
+const READ_PROOF_CHARS: usize = 20_000;
 /// Upper limit on the number of blocks listed at once by get_outline.
 pub const OUTLINE_MAX_BLOCKS: usize = 3000;
 /// Upper limit on the number of matches returned by search.
@@ -37,6 +41,8 @@ pub struct DocEntry {
     pub request: Option<String>,
     /// "Also improve readability" is chosen in "Proofreading options".
     pub readability: bool,
+    /// The proofreading steps.
+    pub steps: Steps,
 }
 
 /// One line of the operation log.
@@ -138,6 +144,18 @@ pub trait Host {
     ) -> Result<String, String> {
         Err("questions are not supported".into())
     }
+    /// Looks up the ID of the original document and the range from the number of a selection proofreading
+    /// (`doc-1-s1`).
+    fn part(&self, _id: &str) -> Option<(String, Part)> {
+        None
+    }
+    /// The number, while proofreading of only the selected part is being asked. The rest of the document
+    /// `doc_id` is not given to the AI.
+    fn only_part(&self, _doc_id: &str) -> Option<String> {
+        None
+    }
+    /// The answer of the selection proofreading arrived.
+    fn part_answered(&mut self, _id: &str) {}
     fn proposal(&self, id: &str) -> Option<Proposal>;
     /// Records it in the activity log.
     fn record(&mut self, _entry: LogEntry) {}
@@ -151,7 +169,7 @@ pub struct DocParams {
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ReadRangeParams {
-    /// Document ID.
+    /// Document ID, exactly as given to you (such as doc-1, or doc-1-s1 for a part the author selected).
     pub doc_id: String,
     /// ID of the first block to read. Omit to start at the beginning.
     #[serde(default)]
@@ -159,9 +177,12 @@ pub struct ReadRangeParams {
     /// ID of the last block to read (inclusive). Omit to read to the end.
     #[serde(default)]
     pub to_id: Option<String>,
-    /// Maximum number of characters to return (default 8000, max 50000). If there is more, next_id tells where to continue.
+    /// Maximum number of characters to return (default 8000, or 20000 with proofreading; max 50000). If there is more, next_id tells where to continue.
     #[serde(default)]
     pub max_chars: Option<usize>,
+    /// Set this to true when you are asked to proofread. The reply then also has the proofreading steps to follow and the author's request, so you do not need list_documents if you know the doc_id.
+    #[serde(default)]
+    pub proofreading: bool,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -360,6 +381,9 @@ fn dispatch(
     req: &Request,
     nonce: &str,
 ) -> Result<(String, LogResult), Fail> {
+    if let Some(r) = part_request(host, client, req, nonce) {
+        return r;
+    }
     match req {
         Request::ListDocuments => {
             let count = host.documents().len();
@@ -370,7 +394,14 @@ fn dispatch(
             let blocks = d.blocks().len().min(OUTLINE_MAX_BLOCKS);
             Ok((outline(d, &p.doc_id, nonce), LogResult::Outline { blocks }))
         }
-        Request::ReadRange(p) => read_range(doc(host, &p.doc_id)?, p, nonce),
+        Request::ReadRange(p) => {
+            let (mut s, result) = read_range(doc(host, &p.doc_id)?, p, nonce)?;
+            if let Some(d) = host.documents().iter().find(|d| p.proofreading && d.id == p.doc_id) {
+                let _ = writeln!(s, "AI permission: {}", policy_name(d.policy));
+                s += &proofreading(d);
+            }
+            Ok((s, result))
+        }
         Request::Search(p) => search(doc(host, &p.doc_id)?, p, nonce),
         Request::GetLayoutInfo(p) => Ok((layout_info(doc(host, &p.doc_id)?), LogResult::LayoutInfo)),
         Request::ProposeEdit(p) => propose(host, client, p, nonce),
@@ -392,6 +423,143 @@ fn doc<'a>(host: &'a dyn Host, id: &str) -> Result<&'a Document, Fail> {
     })
 }
 
+/// Proofreading only the selected part. For its number, only the selected part and one paragraph before and
+/// after are returned, and only corrections of the selected part are accepted. Until the answer arrives, the
+/// rest cannot be read with the number of the original document either (asking in the request alone would not
+/// prevent it).
+fn part_request(host: &mut dyn Host, client: &str, req: &Request, nonce: &str) -> Option<Result<(String, LogResult), Fail>> {
+    let id = match req {
+        Request::ListDocuments | Request::GetProposalStatus(_) => return None,
+        Request::GetOutline(p) | Request::GetLayoutInfo(p) => &p.doc_id,
+        Request::ReadRange(p) => &p.doc_id,
+        Request::Search(p) => &p.doc_id,
+        Request::ProposeEdit(p) => &p.doc_id,
+        Request::ProposeCorrections(p) => &p.doc_id,
+        Request::ProposeTitle(p) => &p.doc_id,
+    };
+    let Some((whole, part)) = host.part(id) else {
+        let part = host.only_part(id)?;
+        return Some(Err(Fail(FailReason::Refused, format!("in this proofreading you can read and correct only the part the author selected. Use doc_id {part}"))));
+    };
+    Some(match req {
+        Request::ReadRange(p) => read_part(host, &whole, &part, p, nonce),
+        Request::ProposeCorrections(p) => correct_part(host, client, &whole, &part, p, nonce),
+        // Even with an old extension that does not know the new tool, a paragraph replacement is handled the
+        // same way
+        Request::ProposeEdit(p) => match part_corrections(p) {
+            Some(p) => correct_part(host, client, &whole, &part, &p, nonce),
+            None => Err(Fail::bad("this doc_id is a selected part of a document: only op \"replace\" of its blocks is possible")),
+        },
+        _ => Err(Fail::bad("this doc_id is a selected part of a document: use read_range and propose_corrections with it")),
+    })
+}
+
+/// Turns a proposal with only paragraph replacements into the form of corrections.
+fn part_corrections(p: &ProposeEditParams) -> Option<ProposeCorrectionsParams> {
+    let only = !p.edits.is_empty() && p.edits.iter().all(|e| e.op == "replace" && e.page_break != Some(true));
+    let one = |e: &EditParam| CorrectionParam {
+        target_id: e.target_id.clone(),
+        text: e.text.clone(),
+        reason: if e.reason.is_empty() { p.reason.clone() } else { e.reason.clone() },
+    };
+    only.then(|| ProposeCorrectionsParams {
+        doc_id: p.doc_id.clone(),
+        base_rev: p.base_rev,
+        corrections: p.edits.iter().map(one).collect(),
+        questions: vec![],
+        summary: p.summary.clone(),
+    })
+}
+
+const PART_CHANGED: &str = "the selected part has changed in the document. Ask the author to select it and ask again";
+
+fn read_part(host: &dyn Host, whole: &str, part: &Part, p: &ReadRangeParams, nonce: &str) -> Result<(String, LogResult), Fail> {
+    let d = doc(host, whole)?;
+    let pieces = part.pieces(d).filter(|p| !p.is_empty()).ok_or_else(|| Fail(FailReason::BlockMissing, PART_CHANGED.into()))?;
+    let at = |id: &Option<String>, or: usize| match id {
+        Some(id) => pieces.iter().position(|p| p.block.id.as_str() == id).ok_or_else(|| Fail(FailReason::BlockMissing, format!("block {id} is not in the selected part"))),
+        None => Ok(or),
+    };
+    let (from, to) = (at(&p.from_id, 0)?, at(&p.to_id, pieces.len() - 1)?);
+    if to < from {
+        return Err(Fail::bad("to_id comes before from_id"));
+    }
+    let max = p.max_chars.unwrap_or(READ_PROOF_CHARS).clamp(100, READ_MAX_CHARS);
+    let (before, after) = part.around(d);
+    let near = |body: &mut String, what: &str, text: &Option<String>| {
+        if let Some(t) = text {
+            let _ = writeln!(body, "({what} the selected part, for reference only; do not correct it) {t}");
+        }
+    };
+    let (mut body, mut used, mut next) = (String::new(), 0, None);
+    if from == 0 {
+        near(&mut body, "just before", &before);
+    }
+    for (i, p) in pieces[from..=to].iter().enumerate() {
+        if i > 0 && used + p.chars > max {
+            next = Some(p.block.id.clone());
+            break;
+        }
+        used += p.chars;
+        let tag = place_tag(d, d.index_of(&p.block.id).unwrap_or(0));
+        let line = if p.is_whole() { pw_core::proposal::format_line(p.block.kind(), &p.text) } else { p.text.clone() };
+        let _ = writeln!(body, "{tag}{}{} {line}", block_note(p.block), if p.is_whole() { "" } else { " <only the selected part of this paragraph>" });
+    }
+    if next.is_none() && to == pieces.len() - 1 {
+        near(&mut body, "just after", &after);
+    }
+    let mut s = format!(
+        "doc_id: {}\nrev {}, {used} characters\nThis is only the part of the document that the author selected, and it is the whole range to proofread. Read and correct nothing else.\n",
+        p.doc_id,
+        d.rev()
+    );
+    s.push_str(&fenced(nonce, &body));
+    if pieces.iter().any(|p| !p.is_whole()) {
+        s.push_str("Where only a part of a paragraph is selected, the text of its correction is that part alone. Lenpitsu puts it back between the rest of the paragraph.\n");
+    }
+    match &next {
+        Some(id) => drop(writeln!(s, "next_id: {id} (read on with from_id = this ID)")),
+        None => s.push_str("(returned up to the end of the range)\n"),
+    }
+    if let Some(e) = host.documents().iter().find(|e| e.id == whole) {
+        // Corrections are always taken by the way that waits for approval
+        let e = DocEntry { policy: if e.policy == AiPolicy::Auto { AiPolicy::Approval } else { e.policy }, ..e.clone() };
+        s += &proofreading(&e);
+        if next.is_none() {
+            // So that checking to be safe does not add permission windows
+            let _ = writeln!(s, "You now have everything there is for this proofreading. No other tool can tell you more, so do not call list_documents: the next call is propose_corrections with doc_id {} and base_rev {}.", p.doc_id, d.rev());
+        }
+    }
+    Ok((s, LogResult::Read { chars: used, more: next.is_some() }))
+}
+
+/// Takes corrections of the selected part as corrections of whole paragraphs.
+fn correct_part(host: &mut dyn Host, client: &str, whole: &str, part: &Part, p: &ProposeCorrectionsParams, nonce: &str) -> Result<(String, LogResult), Fail> {
+    let d = doc(host, whole)?;
+    let pieces = part.pieces(d).ok_or_else(|| Fail(FailReason::Refused, PART_CHANGED.into()))?;
+    let (mut corrections, mut skipped) = (Vec::new(), Vec::new());
+    for c in &p.corrections {
+        match pieces.iter().find(|p| p.block.id.as_str() == c.target_id) {
+            None => skipped.push(format!("[{}]: is not in the part the author selected", c.target_id)),
+            Some(piece) => match piece.replaced(&c.text) {
+                Some(text) => corrections.push(CorrectionParam { text, ..c.clone() }),
+                None => skipped.push(format!("[{}]: it would change the paragraph outside the selected part", c.target_id)),
+            },
+        }
+    }
+    if corrections.is_empty() && p.questions.is_empty() && !skipped.is_empty() {
+        return Err(Fail(FailReason::Refused, format!("no correction could be proposed\n{}", skipped.join("\n"))));
+    }
+    let id = p.doc_id.clone();
+    let p = ProposeCorrectionsParams { doc_id: whole.to_string(), corrections, ..p.clone() };
+    let (mut s, result) = propose_corrections(host, client, &p, nonce)?;
+    if !skipped.is_empty() {
+        let _ = write!(s, "\nnot proposed ({}):\n{}", skipped.len(), skipped.join("\n"));
+    }
+    host.part_answered(&id);
+    Ok((s, result))
+}
+
 fn mode_name(m: Mode) -> &'static str {
     match m {
         Mode::Yokogaki => "horizontal (yokogaki)",
@@ -407,18 +575,13 @@ fn list_documents(host: &dyn Host, nonce: &str) -> String {
     let mut s = format!("Open documents: {}\n", docs.len());
     // The title and path are decided by the document side, so put them in the same enclosure as the text
     let mut names = String::new();
-    for d in docs {
+    for mut d in docs {
+        if let Some(part) = host.only_part(&d.id) {
+            d.id = part;
+            s.push_str("The author asked to proofread only a selected part of this document. Use this doc_id with read_range and propose_corrections.\n");
+        }
         let _ = writeln!(s, "- doc_id: {}\n  layout: {}\n  AI permission: {}", d.id, mode_name(d.mode), policy_name(d.policy));
-        // Written by the author on the screen of Lenpitsu. It is not the contents of the document, so it goes
-        // outside the enclosure
-        if let Some(r) = &d.request {
-            let _ = writeln!(s, "  author_request (how the author wants this document proofread): {}", r.split_whitespace().collect::<Vec<_>>().join(" "));
-        }
-        // Gives the steps so that proofreading looks at the same things however it is asked for (with the
-        // button of Lenpitsu, or written by hand in a chat)
-        if d.policy != AiPolicy::ReadOnly {
-            let _ = writeln!(s, "  proofreading_steps (follow all of them when you are asked to proofread this document):\n{}", pw_core::proofread::guide(d.readability, d.policy == AiPolicy::Auto));
-        }
+        s += &proofreading(&d);
         let _ = writeln!(
             names,
             "[{}] title: {}{}\n[{}] path: {}",
@@ -430,6 +593,20 @@ fn list_documents(host: &dyn Host, nonce: &str) -> String {
         );
     }
     s.push_str(&fenced(nonce, &names));
+    s
+}
+
+/// The request and steps for proofreading. Given so that proofreading looks at the same things however it is
+/// asked for (with the button of Lenpitsu, or written by hand in a chat). It is not the contents of the
+/// document, so it goes outside the enclosure.
+fn proofreading(d: &DocEntry) -> String {
+    let mut s = String::new();
+    if let Some(r) = &d.request {
+        let _ = writeln!(s, "  author_request (how the author wants this document proofread): {}", r.split_whitespace().collect::<Vec<_>>().join(" "));
+    }
+    if d.policy != AiPolicy::ReadOnly {
+        let _ = writeln!(s, "  proofreading_steps (follow all of them when you are asked to proofread this document):\n{}", pw_core::proofread::guide(&d.steps, d.readability, d.policy == AiPolicy::Auto));
+    }
     s
 }
 
@@ -556,7 +733,7 @@ fn read_range(d: &Document, p: &ReadRangeParams, nonce: &str) -> Result<(String,
     }
     let max = p
         .max_chars
-        .unwrap_or(READ_DEFAULT_CHARS)
+        .unwrap_or(if p.proofreading { READ_PROOF_CHARS } else { READ_DEFAULT_CHARS })
         .clamp(100, READ_MAX_CHARS);
     let mut body = String::new();
     let mut used = 0;
@@ -923,6 +1100,8 @@ pub(crate) mod tests {
         pub policy: AiPolicy,
         pub log: Vec<LogEntry>,
         pub title: String,
+        pub part: Option<Part>,
+        pub only: bool,
     }
 
     impl TestHost {
@@ -961,6 +1140,8 @@ pub(crate) mod tests {
                 queue: ProposalQueue::new(),
                 policy: AiPolicy::Approval,
                 title: "見本".into(),
+                part: None,
+                only: false,
                 log: Vec::new(),
             }
         }
@@ -979,7 +1160,7 @@ pub(crate) mod tests {
                 path: None,
                 mode: Mode::Yokogaki,
                 policy: self.policy,
-                request: Some("です・ます\nにそろえる".into()), readability: false,
+                request: Some("です・ます\nにそろえる".into()), readability: false, steps: Steps::default(),
             }]
         }
         fn document(&self, id: &str) -> Option<&Document> {
@@ -1011,6 +1192,15 @@ pub(crate) mod tests {
         }
         fn ask_author(&mut self, _d: &str, c: &str, p: Option<&str>, rev: u64, s: &str, q: Vec<(Option<BlockId>, String)>) -> Result<String, String> {
             self.queue.add_notes(self.session.doc(), self.policy, c, p, rev, s, q).map_err(|e| e.to_string())
+        }
+        fn part(&self, id: &str) -> Option<(String, Part)> {
+            self.part.clone().filter(|_| id == "doc-1-s1").map(|p| ("doc-1".into(), p))
+        }
+        fn only_part(&self, id: &str) -> Option<String> {
+            (self.only && id == "doc-1").then(|| "doc-1-s1".into())
+        }
+        fn part_answered(&mut self, _id: &str) {
+            self.only = false;
         }
         fn proposal(&self, id: &str) -> Option<Proposal> {
             self.queue.get(id).cloned()
@@ -1054,7 +1244,7 @@ pub(crate) mod tests {
         assert!(go(&mut h, "replace", "x", Some(true)).unwrap_err().contains("works only with"));
         assert!(go(&mut h, "replace", "<page-break> 次の節", None).unwrap_err().contains("op: page_break"));
         assert!(go(&mut h, "page_break", "", Some(true)).unwrap().contains(&format!("add the page break before [{id}]")));
-        let read = run(&mut h, "c#1", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: Some(id.clone()), to_id: None, max_chars: None }), "n").unwrap();
+        let read = run(&mut h, "c#1", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: Some(id.clone()), to_id: None, max_chars: None, proofreading: false }), "n").unwrap();
         assert!(read.contains(&format!("[{id}] <page-break> ## 次の節")), "{read}");
         let outline = run(&mut h, "c#1", &Request::GetOutline(DocParams { doc_id: "doc-1".into() }), "n").unwrap();
         assert!(outline.contains(&format!("[{id}] <page-break> heading2")), "{outline}");
@@ -1074,7 +1264,7 @@ pub(crate) mod tests {
         let b = d.new_block(BlockAttrs::picture(pw_model::Picture { alt: "窓の絵".into(), ..pw_model::Picture::new(image, 455) }), "");
         let id = b.id.clone();
         d.apply(Transaction { ops: vec![Op::InsertBlock { after: None, block: b }], ..Transaction::user() }).unwrap();
-        let s = run(&mut h, "c", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: None, to_id: None, max_chars: None }), "N").unwrap();
+        let s = run(&mut h, "c", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: None, to_id: None, max_chars: None, proofreading: false }), "N").unwrap();
         assert!(s.contains(&format!("[{id}] <picture, width 45.5%, description follows> 窓の絵")) && !s.contains("ひみつ"), "{s}");
         let edits = vec![EditParam { op: "delete".into(), target_id: id.to_string(), text: String::new(), page_break: None, reason: String::new() }];
         let p = ProposeEditParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), edits, summary: String::new(), reason: String::new() };
@@ -1158,6 +1348,7 @@ pub(crate) mod tests {
                 from_id: None,
                 to_id: None,
                 max_chars: None,
+                proofreading: false,
             }),
             "N2",
         )
@@ -1201,6 +1392,7 @@ pub(crate) mod tests {
                 from_id: None,
                 to_id: None,
                 max_chars: None,
+                proofreading: false,
             }),
             "N",
         )
@@ -1226,6 +1418,7 @@ pub(crate) mod tests {
                 from_id: Some(from),
                 to_id: None,
                 max_chars: Some(100),
+                proofreading: false,
             }),
             "N",
         )
@@ -1245,6 +1438,7 @@ pub(crate) mod tests {
                 from_id: None,
                 to_id: None,
                 max_chars: Some(100),
+                proofreading: false,
             }),
             "N",
         )
@@ -1281,6 +1475,45 @@ pub(crate) mod tests {
         assert!(run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { corrections: vec![], ..p }), "N").is_err());
     }
 
+    /// When proofreading only the selected part, only that part and one paragraph before and after are given,
+    /// and corrections outside it are not accepted.
+    #[test]
+    fn a_part_gives_and_takes_only_what_is_selected() {
+        let mut h = TestHost::new(&[
+            (BlockKind::Paragraph, "秘密の一"),
+            (BlockKind::Paragraph, "隣の二"),
+            (BlockKind::Paragraph, "前の文。直す分の頭。"),
+            (BlockKind::Paragraph, "まん中。"),
+            (BlockKind::Paragraph, "おわりの文。後ろの文。"),
+            (BlockKind::Paragraph, "秘密の五"),
+        ]);
+        let at = |h: &TestHost, i: usize, offset| pw_model::Position { block: BlockId::new(h.id(i)).unwrap(), offset };
+        h.part = Part::new(h.session.doc(), &at(&h, 2, 4), &at(&h, 4, 6));
+        h.only = true;
+        let read = |doc: &str| Request::ReadRange(ReadRangeParams { doc_id: doc.into(), from_id: None, to_id: None, max_chars: None, proofreading: false });
+        let s = run(&mut h, "c", &read("doc-1-s1"), "N").unwrap();
+        assert!(s.contains("] <only the selected part of this paragraph> 直す分の頭。\n") && s.contains("] まん中。\n") && s.contains("おわりの文。\n"), "{s}");
+        assert!(s.contains("do not correct it) 前の文。\n") && s.contains("do not correct it) 後ろの文。\n") && s.contains("proofreading_steps"), "{s}");
+        assert!(!s.contains("秘密") && !s.contains("隣の二"), "{s}");
+        // With the original number too, the rest cannot be seen in the list, the outline or the search
+        let list = run(&mut h, "c", &Request::ListDocuments, "N").unwrap();
+        assert!(list.contains("doc_id: doc-1-s1\n") && !list.contains("doc_id: doc-1\n"));
+        let search = Request::Search(SearchParams { doc_id: "doc-1".into(), query: "秘密".into(), regex: false });
+        for r in [read("doc-1"), search, Request::GetOutline(DocParams { doc_id: "doc-1".into() }), Request::GetOutline(DocParams { doc_id: "doc-1-s1".into() })] {
+            let e = run(&mut h, "c", &r, "N").unwrap_err();
+            assert!(!e.contains("秘密") && e.contains("part"), "{e}");
+        }
+        let fix = |h: &TestHost, i, text: &str| CorrectionParam { target_id: h.id(i), text: text.into(), reason: String::new() };
+        let corrections = vec![fix(&h, 1, "隣"), fix(&h, 2, "直した頭。"), fix(&h, 4, "終わりの文。後ろの文。")];
+        let p = ProposeCorrectionsParams { doc_id: "doc-1-s1".into(), base_rev: h.session.doc().rev(), corrections, questions: vec![], summary: "校正".into() };
+        let s = run(&mut h, "c", &Request::ProposeCorrections(p), "N").unwrap();
+        assert!(s.contains("not in the part the author selected"), "{s}");
+        let got: Vec<String> = h.proposal("pr_1").unwrap().edits.iter().map(|e| e.edit.text.clone()).collect();
+        assert_eq!(got, ["前の文。直した頭。", "終わりの文。後ろの文。"], "段落の全部を返してきても、残りを重ねない");
+        // When the answer arrives, everything can be read as before
+        assert!(run(&mut h, "c", &read("doc-1"), "N").unwrap().contains("秘密の五"));
+    }
+
     /// The proofreading steps are attached only to documents that can be written.
     #[test]
     fn steps_for_proofreading() {
@@ -1293,6 +1526,17 @@ pub(crate) mod tests {
         assert!(list(&mut h).contains("one single call of propose_edit"));
         h.policy = AiPolicy::ReadOnly;
         assert!(!list(&mut h).contains("proofreading_steps"));
+        // When read for proofreading, they are given together with the text (so that the list need not be
+        // read)
+        let read = |h: &mut TestHost, proofreading| {
+            let p = ReadRangeParams { doc_id: "doc-1".into(), from_id: None, to_id: None, max_chars: None, proofreading };
+            run(h, "c", &Request::ReadRange(p), "N").unwrap()
+        };
+        assert!(!read(&mut h, true).contains("proofreading_steps"));
+        h.policy = AiPolicy::Approval;
+        let s = read(&mut h, true);
+        assert!(s.find("proofreading_steps").unwrap() > s.find("end of document content N>>").unwrap());
+        assert!(!read(&mut h, false).contains("proofreading_steps"));
     }
 
     /// Corrections can be given in one call, and even if some cannot be taken, the rest go in. Even in a

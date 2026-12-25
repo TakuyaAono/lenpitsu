@@ -10,6 +10,7 @@ use egui::text::LayoutJob;
 use egui::{Color32, FontId, RichText, TextFormat, Ui};
 use pw_export::typeset::Typeset;
 use pw_i18n::t;
+use pw_core::proofread::{Part, Steps};
 use pw_core::{
     AiPolicy, DeleteGuard, Edit, EditKind, EditState, Proposal, ProposalQueue, ProposalStatus,
     Submitted, proposal::split_replace,
@@ -60,6 +61,14 @@ pub struct Ai {
     pub request: Option<String>,
     /// "Also improve readability" is chosen.
     pub readability: bool,
+    /// The proofreading steps.
+    pub steps: Steps,
+    /// The ranges for which proofreading of only the selected part was asked (number and range). While this
+    /// document is open, corrections are accepted by the number.
+    parts: Vec<(String, Part)>,
+    /// The number of the selection proofreading that is waiting for an answer. Meanwhile, the rest of the
+    /// document is not given to the AI.
+    only: Option<String>,
     /// A new proposal arrived (signal to open the panel).
     pub arrived: bool,
     /// The change being edited (proposal ID, number, the text being edited).
@@ -102,6 +111,9 @@ impl Ai {
             comment: String::new(),
             request: None,
             readability: false,
+            steps: Steps::default(),
+            parts: Vec::new(),
+            only: None,
             arrived: false,
             editing: None,
             comparing: None,
@@ -119,6 +131,19 @@ impl Ai {
         &self.doc_id
     }
 
+    /// Starts proofreading only the selected part. Returns the number to tell the AI.
+    pub fn ask_part(&mut self, part: Part) -> String {
+        let id = format!("{}-s{}", self.doc_id, self.parts.len() + 1);
+        self.parts.push((id.clone(), part));
+        self.only = Some(id.clone());
+        id
+    }
+
+    /// Stops waiting for the selection proofreading (the rest of the document can be read as before).
+    pub fn free_part(&mut self) {
+        self.only = None;
+    }
+
     /// The document was replaced. Resets proposals and permissions and changes the document ID (to refuse
     /// calls by an AI that read the previous document).
     pub fn next_document(&mut self) {
@@ -127,6 +152,8 @@ impl Ai {
         self.queue = self.queue.for_next_document();
         self.policy = AiPolicy::default();
         self.request = None;
+        self.parts.clear();
+        self.only = None;
         self.editing = None;
         self.comparing = None;
         self.comment.clear();
@@ -270,6 +297,9 @@ impl Ai {
             path,
             request: self.request.as_deref(),
             readability: self.readability,
+            steps: &self.steps,
+            parts: &self.parts,
+            only: &mut self.only,
             log: &mut self.log,
             now_ms,
             busy,
@@ -688,6 +718,9 @@ struct AppHost<'a> {
     path: Option<&'a std::path::Path>,
     request: Option<&'a str>,
     readability: bool,
+    steps: &'a Steps,
+    parts: &'a [(String, Part)],
+    only: &'a mut Option<String>,
     log: &'a mut Vec<LogLine>,
     now_ms: u64,
     busy: Option<&'a BlockId>,
@@ -715,6 +748,7 @@ impl Host for AppHost<'_> {
             policy: self.policy,
             request: self.request.map(str::to_string),
             readability: self.readability,
+            steps: self.steps.clone(),
         }]
     }
 
@@ -757,6 +791,18 @@ impl Host for AppHost<'_> {
     ) -> Result<String, String> {
         let doc = self.document(doc_id).ok_or("document is not open")?.clone();
         self.queue.add_notes(&doc, self.policy, client, proposal, base_rev, summary, questions).map_err(|e| e.to_string())
+    }
+
+    fn part(&self, id: &str) -> Option<(String, Part)> {
+        self.parts.iter().find(|p| p.0 == id).map(|p| (self.doc_id.to_string(), p.1.clone()))
+    }
+
+    fn only_part(&self, doc_id: &str) -> Option<String> {
+        self.only.clone().filter(|_| doc_id == self.doc_id)
+    }
+
+    fn part_answered(&mut self, id: &str) {
+        self.only.take_if(|o| o == id);
     }
 
     fn proposal(&self, id: &str) -> Option<Proposal> {

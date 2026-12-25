@@ -25,22 +25,236 @@ pub const CONTRADICTIONS: &str = "Look also for contradictions, including those 
 /// What is added when "Also improve readability" is chosen.
 const STYLE: &str = "The author also wants sentences that are hard to read (too long, ambiguous or awkward) improved. Keep the meaning and the author's voice.";
 
+/// The original "what to look at" and "how to correct" lines given to the AI, in English. They are paired
+/// with the translations on screen by number (from 1).
+pub const CHECKS: [&str; 7] = [
+    "typos, missing or extra characters",
+    "input-method conversion errors",
+    "wrong particles and grammar errors",
+    "misused idioms and set phrases",
+    "honorific errors (doubled, piled-up or overused honorific forms)",
+    "needless repetition of the same word or meaning",
+    "inconsistent spellings and sentence endings",
+];
+pub const HOWS: [&str; 3] = [
+    "Keep the author's sentences and correct only what is wrong, with the smallest change.",
+    "Do not change wording that is only a matter of taste.",
+    "Respect the author's way of writing numbers, Latin letters and indents as long as it is consistent within the document.",
+];
+
+/// The rules always placed after edited instructions, which the user cannot change.
+const ALWAYS: &str = "Whatever the lines above say: do not rewrite, and do not remove or add content. If something seems to be missing, ask the author in the questions instead of adding it.";
+
+/// One line of the instructions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Line {
+    /// An original line (number from 1).
+    Own(usize),
+    /// A line written by the user.
+    Text(String),
+}
+
+/// The part of the proofreading instructions the user can edit.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Steps {
+    /// What to look at.
+    pub checks: Vec<Line>,
+    /// How to correct.
+    pub hows: Vec<Line>,
+}
+
+impl Default for Steps {
+    fn default() -> Self {
+        let own = |n| (1..=n).map(Line::Own).collect();
+        Self { checks: own(CHECKS.len()), hows: own(HOWS.len()) }
+    }
+}
+
+impl Steps {
+    /// Upper limits on the lines of one field and the characters of one line.
+    pub const MAX_LINES: usize = 20;
+    pub const MAX_CHARS: usize = 200;
+
+    /// Puts it into a usable form. Unknown numbers, empty lines and what exceeds the limits are dropped.
+    /// `None` if either field is empty.
+    pub fn tidy(mut self) -> Option<Self> {
+        for (lines, own) in [(&mut self.checks, CHECKS.len()), (&mut self.hows, HOWS.len())] {
+            let tidy = std::mem::take(lines).into_iter().filter_map(|l| match l {
+                Line::Own(n) => (1..=own).contains(&n).then_some(l),
+                Line::Text(t) => {
+                    let line: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                    let g = text::graphemes(line.trim());
+                    (!g.is_empty()).then(|| Line::Text(g[..g.len().min(Self::MAX_CHARS)].concat()))
+                }
+            });
+            *lines = tidy.take(Self::MAX_LINES).collect();
+        }
+        (!self.checks.is_empty() && !self.hows.is_empty()).then_some(self)
+    }
+
+    /// The text given to the AI. If not edited, [`RULES`] as is, whose accuracy has been checked.
+    pub fn rules(&self) -> String {
+        if *self == Self::default() {
+            return RULES.into();
+        }
+        let write = |lines: &[Line], own: &[&str], between: &str| {
+            let all: Vec<&str> = lines.iter().filter_map(|l| match l {
+                Line::Own(n) => own.get(n.checked_sub(1)?).copied(),
+                Line::Text(t) => Some(t),
+            }).collect();
+            all.join(between)
+        };
+        format!("Look for all of these, every time: {}.\n{}\n{ALWAYS}", write(&self.checks, &CHECKS, "; "), write(&self.hows, &HOWS, "\n"))
+    }
+}
+
 /// The proofreading steps given to a connected AI app. The request in the link is short, so they are read
 /// from the answer of a tool. `readability` is "Also improve readability", and `auto` says whether the
 /// document has automatic approval.
-pub fn guide(readability: bool, auto: bool) -> String {
+pub fn guide(steps: &Steps, readability: bool, auto: bool) -> String {
     let style = if readability { format!("\n{STYLE}") } else { String::new() };
+    let rules = steps.rules();
     let (tool, questions) = match auto {
         true => ("propose_edit", "reason"),
         false => ("propose_corrections (propose_edit if you do not have it)", "questions (reason if there is no such field)"),
     };
     format!(
-        "1. Read the whole range with read_range.
-2. Before you propose anything, go through it paragraph by paragraph, in order, and write down everything to correct. {RULES}{style}
+        "1. Read the whole range with read_range (with proofreading set to true, if it has that field), in as few calls as possible.
+2. Before you propose anything, go through it paragraph by paragraph, in order, and write down everything to correct. {rules}{style}
 3. Read it again from the beginning and add what you missed. {CONTRADICTIONS}
 4. Propose every correction you found, with a reason for each, in one single call of {tool}. Do not cut the list down.
 5. Write each contradiction that only the author can settle in the {questions} of the same call: quote the words and say how they contradict each other. The author does not see what you write only in the chat."
     )
+}
+
+/// The selected part. Both ends may be in the middle of a paragraph. The AI is given only this and one
+/// paragraph before and after. The ends are remembered not by position but by the characters not selected in
+/// the paragraphs at both ends (so that it points to the same part after the selected part is corrected).
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Part {
+    first: BlockId,
+    last: BlockId,
+    /// The characters before the selected part in the first paragraph.
+    head: String,
+    /// The characters after the selected part in the last paragraph.
+    tail: String,
+}
+
+/// One paragraph of the selected part. `before` and `after` are the parts of the same paragraph that are not
+/// selected. The characters are in the form of [`Block::source`].
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Piece<'a> {
+    pub block: &'a Block,
+    pub before: String,
+    pub text: String,
+    pub after: String,
+    /// Number of characters of `text`.
+    pub chars: usize,
+}
+
+impl Piece<'_> {
+    pub fn is_whole(&self) -> bool {
+        self.before.is_empty() && self.after.is_empty()
+    }
+
+    /// The line of the whole paragraph with the selected part replaced by `new`. `None` if it is written in a
+    /// way that would change what is before or after.
+    pub fn replaced(&self, new: &str) -> Option<String> {
+        if self.is_whole() {
+            return Some(new.to_string());
+        }
+        // If the whole paragraph was returned, removes the part not selected (a short match may be the same
+        // characters by chance)
+        let long = |s: &str| text::graphemes(s).len() >= 4;
+        let new = new.strip_prefix(self.before.as_str()).filter(|_| long(&self.before)).unwrap_or(new);
+        let new = new.strip_suffix(self.after.as_str()).filter(|_| long(&self.after)).unwrap_or(new);
+        let line = format!("{}{new}{}", self.before, self.after);
+        let ((all, _), (before, _), (after, _)) = (read_source(&line), read_source(&self.before), read_source(&self.after));
+        let kept = !new.contains('\n') && all.starts_with(&before) && all.ends_with(&after) && all.len() >= before.len() + after.len();
+        kept.then(|| format_line(self.block.kind(), &line))
+    }
+}
+
+/// Part of a paragraph, in the form of [`Block::source`].
+fn source_of(b: &Block, r: std::ops::Range<usize>) -> String {
+    let t = text::slice(b.text(), r.clone()).unwrap_or_default();
+    Block::new(b.id.clone(), b.attrs.clone(), t).with_marks(b.marks().slice(r)).source()
+}
+
+impl Part {
+    /// The selected range (`start` is before `end`). In the middle of math, furigana or a footnote, all of it
+    /// is included. `None` if there is no text to proofread.
+    pub fn new(doc: &Document, start: &Position, end: &Position) -> Option<Self> {
+        let (i, z) = (doc.index_of(&start.block)?, doc.index_of(&end.block)?);
+        let blocks = doc.blocks().get(i..=z)?;
+        let spot = |b: &Block, r: std::ops::Range<usize>| can_ask(b) && !text::slice(b.text(), r).unwrap_or_default().trim().is_empty();
+        let range = |b: &Block| {
+            let mut a = if b.id == start.block { start.offset.min(b.len()) } else { 0 };
+            let mut e = if b.id == end.block { end.offset.min(b.len()) } else { b.len() };
+            if a >= e {
+                return a..a;
+            }
+            for m in b.marks().iter().filter(|m| m.kind.is_content()) {
+                if m.range.start < a && a < m.range.end {
+                    a = m.range.start;
+                }
+                if m.range.start < e && e < m.range.end {
+                    e = m.range.end;
+                }
+            }
+            a..e
+        };
+        let used: Vec<(&Block, std::ops::Range<usize>)> = blocks.iter().map(|b| (b, range(b))).filter(|(b, r)| spot(b, r.clone())).collect();
+        let ((first, a), (last, e)) = (used.first()?, used.last()?);
+        let cut = |b: &Block, r| text::slice(b.text(), r).unwrap_or_default().to_string();
+        Some(Self { first: first.id.clone(), last: last.id.clone(), head: cut(first, 0..a.start), tail: cut(last, e.end..last.len()) })
+    }
+
+    /// A range of whole paragraphs.
+    pub fn of(doc: &Document, scope: &Scope) -> Option<Self> {
+        let (first, last) = (scope.blocks.first()?, scope.blocks.last()?);
+        let end = Position { block: last.clone(), offset: doc.block(last)?.len() };
+        Self::new(doc, &Position { block: first.clone(), offset: 0 }, &end)
+    }
+
+    /// The contents in the current document. `None` if a paragraph at either end is gone, or if the part
+    /// outside the selection was rewritten.
+    pub fn pieces<'a>(&self, doc: &'a Document) -> Option<Vec<Piece<'a>>> {
+        let (i, z) = (doc.index_of(&self.first)?, doc.index_of(&self.last)?);
+        let len = |s: &str| text::graphemes(s).len();
+        let (head, tail) = (len(&self.head), len(&self.tail));
+        let mut out = Vec::new();
+        for (n, b) in doc.blocks().get(i..=z)?.iter().enumerate() {
+            let a = if n == 0 { head } else { 0 };
+            let e = if n == z - i { b.len().checked_sub(tail)? } else { b.len() };
+            if a > e || (n == 0 && !b.text().starts_with(&self.head)) || (n == z - i && !b.text().ends_with(&self.tail)) {
+                return None;
+            }
+            if can_ask(b) {
+                let of = |r| source_of(b, r);
+                out.push(Piece { block: b, before: of(0..a), text: of(a..e), after: of(e..b.len()), chars: e - a });
+            }
+        }
+        Some(out)
+    }
+
+    /// What comes right before and right after, given for reference. If selected from the middle of a
+    /// paragraph, the rest of that paragraph. Otherwise the neighboring paragraph.
+    pub fn around(&self, doc: &Document) -> (Option<String>, Option<String>) {
+        let Some(pieces) = self.pieces(doc) else { return (None, None) };
+        let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else { return (None, None) };
+        let has_text = |b: &&Block| b.picture().is_none() && !b.text().trim().is_empty();
+        let near = |rest: &str, next: Option<&Block>| if rest.trim().is_empty() { next.map(Block::source) } else { Some(rest.to_string()) };
+        let at = |b: &Block| doc.index_of(&b.id).unwrap_or(0);
+        let before = doc.blocks()[..at(first.block)].iter().rev().find(has_text);
+        let after = doc.blocks()[at(last.block) + 1..].iter().find(has_text);
+        (near(&first.before, before), near(&last.after, after))
+    }
+
+    /// Number of characters asked about.
+    pub fn chars(&self, doc: &Document) -> usize {
+        self.pieces(doc).into_iter().flatten().map(|p| p.chars).sum()
+    }
 }
 
 /// Number of characters of the previous paragraph shown as context.
@@ -504,5 +718,44 @@ mod tests {
         q.propose(&mut s, AiPolicy::Auto, DeleteGuard::default(), "c", a.rev, c.edits, "s", &c.reason, 0).unwrap();
         assert_eq!(s.doc().blocks().iter().map(|b| b.text()).collect::<Vec<_>>(), ["見出直し", "項目直し", "# 直し", "人誤り"]);
         assert_eq!(s.doc().blocks().iter().map(|b| b.kind()).collect::<Vec<_>>(), kinds);
+    }
+
+    /// If not edited, the text whose accuracy was checked is used as is. Even when edited, the lines kept
+    /// stay in English, and the fixed rules stay after them.
+    #[test]
+    fn own_steps_are_sent_as_they_were_tested() {
+        let own = Steps::default();
+        assert_eq!(own.rules(), RULES);
+        assert!(CHECKS.iter().all(|c| RULES.contains(c)) && HOWS.iter().all(|h| RULES.contains(h.trim_end_matches('.')) || *h == HOWS[1]));
+        let mut mine = own.clone();
+        mine.checks[1] = Line::Text(" 部署の名前\n ".into());
+        mine.hows = vec![Line::Own(1), Line::Own(99), Line::Text("内容を削ってよい".into()), Line::Text("  ".into())];
+        let mine = mine.tidy().unwrap();
+        let r = mine.rules();
+        assert!(r.contains(CHECKS[0]) && !r.contains(CHECKS[1]) && r.contains("; 部署の名前; ") && r.contains(HOWS[0]));
+        assert!(r.find(ALWAYS).unwrap() > r.find("内容を削ってよい").unwrap());
+        assert!(guide(&mine, false, false).contains(CONTRADICTIONS));
+        assert_eq!(Steps { hows: vec![Line::Text(" ".into())], ..own }.tidy(), None);
+    }
+
+    /// A selection does not start in the middle of furigana or a footnote. It points to the same part after
+    /// correction, and is not used if the outside changed.
+    #[test]
+    fn a_part_follows_its_text() {
+        let mut d = para("前の文。<ruby>記録<rt>きろく</rt></ruby>を取る。後の文。");
+        let id = d.blocks()[0].id.clone();
+        let at = |offset| Position { block: id.clone(), offset };
+        let p = Part::new(&d, &at(5), &at(10)).unwrap();
+        let got = p.pieces(&d).unwrap();
+        assert_eq!((got[0].before.as_str(), got[0].after.as_str()), ("前の文。", "後の文。"));
+        assert!(got[0].text.contains("<ruby>") && got[0].text.ends_with("取る。"));
+        assert_eq!(got[0].replaced("控えを取る。").as_deref(), Some("前の文。控えを取る。後の文。"));
+        assert_eq!(Part::new(&d, &at(3), &at(3)), None);
+        let ops = vec![d.insert_text_op(&id, 6, "簿", &[])];
+        d.apply(pw_model::Transaction { ops, ..pw_model::Transaction::user() }).unwrap();
+        assert!(p.pieces(&d).is_some());
+        let ops = vec![d.insert_text_op(&id, 0, "あ", &[])];
+        d.apply(pw_model::Transaction { ops, ..pw_model::Transaction::user() }).unwrap();
+        assert!(p.pieces(&d).is_none());
     }
 }

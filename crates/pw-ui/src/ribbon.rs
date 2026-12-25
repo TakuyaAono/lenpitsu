@@ -41,6 +41,18 @@ pub struct FontField {
     pub open: bool,
 }
 
+/// The range asked about now, shown below "Proofreading options" (passed by the caller every frame).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProofRange {
+    pub text: String,
+    /// Characters are selected.
+    pub strong: bool,
+    /// The description of "Ask AI to proofread". The usual one if empty.
+    pub tip: String,
+    /// The longest text that may appear (its width is reserved).
+    pub widest: [String; 2],
+}
+
 /// One button of the ribbon.
 #[derive(Clone, Copy, Debug)]
 pub struct Item {
@@ -308,6 +320,7 @@ pub struct Ribbon {
     search_has_focus: bool,
     popup_rect: Option<Rect>,
     font: FontField,
+    range: ProofRange,
     field_rect: Option<Rect>,
 }
 
@@ -320,6 +333,8 @@ impl Default for Ribbon {
 const LARGE_H: f32 = 74.0;
 const SMALL_H: f32 = 22.0;
 const GROUP_LABEL_H: f32 = 16.0;
+/// The space to the left of the range line (aligned with the name of the button above).
+const RANGE_LEFT: f32 = SMALL_H + 5.0;
 const SEARCH_MAX_HITS: usize = 8;
 
 impl Ribbon {
@@ -334,6 +349,7 @@ impl Ribbon {
             search_has_focus: false,
             popup_rect: None,
             font: FontField::default(),
+            range: ProofRange::default(),
             field_rect: None,
         }
     }
@@ -351,6 +367,11 @@ impl Ribbon {
     /// Passes what the font box shows.
     pub fn set_font_field(&mut self, f: FontField) {
         self.font = f;
+    }
+
+    /// Passes the range that "Ask AI to proofread" asks about now.
+    pub fn set_proof_range(&mut self, r: ProofRange) {
+        self.range = r;
     }
 
     /// Place of the font box when it was last drawn (`None` if not shown).
@@ -447,7 +468,7 @@ impl Ribbon {
         frame.show(ui, |ui| {
             ui.set_width(ui.available_width());
             let tab = &self.tabs[self.active];
-            let mut paint = Painter { state, font: &self.font, out: None, field: None };
+            let mut paint = Painter { state, font: &self.font, range: &self.range, out: None, field: None };
             if self.compact {
                 paint.one_line(ui, tab);
             } else {
@@ -671,6 +692,7 @@ fn columns(items: &[Item], small: bool) -> Vec<Column<'_>> {
 struct Painter<'a> {
     state: &'a dyn Fn(CommandId) -> CmdState,
     font: &'a FontField,
+    range: &'a ProofRange,
     out: Option<CommandId>,
     field: Option<Rect>,
 }
@@ -681,7 +703,23 @@ impl Painter<'_> {
         std::array::from_fn(|c| items.iter().skip(c).step_by(3).map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max))
     }
 
-    fn width(ui: &Ui, g: &Group, small: bool) -> f32 {
+    /// The width of a column of small buttons. In the column with the range line below, that width is
+    /// included too.
+    fn small_column(&self, ui: &Ui, items: &[Item]) -> f32 {
+        let w = items.iter().map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max);
+        if !Self::has_range(items) {
+            return w;
+        }
+        let one = |t: &String| ui.painter().layout_no_wrap(t.clone(), theme::bold(12.0), theme::INK).size().x.ceil();
+        self.range.widest.iter().map(one).fold(0.0, f32::max).max(w - RANGE_LEFT) + RANGE_LEFT
+    }
+
+    /// Whether this is the column with free space below "Proofreading options".
+    fn has_range(items: &[Item]) -> bool {
+        items.len() < 3 && items.last().is_some_and(|i| i.cmd == ids::PROOFREAD_OPTIONS)
+    }
+
+    fn width(&self, ui: &Ui, g: &Group, small: bool) -> f32 {
         let label = ui.painter().layout_no_wrap(g.label(), FontId::proportional(11.0), theme::INK).size().x.ceil();
         let w = match &g.items[..] {
             [f, rest @ ..] if f.size == Size::Field => Self::field_columns(ui, rest).iter().sum::<f32>() + GAP * 2.0,
@@ -689,7 +727,7 @@ impl Painter<'_> {
                 let cols = columns(items, small);
                 let one = |c: &Column<'_>| match c {
                     Column::Large(i) => large_width(ui, i.cmd),
-                    Column::Small(l) => l.iter().map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max),
+                    Column::Small(l) => self.small_column(ui, l),
                 };
                 cols.iter().map(one).sum::<f32>() + GAP * (cols.len() as f32 - 1.0)
             }
@@ -701,8 +739,8 @@ impl Painter<'_> {
     /// fit, groups move into "…" from the right.
     fn groups(&mut self, ui: &mut Ui, tab: &Tab) {
         let n = tab.groups.len();
-        let wide: Vec<f32> = tab.groups.iter().map(|g| Self::width(ui, g, false)).collect();
-        let narrow: Vec<f32> = tab.groups.iter().map(|g| Self::width(ui, g, true)).collect();
+        let wide: Vec<f32> = tab.groups.iter().map(|g| self.width(ui, g, false)).collect();
+        let narrow: Vec<f32> = tab.groups.iter().map(|g| self.width(ui, g, true)).collect();
         let avail = ui.available_width();
         let mut small = vec![false; n];
         let total = |small: &[bool], n: usize| {
@@ -772,15 +810,24 @@ impl Painter<'_> {
                 let w = match c {
                     Column::Large(it) => {
                         let w = large_width(ui, it.cmd);
-                        let hit = large_button(&mut column(ui, x, w, 0.0), it.cmd, (self.state)(it.cmd));
+                        let hit = large_button(&mut column(ui, x, w, 0.0), it.cmd, (self.state)(it.cmd), self.tip(it.cmd));
                         self.out = hit.or(self.out);
                         w
                     }
                     Column::Small(l) => {
-                        let w = l.iter().map(|i| small_width(ui, i.cmd)).fold(0.0, f32::max);
+                        let w = self.small_column(ui, l);
                         let mut ui = column(ui, x, w, 0.0);
                         for it in l {
                             self.small(&mut ui, it.cmd);
+                        }
+                        if Self::has_range(l) && !self.range.text.is_empty() {
+                            let r = self.range;
+                            let (font, color) = if r.strong { (theme::bold(12.0), theme::AI_BLUE) } else { (FontId::proportional(12.0), theme::INK_SOFT) };
+                            ui.horizontal(|ui| {
+                                ui.set_height(SMALL_H);
+                                ui.add_space(RANGE_LEFT);
+                                ui.add(egui::Label::new(egui::RichText::new(&r.text).font(font).color(color)).extend().selectable(false));
+                            });
                         }
                         w
                     }
@@ -839,8 +886,13 @@ impl Painter<'_> {
         });
     }
 
+    /// The description shown instead of the usual one.
+    fn tip(&self, cmd: CommandId) -> Option<&str> {
+        Some(self.range.tip.as_str()).filter(|t| cmd == ids::PROOFREAD && !t.is_empty())
+    }
+
     fn small(&mut self, ui: &mut Ui, cmd: CommandId) {
-        let hit = small_button(ui, cmd, (self.state)(cmd));
+        let hit = small_button(ui, cmd, (self.state)(cmd), self.tip(cmd));
         self.out = hit.or(self.out);
     }
 
@@ -946,7 +998,7 @@ fn remember_click(ui: &Ui, resp: &egui::Response) {
     }
 }
 
-fn tooltip(info: &command::CommandInfo, st: CmdState) -> String {
+fn tooltip(info: &command::CommandInfo, st: CmdState, tip: Option<&str>) -> String {
     // Those with a reason for being unavailable
     if let Some(why) = st.why.filter(|_| !st.enabled) {
         return pw_i18n::tr(why);
@@ -955,10 +1007,10 @@ fn tooltip(info: &command::CommandInfo, st: CmdState) -> String {
         Some(sc) => t!("command-with-shortcut", label = info.label(), shortcut = sc.to_string()),
         None => info.label(),
     };
-    format!("{name}\n{}", info.tip())
+    format!("{name}\n{}", tip.map_or_else(|| info.tip(), str::to_string))
 }
 
-fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> {
+fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState, tip: Option<&str>) -> Option<CommandId> {
     let info = command::info(cmd)?;
     let font = FontId::proportional(12.0);
     let galley = ui
@@ -967,7 +1019,7 @@ fn large_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let w = large_width(ui, cmd);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, LARGE_H), Sense::click());
     command_info(&resp, info, st);
-    let resp = resp.on_hover_text(tooltip(info, st));
+    let resp = resp.on_hover_text(tooltip(info, st, tip));
     let p = ui.painter();
     let color = button_back(p, rect, 6, resp.hovered(), st);
     let ir = Rect::from_center_size(pos2(rect.center().x, rect.top() + 20.0), Vec2::splat(28.0));
@@ -1001,7 +1053,7 @@ fn large_width(ui: &Ui, cmd: CommandId) -> f32 {
     (ui.painter().layout(info.label(), FontId::proportional(12.0), theme::INK, 96.0).size().x + 10.0).max(56.0)
 }
 
-fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> {
+fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState, tip: Option<&str>) -> Option<CommandId> {
     let info = command::info(cmd)?;
     let font = FontId::proportional(12.0);
     let galley = ui
@@ -1010,7 +1062,7 @@ fn small_button(ui: &mut Ui, cmd: CommandId, st: CmdState) -> Option<CommandId> 
     let w = small_width(ui, cmd);
     let (rect, resp) = ui.allocate_exact_size(vec2(w, SMALL_H), Sense::click());
     command_info(&resp, info, st);
-    let resp = resp.on_hover_text(tooltip(info, st));
+    let resp = resp.on_hover_text(tooltip(info, st, tip));
     let p = ui.painter();
     let color = button_back(p, rect, 4, resp.hovered(), st);
     let ir = Rect::from_min_size(rect.min + vec2(2.0, 2.0), Vec2::splat(SMALL_H - 4.0));
@@ -1033,7 +1085,7 @@ fn search_row(
     let info = command::info(h.id)?;
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 26.0), Sense::click());
     resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, st.enabled, info.label()));
-    let resp = if st.enabled { resp } else { resp.on_hover_text(tooltip(info, st)) };
+    let resp = if st.enabled { resp } else { resp.on_hover_text(tooltip(info, st, None)) };
     let p = ui.painter();
     if selected || resp.hovered() {
         p.rect_filled(rect, 4.0, theme::AI_TINT);

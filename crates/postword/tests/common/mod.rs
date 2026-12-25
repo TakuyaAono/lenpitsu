@@ -35,3 +35,19 @@ pub fn rewrite_epub(bytes: &[u8], edit: impl Fn(&str, String) -> String) -> Vec<
     }
     to.finish().unwrap().into_inner()
 }
+
+/// A document with paragraphs only. The paragraph numbers from the 2nd on start at `p_1`.
+#[allow(dead_code)]
+pub fn paragraphs(texts: &[&str]) -> pw_model::Document {
+    use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Document, Op, Transaction};
+    let mut doc = Document::new();
+    let mut after = doc.blocks()[0].id.clone();
+    let mut ops = vec![Op::InsertText { block: after.clone(), at: 0, text: texts[0].into(), marks: vec![] }];
+    for (i, t) in texts.iter().enumerate().skip(1) {
+        let id = BlockId::new(format!("p_{i}")).unwrap();
+        ops.push(Op::InsertBlock { after: Some(after), block: Block::new(id.clone(), BlockAttrs::new(BlockKind::Paragraph), t) });
+        after = id;
+    }
+    doc.apply(Transaction { ops, ..Transaction::user() }).unwrap();
+    doc
+}

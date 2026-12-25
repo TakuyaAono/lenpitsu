@@ -36,6 +36,7 @@ mod popup;
 mod ruby;
 mod footnote;
 mod proofread;
+mod proof_steps;
 mod training;
 mod history;
 mod history_compare;
@@ -480,6 +481,7 @@ impl App {
         let busy = self.busy_block(now);
         self.ai.request = self.request().cloned();
         self.ai.readability = self.proof.prefs.readability;
+        self.ai.steps = self.proof.prefs.steps.clone().unwrap_or_default();
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // If fonts or characters are being replaced, it is shown after that closes
         let arrived = std::mem::take(&mut self.ai.arrived);
@@ -635,6 +637,8 @@ impl App {
         let state = |c: CommandId| states.get(&c).copied().unwrap_or_default();
         // Top: title bar and ribbon
         self.ribbon.set_font_field(self.font_field());
+        let range = self.proof_range();
+        self.ribbon.set_proof_range(range);
         let (a, b) = {
             let ribbon = &mut self.ribbon;
             let mut a = None;
@@ -834,6 +838,7 @@ impl App {
         self.settings_window(ui.ctx());
         self.proofread_options_window(ui.ctx());
         self.proofread_pick_window(ui.ctx());
+        self.proof_steps_window(ui.ctx());
         self.training_window(ui.ctx());
         self.about_window(ui.ctx());
         self.confirm_window(ui.ctx());
@@ -1029,9 +1034,9 @@ impl App {
             },
             ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT | ids::PAGE_BREAK => on(false),
             ids::PROOFREAD | ids::PROOFREAD_OPTIONS => CmdState {
-                enabled: self.can_proofread(),
+                enabled: self.can_proofread() && (c != ids::PROOFREAD || !self.nothing_selected_to_proofread()),
                 checked: c == ids::PROOFREAD_OPTIONS && self.proof.popup_open(),
-                why: Some("proof-nothing"),
+                why: Some(if self.can_proofread() { "proof-selection-nothing" } else { "proof-nothing" }),
             },
             ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
             ids::VIEW_EDIT => on(self.page_view.is_none()),

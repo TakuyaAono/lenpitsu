@@ -5,6 +5,7 @@
 //! kept when saving again.
 
 use crate::print::Placing;
+use pw_core::proofread::{Line, Steps};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
@@ -34,6 +35,8 @@ pub struct ProofreadPrefs {
     pub readability: bool,
     /// The message to the AI (per document identifier).
     pub requests: BTreeMap<String, String>,
+    /// The edited proofreading instructions. `None` if not edited.
+    pub steps: Option<Steps>,
 }
 
 /// AIs that can be asked to proofread.
@@ -197,6 +200,21 @@ impl Settings {
         p.insert("agreed".into(), toml::Value::Array(agreed.clone()));
         p.insert("readability".into(), toml::Value::Boolean(self.proofread.readability));
         p.insert("requests".into(), toml::Value::Table(self.proofread.requests.iter().map(|(k, v)| (k.clone(), text(v))).collect()));
+        // Written as "a list of templates and the number of the default one", so that templates per purpose
+        // can be added later. There is only one for now
+        p.remove("sets");
+        p.remove("set");
+        if let Some(steps) = &self.proofread.steps {
+            let lines = |l: &[Line]| {
+                toml::Value::Array(l.iter().map(|l| match l {
+                    Line::Own(n) => toml::Value::Integer(*n as i64),
+                    Line::Text(t) => text(t),
+                }).collect())
+            };
+            let set = toml::Table::from_iter([("checks".into(), lines(&steps.checks)), ("hows".into(), lines(&steps.hows))]);
+            p.insert("sets".into(), toml::Value::Array(vec![toml::Value::Table(set)]));
+            p.insert("set".into(), toml::Value::Integer(0));
+        }
         if agreed.is_empty() {
             p.remove("agreed");
         }
@@ -231,12 +249,24 @@ fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
 /// The choices for "Ask AI to proofread". Unknown AIs are not read.
 fn proofread_prefs(table: &toml::Table) -> ProofreadPrefs {
     let Some(p) = table.get("proofread").and_then(|v| v.as_table()) else { return ProofreadPrefs::default() };
+    let set = p.get("set").and_then(|v| usize::try_from(v.as_integer()?).ok()).unwrap_or(0);
+    let set = p.get("sets").and_then(|v| v.as_array()).and_then(|v| v.get(set));
+    let lines = |key| -> Vec<Line> {
+        let all = set.and_then(|s| s.get(key)).and_then(|v| v.as_array()).into_iter().flatten();
+        all.filter_map(|v| match v {
+            toml::Value::Integer(n) => Some(Line::Own(usize::try_from(*n).ok()?)),
+            v => v.as_str().map(|s| Line::Text(s.into())),
+        })
+        .collect()
+    };
+    let steps = Steps { checks: lines("checks"), hows: lines("hows") }.tidy().filter(|s| *s != Steps::default());
     let requests = p.get("requests").and_then(|v| v.as_table()).into_iter().flatten();
     ProofreadPrefs {
         ai: p.get("ai").and_then(|v| v.as_str()).and_then(Helper::from_key),
         agreed: p.get("agreed").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| Helper::from_key(v.as_str()?)).collect(),
         readability: p.get("readability").and_then(|v| v.as_bool()).unwrap_or(false),
         requests: requests.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+        steps,
     }
 }
 
@@ -290,6 +320,13 @@ mod tests {
         let with = Settings { print, ..Settings::default() };
         with.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), with);
+        // The edited proofreading instructions. Unknown numbers are dropped, and nothing is remembered if
+        // they are the same as the original
+        std::fs::write(&p, "[proofread]\nset = 0\n[[proofread.sets]]\nchecks = [2, 99, \"敬語\", 3.5]\nhows = [1]\n").unwrap();
+        let steps = Settings::load_from(&p).proofread.steps.unwrap();
+        assert_eq!((steps.checks, steps.hows), (vec![Line::Own(2), Line::Text("敬語".into())], vec![Line::Own(1)]));
+        std::fs::write(&p, "[proofread]\nset = 7\n").unwrap();
+        assert_eq!(Settings::load_from(&p).proofread.steps, None);
         // Strange widths are not used
         std::fs::write(&p, "[panels]\noutline = -3\nright = \"x\"\n").unwrap();
         assert_eq!(Settings::load_from(&p).panels, PanelWidths::default());

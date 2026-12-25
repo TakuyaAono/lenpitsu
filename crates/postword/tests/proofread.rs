@@ -14,6 +14,7 @@ use postword::claude_link::MAX_URL;
 use postword::clients::{Panel, Status, def};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
+use pw_core::proofread::{CHECKS, HOWS, Steps, guide};
 use pw_core::{AiPolicy, CommandId, DeleteGuard, Edit, EditKind, ids};
 use pw_i18n::tr;
 use pw_mcp::ListenState;
@@ -64,6 +65,14 @@ impl Test {
         let text = tr(key);
         let described = self.h.root().children_recursive().any(|n| n.accesskit_node().description().as_ref() == Some(&text));
         described || self.h.query_all_by_label(&text).next().is_some()
+    }
+
+    /// Whether there is a name or description that starts with that text.
+    fn sees_part(&self, text: &str) -> bool {
+        self.h.root().children_recursive().any(|n| {
+            let n = n.accesskit_node();
+            [n.label(), n.value(), n.description()].iter().flatten().any(|s| s.starts_with(text))
+        })
     }
 
     fn dialog(&self, key: &str) -> bool {
@@ -162,8 +171,8 @@ fn the_link_has_a_request_and_no_text() {
         t.click("proof-open-claude");
         let doc = t.h.state().session().doc().clone();
         let long: Vec<usize> = (0..doc.blocks().len()).filter(|i| doc.blocks()[*i].len() > 4).collect();
-        // Even when selected from the end to the start, or in the middle of paragraphs, it points to whole
-        // paragraphs
+        // Even when selected from the end to the start, or in the middle of paragraphs, the selected part is
+        // pointed to by a number
         t.select((long[2], 2), (long[1], 1));
         t.run(ids::PROOFREAD);
         // It is longest when readability is included and there is a message to the AI
@@ -176,13 +185,10 @@ fn the_link_has_a_request_and_no_text() {
         assert_eq!(p.len(), 3);
         assert!(p[0].contains("doc-1") && p[0].contains("Lenpitsu"), "{}", p[0]);
         // The steps and the points to look at are long, so they are read from the answer of a tool
-        assert!(p.iter().all(|p| p.contains("list_documents") && p.contains("proofreading_steps")));
+        assert!(p.iter().all(|p| p.contains(&tr("proofread-steps")) && !p.contains('_')), "道具や項目の名前は見せない: {p:?}");
         assert!(t.h.state().ai().readability);
-        for p in &p[1..] {
-            let (a, z) = (p.find(doc.blocks()[long[1]].id.as_str()).unwrap(), p.find(doc.blocks()[long[2]].id.as_str()).unwrap());
-            assert!(a < z, "{p}");
-        }
-        assert!(!p[1].contains("author_request") && p[2].contains("author_request") && !p[2].contains("ですます"));
+        assert!(!p[0].contains("doc-1-s") && p[1].contains("doc-1-s1") && p[2].contains("doc-1-s2"), "{p:?}");
+        assert!(!p[1].contains(&tr("proofread-wish")) && p[2].contains(&tr("proofread-wish")) && !p[2].contains("ですます"));
         let request = t.h.state().ai().request.clone().unwrap();
         assert!(request.starts_with("ですます") && request.chars().count() <= 500);
         for url in t.opened.borrow().iter() {
@@ -213,7 +219,7 @@ fn options_choose_a_section_and_are_kept() {
     t.click("proof-start");
     assert!(t.dialog("proof-pick-title") && t.opened.borrow().is_empty(), "同意の前には開かない");
     t.click("proof-open-claude");
-    assert!(t.prompts()[0].contains(doc.blocks()[i].id.as_str()));
+    assert!(t.prompts()[0].contains("doc-1-s1"));
     let kept = Settings::load_from(&file).proofread;
     assert_eq!((kept.ai, kept.readability), (Some(Helper::Claude), false));
     assert_eq!(kept.requests.values().collect::<Vec<_>>(), ["漢数字はそのまま"]);
@@ -310,4 +316,115 @@ fn it_says_why_it_cannot_ask() {
     assert!(t.sees("proof-err-listen") && t.opened.borrow().len() == 1);
     t.click("dialog-close");
     assert!(!t.sees("proof-err-listen"));
+}
+
+/// The range is known before pressing, and if the selected part has no text, it does not silently become the
+/// whole document.
+#[test]
+fn the_range_is_shown_before_asking() {
+    let doc = common::paragraphs(&["あいうえおかきくけこ", ""]);
+    let mut t = start(doc, "ja", Status::Registered, None);
+    t.click("tab-review");
+    let range = |s: &str| format!("範囲: {s}");
+    assert!(t.h.query_by_label(&range("文書全体")).is_some());
+    t.run(ids::PROOFREAD);
+    t.click("proof-open-claude");
+    assert!(t.sees_part("文書全体。") && !t.sees("proof-ask-all"));
+
+    t.select((0, 2), (0, 5));
+    assert!(t.h.query_by_label(&range("選んだ所 3 字")).is_some());
+    t.run(ids::PROOFREAD);
+    assert!(t.sees_part("選んだ所 3 字。") && t.sees("proof-ask-all"));
+    // It can be dropped and the whole document asked about instead
+    t.click("proof-ask-all");
+    assert!(t.sees_part("文書全体。") && !t.sees("proof-ask-all"));
+    let p = t.prompts();
+    assert!(p.len() == 3 && p[1].contains("doc-1-s1") && !p[2].contains("doc-1-s"), "{p:?}");
+
+    // A place without characters
+    t.select((0, 10), (1, 0));
+    let s = t.h.state().cmd_state(ids::PROOFREAD);
+    assert_eq!((s.enabled, s.why), (false, Some("proof-selection-nothing")));
+    assert!(t.h.state().cmd_state(ids::PROOFREAD_OPTIONS).enabled, "頼み方から文書全体は選べる");
+    t.run(ids::PROOFREAD);
+    assert_eq!(t.opened.borrow().len(), 3);
+}
+
+/// See the instructions, edit them, and restore the original.
+#[test]
+fn the_steps_can_be_seen_changed_and_reset() {
+    let dir = folder("steps");
+    let file = dir.join("settings.toml");
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
+    let raw = |t: &Test| guide(&t.h.state().ai().steps, false, false);
+    let first = guide(&Steps::default(), false, false);
+    t.run(ids::PROOFREAD_OPTIONS);
+    t.click("proof-steps-link");
+    assert!(t.dialog("proof-steps-title") && t.sees("proof-check-1") && t.sees("proof-fixed-1") && t.sees("proof-steps-translated"));
+    assert!(!t.sees("proof-steps-reset") && !t.sees("proof-steps-edited"));
+    // The text given to the AI is the same as the text in the answer of the tool
+    t.click("proof-steps-raw");
+    let shown = t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-raw")).value();
+    assert_eq!(shown.as_deref(), Some(first.as_str()));
+    t.click("proof-steps-view");
+
+    // Canceling without changes asks nothing. Canceling after writing asks
+    t.click("proof-steps-edit");
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(t.dialog("proof-steps-title"));
+    let write = |t: &mut Test, text: &str| {
+        t.click("proof-steps-edit");
+        t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).focus();
+        t.h.run_steps(2);
+        t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Home);
+        t.h.run_steps(1);
+        t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(text);
+        t.h.run_steps(3);
+    };
+    write(&mut t, "敬語をそろえる\n");
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(t.sees("proof-steps-discard"));
+    t.click("proof-steps-discard-no");
+    assert!(t.dialog("proof-steps-edit-title") && !t.sees("proof-steps-discard"));
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    t.click("proof-steps-discard-yes");
+    assert!(t.dialog("proof-steps-title") && raw(&t) == first);
+
+    // Only the written line is given in Japanese, and the other lines and the rules stay in English
+    write(&mut t, "敬語をそろえる\n");
+    t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Enter);
+    t.h.run_steps(3);
+    assert!(t.dialog("proof-steps-title") && t.sees("proof-steps-edited") && t.sees("proof-steps-translated-edited"));
+    let sent = raw(&t);
+    assert!(sent.contains("敬語をそろえる") && !sent.contains(&tr("proof-check-1")), "{sent}");
+    for c in CHECKS.iter().chain(&HOWS) {
+        assert!(sent.contains(c), "{c}");
+    }
+    let kept = std::fs::read_to_string(&file).unwrap();
+    assert!(kept.contains("[[proofread.sets]]") && kept.contains("敬語をそろえる"), "{kept}");
+
+    // It stays after a restart, and when the UI language changes
+    let mut u = start(postword::sample_document(), "en", Status::Registered, Some(&file));
+    u.h.run_steps(2);
+    assert_eq!(raw(&u), sent);
+    let _ja = pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja"));
+
+    t.click("proof-steps-reset");
+    assert!(t.sees("proof-steps-reset-done") && raw(&t) == first && Settings::load_from(&file).proofread.steps.is_none());
+    t.click("proof-steps-reset-undo");
+    assert!(!t.sees("proof-steps-reset-done") && raw(&t) == sent);
+    t.click("proof-steps-reset");
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(!t.dialog("proof-steps-title") && t.sees("proof-start"), "頼み方に戻る");
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("sets"));
+
+    // It can be opened from the settings too
+    t.h.state_mut().open_settings(SettingsTab::Proofread);
+    t.h.run_steps(3);
+    t.click("proof-steps-link");
+    assert!(t.dialog("proof-steps-title"));
 }

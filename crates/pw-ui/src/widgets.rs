@@ -49,12 +49,14 @@ pub enum Icon {
     /// The bar at the bottom: connected, not connected.
     DotOn,
     DotOff,
+    /// Cannot be edited.
+    Lock,
 }
 
 impl Icon {
     pub fn size(self) -> Vec2 {
         match self {
-            Icon::Check | Icon::Warn | Icon::Error | Icon::Info => vec2(14.0, 14.0),
+            Icon::Check | Icon::Warn | Icon::Error | Icon::Info | Icon::Lock => vec2(14.0, 14.0),
             Icon::Close | Icon::Up | Icon::Down | Icon::Left | Icon::Right | Icon::Saved | Icon::Pencil | Icon::NoFile => vec2(12.0, 12.0),
             Icon::Folded | Icon::Unfolded | Icon::DotOn | Icon::DotOff => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
@@ -90,6 +92,14 @@ impl Icon {
             Icon::Close => {
                 line((1.0, 1.0), (11.0, 11.0), 1.5);
                 line((11.0, 1.0), (1.0, 11.0), 1.5);
+            }
+            Icon::Lock => {
+                page(3.0, 6.2, 8.0, 6.0, 0, 1.4);
+                let arc = (0..=8).map(|i| {
+                    let a = std::f32::consts::PI * (1.0 + i as f32 / 8.0);
+                    pt(7.0 + 2.2 * a.cos(), 4.0 + 2.2 * a.sin())
+                });
+                p.line(std::iter::once(pt(4.8, 6.0)).chain(arc).chain([pt(9.2, 6.0)]).collect(), Stroke::new(1.4, color));
             }
             Icon::Folded => {
                 p.line(vec![pt(3.0, 1.0), pt(7.0, 5.0), pt(3.0, 9.0)], Stroke::new(1.5, color));
@@ -770,6 +780,18 @@ pub fn text_area(ui: &mut Ui, enabled: bool, width: f32, rows: usize, text: &mut
                 .margin(egui::Margin::symmetric(10, 8))
                 .background_color(if enabled { theme::PAPER } else { theme::KINARI }),
         );
+        ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        r
+    })
+    .inner
+}
+
+/// An input field with one item per line (`rows` lines high, growing when longer). Enter is a line break.
+pub fn lines_area(ui: &mut Ui, width: f32, rows: usize, text: &mut String, name: &str) -> Response {
+    ui.scope(|ui| {
+        ui.visuals_mut().selection.stroke = Stroke::new(2.0, theme::AI_BLUE);
+        let edit = egui::TextEdit::multiline(text).desired_width(width).desired_rows(rows).margin(egui::Margin::symmetric(10, 8)).background_color(theme::PAPER);
+        let r = ui.add(edit);
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
         r
     })

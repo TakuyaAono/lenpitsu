@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "postword"
-version = "2026.1225.3"
+version = "2026.1226.1"
 dependencies = [
  "arboard",
  "eframe",
@@ -3906,7 +3906,7 @@ dependencies = [
 
 [[package]]
 name = "postword-mcp"
-version = "2026.1225.3"
+version = "2026.1226.1"
 dependencies = [
  "pw-core",
  "pw-mcp",
@@ -4075,7 +4075,7 @@ dependencies = [
 
 [[package]]
 name = "pw-mcp"
-version = "2026.1225.3"
+version = "2026.1226.1"
 dependencies = [
  "bytes",
  "http-body-util",
