@@ -143,7 +143,7 @@ impl GridText {
     /// A footnote placed after the text (number, one empty cell, text).
     fn note(n: usize, text: &str) -> Self {
         let number = n.to_string();
-        let tcy = if (2..=3).contains(&number.len()) { vec![0..number.len()] } else { Vec::new() };
+        let tcy = (2..=3).contains(&number.len()).then_some(0..number.len()).into_iter().collect();
         Self { text: format!("{number}\u{3000}{text}"), tcy, ..Self::default() }
     }
 
