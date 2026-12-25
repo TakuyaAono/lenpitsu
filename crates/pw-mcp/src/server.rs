@@ -56,8 +56,9 @@ pub struct Client {
 #[derive(Clone, Default)]
 struct Links(Arc<Mutex<Vec<Link>>>);
 
-/// The connection number of the pipe (`None` for HTTP), and the connected AI app.
-type Link = (Option<u64>, Client);
+/// The connection number of the pipe (`None` for HTTP), the connected AI app, and whether it has given its
+/// name (it may give an empty name).
+type Link = (Option<u64>, Client, bool);
 
 impl Links {
     fn with<R>(&self, f: impl FnOnce(&mut Vec<Link>) -> R) -> R {
@@ -71,7 +72,8 @@ impl Links {
             let until = pipe.is_none().then(|| now + HTTP_IDLE);
             let same = |l: &&mut Link| l.0 == pipe && (pipe.is_some() || l.1.name == name);
             match v.iter_mut().find(same) {
-                Some((_, c)) => {
+                Some((_, c, named)) => {
+                    *named = true;
                     c.name = name.to_string();
                     c.until = until;
                     if used {
@@ -80,14 +82,14 @@ impl Links {
                 }
                 // The pipe connection is already cut
                 None if pipe.is_some() => {}
-                None => v.push((pipe, Client { name: name.to_string(), used: used.then_some(now), until })),
+                None => v.push((pipe, Client { name: name.to_string(), used: used.then_some(now), until }, true)),
             }
         });
     }
 
     /// A pipe connection began (the name goes in when the other end gives it).
     fn open(&self, conn: u64) {
-        self.with(|v| v.push((Some(conn), Client { name: String::new(), used: None, until: None })));
+        self.with(|v| v.push((Some(conn), Client { name: String::new(), used: None, until: None }, false)));
     }
 }
 
@@ -137,7 +139,7 @@ impl Bridge {
     pub fn clients(&self, now: Instant) -> Vec<Client> {
         self.links.with(|v| {
             v.retain(|l| l.1.until.is_none_or(|t| now < t));
-            v.iter().map(|l| l.1.clone()).filter(|c| !c.name.is_empty()).collect()
+            v.iter().filter(|l| l.2).map(|l| l.1.clone()).collect()
         })
     }
 
@@ -437,6 +439,8 @@ mod tests {
         b.links.open(1);
         b.links.seen(Some(9), "gone", false, t);
         assert!(names(t).is_empty(), "名乗るまでと、切れた後は出さない");
+        b.links.seen(Some(1), "", false, t);
+        assert_eq!(names(t), [("".into(), false)], "空の名前を名乗っても、つながっている");
         b.links.seen(Some(1), "claude", false, t);
         b.links.seen(None, "web", false, t);
         assert_eq!(names(t), [("claude".into(), false), ("web".into(), false)]);

@@ -109,6 +109,26 @@ fn long_dashes_are_one_line() {
     }
 }
 
+/// 3 or more dashes in a row are not split at the end of a line. Long runs are split.
+#[test]
+fn long_dashes_stay_together() {
+    let path = "C:/Windows/Fonts/yumin.ttf";
+    let Ok(data) = std::fs::read(path) else { return may_skip(path) };
+    let mut fonts = FontSet::default();
+    fonts.add(Font::new(Arc::new(data), 0).unwrap());
+    let lines = |text: &str| layout_paragraph(&fonts, &plain(text), 100.0, &Options::default());
+    for dash in ["―", "—"] {
+        for n in 3..=8 {
+            for before in 0..12 {
+                let ls = lines(&format!("{}{}走走走", "走".repeat(before), dash.repeat(n)));
+                assert_eq!(ls.iter().filter(|l| l.text.contains(dash)).count(), 1, "{dash} {before} {n}");
+                assert!(ls.iter().all(|l| !l.forced && l.width < 100.1), "{dash} {before} {n}");
+            }
+        }
+        assert!(lines(&dash.repeat(30)).len() >= 3);
+    }
+}
+
 /// ’ in an English word has no gap around it, even in a font with only a full-width glyph (SimSun).
 #[test]
 fn apostrophes_in_words_are_narrow() {

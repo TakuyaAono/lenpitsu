@@ -219,20 +219,27 @@ pub fn apostrophes<'a>(text: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
     let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() && !is_cjk_range(*c as u32));
     // There is a ‘ before it that is not closed yet
     let mut open = false;
+    // As in "‘the students’ books’", a ’ taken for a closing quotation mark may be a plural possessive
+    let mut early = false;
     let mut out = Vec::new();
     for (i, c) in chars.iter().enumerate() {
         if *c == '‘' {
             open = true;
+            early = false;
         }
         if *c != '’' {
             continue;
         }
         let (before, after) = (i.checked_sub(1).and_then(|p| chars.get(p)), chars.get(i + 1));
         // Digits right after a quotation mark may be a footnote number
-        let edge = before.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation());
-        if word(before) && after.is_some_and(|c| c.is_alphabetic()) && word(after) || !open && (word(before) || edge && word(after)) {
+        let edge = before.is_none_or(|c| !"。、．，」』）］｝〉》】〕〙〗”’".contains(*c));
+        let goes_on = after.is_some_and(|c| *c == ' ') && word(chars.get(i + 2));
+        if early && !goes_on && !word(after) {
+            early = false;
+        } else if word(before) && after.is_some_and(|c| c.is_alphabetic()) && word(after) || !open && (word(before) || edge && word(after)) {
             out.push(i);
         } else {
+            early = open && goes_on && before.is_some_and(|c| *c == 's');
             open = false;
         }
     }
@@ -292,6 +299,10 @@ mod tests {
             ("‘yes’1。", vec![]),
             ("‘don’t’ と’", vec![4]),
             ("走’了", vec![]),
+            ("（’90s）と“’90s”と漢字’90s", vec![1, 8, 16]),
+            ("‘the students’ books’ と", vec![]),
+            ("‘yes’ to the students’ books", vec![21]),
+            ("‘a’。’1", vec![]),
         ] {
             let chars: Vec<String> = text.chars().map(String::from).collect();
             assert_eq!(super::apostrophes(chars.iter().map(String::as_str)), want, "{text}");

@@ -7,7 +7,7 @@
 - The language of the document is now passed to the font when choosing glyph shapes (`Rules::language`)
 - In fonts that leave a gap between the lines of a two-character dash, the two are moved together with the Japanese rules too (the width does not change)
 - In fonts where ’ has a full-width glyph, the space around ’ in English words (don’t, students’, ’n’) is tightened. With the Japanese rules too, it is laid out as part of the English word (`apostrophes`)
-- 3 or more dashes in a row are joined into one line too
+- 3 or more dashes in a row are joined into one line too. Up to 8 are not split at the end of a line
 - Footnotes can be laid out (`layout_notes_each`, `Notes`, `Span::note`, `Page::note_rule`)
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
 

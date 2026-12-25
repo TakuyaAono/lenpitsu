@@ -656,6 +656,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
         if long {
             // Centering every 2 characters in a fixed width leaves a gap between the pairs
             (unit.width, unit.glyph_shift) = (adv, 0.0);
+            // Not split into 2+1 and so on at the end of a line. Long runs, like rules, are split
+            unit.no_start |= i > dashes.start && dashes.len() <= 8;
         }
         units.push(unit);
         i = end_i;
