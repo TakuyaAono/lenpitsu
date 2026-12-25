@@ -735,7 +735,7 @@ impl App {
 /// The place found, and the characters before and after it.
 fn around(b: &pw_model::Block, r: &std::ops::Range<usize>) -> [String; 3] {
     let all = text::graphemes(b.text());
-    let show = |from: usize, to: usize| -> String { (from..to.min(all.len())).map(|i| b.math_at(i).map_or(all[i], |m| m.0)).collect() };
+    let show = |from: usize, to: usize| -> String { (from..to.min(all.len())).map(|i| b.shown_at(i, all[i])).collect() };
     let from = r.start.saturating_sub(AROUND);
     let before = show(from, r.start);
     let cut = if from > 0 { "…" } else { "" };

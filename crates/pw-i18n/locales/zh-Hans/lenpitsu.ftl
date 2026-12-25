@@ -124,7 +124,7 @@ cmd-insert-math = 插入公式
     .tip = 用 LaTeX 插入公式
     .aliases = 公式|插入新公式
 cmd-insert-footnote = 添加脚注
-    .tip = 添加脚注
+    .tip = 在此处添加编号并输入注释内容。
     .aliases = 插入脚注|脚注
 cmd-insert-ruby = 添加注音
     .tip = 给文字添加拼音等注音
@@ -1067,6 +1067,17 @@ ruby-ok = 确定
 ruby-remove = 删除注音
 ruby-select-text = 请选择要注音的文字。
 ruby-select-shorter = 请在同一段落中选择不超过 20 个字。
+
+footnote-title = 添加脚注
+footnote-edit-title = 修改脚注 { $n }
+footnote-field = 脚注内容
+footnote-placeholder = 输入脚注内容
+footnote-ok = 确定
+footnote-remove = 删除脚注
+footnote-removed = 脚注已删除。按 Ctrl+Z 可恢复
+footnote-need-text = 请将光标放在文字处。
+footnote-in-proposal = （脚注：{ $text }）
+footnote-a11y = 脚注 { $n }：{ $text }
 
 # Pictures
 picture-files = 图片

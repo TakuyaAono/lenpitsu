@@ -20,6 +20,10 @@ pub enum MarkKind {
     Ruby { text: String, alt: bool },
     /// Math (LaTeX). Applies to one [`OBJECT`] character. `display` means display math.
     Math { latex: String, display: bool },
+    /// The text of a footnote. Applied to one [`OBJECT`] character. It has no number; the numbers are counted
+    /// in document order when shown. Adjacent footnotes with the same text join into one range, but as with
+    /// math, each character in the range is a footnote of its own.
+    Footnote(String),
     /// Tate-chu-yoko (characters set side by side in one cell on manuscript paper). The number is a mark that
     /// keeps neighboring ranges from merging into one, and has no meaning. A range whose number of characters
     /// became wrong, for example by deleting, is the same as having no mark
@@ -52,9 +56,16 @@ impl MarkKind {
         MarkKind::Math { latex: out, display }
     }
 
+    /// A footnote mark. The text is made one line (line breaks become one space, and surrounding spaces are
+    /// removed).
+    pub fn footnote(text: &str) -> Self {
+        let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
+        MarkKind::Footnote(lines.join(" ").chars().filter(|c| *c != OBJECT).collect())
+    }
+
     /// Whether the mark stands for an object (math and so on) rather than characters.
     pub fn is_object(&self) -> bool {
-        matches!(self, MarkKind::Math { .. })
+        matches!(self, MarkKind::Math { .. } | MarkKind::Footnote(_))
     }
 
     /// Whether the mark is treated as part of the contents (written in the text the AI reads, and compared as

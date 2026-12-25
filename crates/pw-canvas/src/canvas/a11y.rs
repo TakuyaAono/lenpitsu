@@ -143,6 +143,12 @@ impl Canvas {
                         // to 255 bytes long)
                         let math = c.key.marks.iter().find_map(|m| match &m.kind {
                             pw_model::MarkKind::Math { latex, .. } if m.range.contains(&gi) => Some(format!(" {latex} ")),
+                            pw_model::MarkKind::Footnote(n) if m.range.contains(&gi) => {
+                                // The order of the numbers does not change during composition either
+                                let first: usize = n.parse().unwrap_or(1);
+                                let text = doc.blocks()[bi].footnotes().get(first - 1 - doc.footnotes_before(bi)).map_or("", |f| f.1);
+                                Some(format!(" {} ", pw_i18n::t!("footnote-a11y", n = first, text = text)))
+                            }
                             _ => None,
                         });
                         let s = math.as_deref().unwrap_or(graphemes.get(gi).copied().unwrap_or(""));

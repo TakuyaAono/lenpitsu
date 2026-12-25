@@ -39,10 +39,10 @@ pub(super) fn picked(doc: &Document, canvas: &Canvas) -> Picked {
         let from = if b.id == s.block { s.offset } else { 0 };
         let to = if b.id == e.block { e.offset } else { b.len() };
         // Math does not count as text
-        let objects: Vec<usize> = b.marks().iter().filter(|m| m.kind.is_object()).map(|m| m.range.start).collect();
+        let objects: Vec<usize> = b.marks().iter().filter(|m| m.kind.is_object()).flat_map(|m| m.range.clone()).collect();
         let count = |r: std::ops::Range<usize>| r.len() - objects.iter().filter(|o| r.contains(o)).count();
         let mut plain = count(from..to);
-        math |= plain < to - from;
+        math |= (from..to).any(|i| b.math_at(i).is_some());
         for m in b.marks().iter() {
             let MarkKind::Font(f) = &m.kind else { continue };
             let n = count(m.range.start.max(from)..m.range.end.min(to).max(m.range.start.max(from)));

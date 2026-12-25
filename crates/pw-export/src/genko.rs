@@ -90,6 +90,9 @@ pub struct GridText {
     ruby: Vec<(Range<usize>, String)>,
     /// Characters set side by side in one cell.
     tcy: Vec<Range<usize>>,
+    /// The places of footnote numbers (byte position in `text`, and position in the original paragraph). They
+    /// use no cell.
+    notes: Vec<(usize, usize)>,
 }
 
 impl GridText {
@@ -105,6 +108,10 @@ impl GridText {
             let start = out.text.len();
             if seg.ruby_start {
                 ruby_from = start;
+            }
+            if seg.note.is_some() {
+                out.notes.push((start, seg.at));
+                continue;
             }
             match seg.math {
                 // Math cannot be typeset on manuscript paper, so show the LaTeX as is
@@ -131,6 +138,13 @@ impl GridText {
         let byte = |at: usize| out.from.iter().find(|f| f.1 >= at).map_or(out.text.len(), |f| f.0);
         out.tcy = b.tcy_ranges().into_iter().map(|r| byte(r.start)..byte(r.end)).collect();
         out
+    }
+
+    /// A footnote placed after the text (number, one empty cell, text).
+    fn note(n: usize, text: &str) -> Self {
+        let number = n.to_string();
+        let tcy = if (2..=3).contains(&number.len()) { vec![0..number.len()] } else { Vec::new() };
+        Self { text: format!("{number}\u{3000}{text}"), tcy, ..Self::default() }
     }
 
     /// Position in the original paragraph (grapheme number) for a byte position in `text`.
@@ -180,6 +194,33 @@ pub struct RubyCell<'a> {
     pub base: Range<usize>,
 }
 
+/// A footnote number (line in the document, and the place within that line, in mm).
+#[derive(Clone, Debug, PartialEq)]
+pub struct NoteNumber {
+    pub line: u32,
+    pub x: f64,
+    pub y: f64,
+    pub size: f64,
+    /// Its order in the paragraph (from 0), and its position in the original paragraph.
+    pub index: usize,
+    pub offset: usize,
+}
+
+/// The footnotes placed after the text. `used` is the number of lines of the main text. Gives the first line,
+/// and the cells of each footnote.
+pub fn note_grids(doc: &Document, used: u32, spec: &GridSpec, t: &Typeset) -> Vec<(u32, ParaGrid)> {
+    let mut line = used + 1;
+    let notes = doc.blocks().iter().flat_map(Block::footnotes).enumerate();
+    notes
+        .map(|(i, (_, text))| {
+            let g = ParaGrid::of_text(GridText::note(i + 1, text), spec, t);
+            let first = line;
+            line += g.lines;
+            (first, g)
+        })
+        .collect()
+}
+
 /// First line of paragraph `i`, when the paragraphs before it used `used` lines. With a page break, skips to
 /// the start of the next sheet.
 pub fn first_line(doc: &Document, i: usize, used: u32, spec: &GridSpec) -> u32 {
@@ -188,7 +229,10 @@ pub fn first_line(doc: &Document, i: usize, used: u32, spec: &GridSpec) -> u32 {
 
 impl ParaGrid {
     pub fn new(b: &Block, spec: &GridSpec, t: &Typeset) -> Self {
-        let text = GridText::of(b);
+        Self::of_text(GridText::of(b), spec, t)
+    }
+
+    fn of_text(text: GridText, spec: &GridSpec, t: &Typeset) -> Self {
         // The ’ in an English word is not turned into a vertical quotation mark
         let letter = |c: Option<char>| c.is_some_and(|c| c.is_ascii_alphanumeric());
         let in_word = |r: &Range<usize>| {
@@ -228,6 +272,7 @@ impl ParaGrid {
         self.text.from.extend(more.text.from.into_iter().map(|(b, o)| (b + at, o)));
         self.text.fonts.extend(more.text.fonts.into_iter().map(|(r, f)| (moved(r), f)));
         self.text.ruby.extend(more.text.ruby.into_iter().map(|(r, t)| (moved(r), t)));
+        self.text.notes.extend(more.text.notes.into_iter().map(|(b, o)| (b + at, o)));
         let lines = self.lines;
         self.cells.extend(more.cells.into_iter().map(|c| GridCell { line: c.line + lines, bytes: moved(c.bytes.clone()), ..c }));
         self.lines += more.lines;
@@ -241,6 +286,37 @@ impl ParaGrid {
     /// Characters in cells.
     pub fn char(&self, c: &GridCell) -> &str {
         &self.text.text[c.bytes.clone()]
+    }
+
+    /// The place of a footnote number. It goes in the margin to the right of the previous character (between
+    /// the lines). If there is furigana or a number right before it, it is moved below that.
+    pub fn note_numbers(&self, first: u32, geo: &Geometry) -> Vec<NoteNumber> {
+        let mut out: Vec<NoteNumber> = Vec::new();
+        if self.text.notes.is_empty() {
+            return out;
+        }
+        let ruby = self.ruby(first, geo);
+        let size = (geo.cell_mm * 0.45).min(geo.gap_mm);
+        for (index, (at, offset)) in self.text.notes.iter().enumerate() {
+            let before = self.cells.partition_point(|c| c.bytes.end <= *at).checked_sub(1);
+            // With no character before it, the upper right of the next character. In a paragraph without
+            // characters, the start of the line
+            let start = GridCell { line: 0, slot: 0, place: SlotPosition::Cell, bytes: 0..0, offset: 0, len: 0, tcy: false };
+            let c = before.or(if self.cells.is_empty() { None } else { Some(0) }).map_or(&start, |i| &self.cells[i]);
+            let line = first + c.line;
+            let (x, top) = cell_origin(geo, line, c);
+            let mut y = if before.is_some() { top + geo.cell_mm - size } else { top };
+            let taken = ruby.iter().map(|r| (r.line, r.y, r.size)).chain(out.iter().map(|n| (n.line, n.y, n.size)));
+            let mut taken: Vec<(f64, f64)> = taken.filter(|t| t.0 == line).map(|t| (t.1, t.1 + t.2)).collect();
+            taken.sort_by(|a, b| a.0.total_cmp(&b.0));
+            for (from, to) in taken {
+                if from < y + size - 0.01 && y + 0.01 < to {
+                    y = to;
+                }
+            }
+            out.push(NoteNumber { line, x: x + geo.cell_mm + (geo.gap_mm - size) / 2.0, y, size, index, offset: *offset });
+        }
+        out
     }
 
     /// Places of the furigana. Put in the space to the right of the cells of the base characters (between the
@@ -411,5 +487,31 @@ mod tests {
         assert!((r[0].2 - r[0].1 - 0.4).abs() < 0.01 || r[0].2 - r[0].1 > 0.35, "{r:?}");
         let origin = place("前承る", vec![ruby(1..2, "う")])[0].1 + 0.2 - 0.5;
         assert!(((origin - r[0].1) - (r[4].2 - origin - 1.0)).abs() < 0.02, "{r:?} {origin}");
+    }
+
+    /// Footnote numbers use no cell, and overlap neither furigana nor each other in the space to the right of
+    /// the line.
+    #[test]
+    fn footnote_numbers_take_no_square() {
+        let t = Typeset::of("ja");
+        let block = |s: &str| {
+            let (t, m) = pw_model::read_source(s);
+            Document::new().new_block(pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), &t).with_marks(m)
+        };
+        let setup = GridSetup::default();
+        let (spec, geo) = (grid_spec(setup, t), geometry(PageSetup::default_for(pw_model::Mode::Genko), setup));
+        let b = block("<footnote>頭</footnote>甲<ruby>乙<rt>おつおつ</rt></ruby><footnote>あ</footnote><footnote>い</footnote>丙");
+        let g = ParaGrid::new(&b, &spec, t);
+        assert_eq!(g.cells.len(), 3);
+        assert_eq!(g.cells.iter().map(|c| c.offset).collect::<Vec<_>>(), [1, 2, 5]);
+        let numbers = g.note_numbers(0, &geo);
+        assert_eq!(numbers.iter().map(|n| (n.index, n.offset)).collect::<Vec<_>>(), [(0, 0), (1, 3), (2, 4)]);
+        let mut taken: Vec<(f64, f64)> = g.ruby(0, &geo).iter().map(|r| (r.y, r.y + r.size)).collect();
+        for n in &numbers {
+            assert!(taken.iter().all(|t| t.1 <= n.y + 0.02 || n.y + n.size <= t.0 + 0.02), "{n:?} {taken:?}");
+            taken.push((n.y, n.y + n.size));
+        }
+        // There is a place even in a paragraph without characters
+        assert_eq!(ParaGrid::new(&block("<footnote>頭</footnote>"), &spec, t).note_numbers(3, &geo)[0].line, 3);
     }
 }

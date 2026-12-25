@@ -92,6 +92,7 @@ fn used_chars(doc: &Document, book: &FontBook) -> BTreeMap<String, BTreeSet<char
                     add(&[canonical(book, f)], &mut text.chars());
                 }
                 MarkKind::Ruby { text, .. } => add(base, &mut text.chars()),
+                MarkKind::Footnote(text) => add(&body, &mut text.chars()),
                 _ => {}
             }
         }

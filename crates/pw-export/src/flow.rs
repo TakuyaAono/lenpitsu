@@ -7,7 +7,7 @@
 //! `math` (the original LaTeX is kept in `annotation`). Reading: reads the elements above, and keeps only the
 //! text inside unknown elements. Math without a LaTeX annotation cannot be read.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use epub_multi::escape;
 use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, ImageData, Mark, MarkKind, Mode, OBJECT, Picture, text};
@@ -75,6 +75,7 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, im
     ));
     let body_class = if doc.mode == Mode::Genko { " class=\"genko\"" } else { "" };
     s.push_str(&format!("<body{body_class}>\n"));
+    let mut notes = NoteList { before: doc.footnotes_before(from), texts: Vec::new() };
     // Open lists: (whether numbered, whether the li of the item is open)
     let mut lists: Vec<(bool, bool)> = Vec::new();
     let close_all = |s: &mut String, lists: &mut Vec<(bool, bool)>| {
@@ -126,27 +127,26 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, im
                     lists.push((ordered, false));
                 }
                 s.push_str(&format!("<li{attrs}>"));
-                inline(&mut s, b);
+                inline(&mut s, b, &mut notes);
                 lists.last_mut().expect("開いた").1 = true;
                 // Close it at the next item or at the end of the list (so that nested lists go inside)
             }
             BlockKind::Cell(c) => {
                 close_all(&mut s, &mut lists);
                 let same = |b: &&Block| b.kind().cell().is_some_and(|x| x.table == c.table);
-                let part: Vec<Block> = blocks[i..].iter().copied().take_while(same).cloned().collect();
-                in_table = i + part.len();
-                table(&mut s, &part, page);
+                in_table = i + blocks[i..].iter().copied().take_while(same).count();
+                table(&mut s, &blocks[i..in_table], page, &mut notes);
             }
             BlockKind::Heading(l) => {
                 close_all(&mut s, &mut lists);
                 s.push_str(&format!("<h{l}{attrs}>"));
-                inline(&mut s, b);
+                inline(&mut s, b, &mut notes);
                 s.push_str(&format!("</h{l}>\n"));
             }
             BlockKind::Paragraph => {
                 close_all(&mut s, &mut lists);
                 s.push_str(&format!("<p{attrs}>"));
-                inline(&mut s, b);
+                inline(&mut s, b, &mut notes);
                 s.push_str("</p>\n");
             }
             BlockKind::Picture => {
@@ -164,15 +164,33 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, im
         }
     }
     close_all(&mut s, &mut lists);
+    for (i, t) in notes.texts.iter().enumerate() {
+        let n = notes.before + i + 1;
+        s.push_str(&format!(
+            "<aside epub:type=\"footnote\" role=\"doc-footnote\" id=\"{NOTE_ID}{n}\"><p><a role=\"doc-backlink\" href=\"#{REF_ID}{n}\">{n}</a> {}</p></aside>\n",
+            escape(t)
+        ));
+    }
     s.push_str("</body>\n</html>\n");
     s
 }
 
+/// The footnotes in a chapter. `before` is how many there are up to the previous chapter.
+struct NoteList<'a> {
+    before: usize,
+    texts: Vec<&'a str>,
+}
+
+/// The `id` given to the text of a footnote and to its number in the text (followed by the number).
+const NOTE_ID: &str = "pw-fn-";
+const REF_ID: &str = "pw-fnref-";
+
 /// One table. A cell with one paragraph is written directly in `td` or `th`; with 2 or more, `p` elements go
 /// inside.
-fn table(s: &mut String, blocks: &[Block], page: bool) {
-    let grid = Grid::of(blocks);
-    let numeric = grid.numeric_cols(blocks);
+fn table<'a>(s: &mut String, refs: &[&'a Block], page: bool, notes: &mut NoteList<'a>) {
+    let blocks: Vec<Block> = refs.iter().map(|b| (*b).clone()).collect();
+    let grid = Grid::of(&blocks);
+    let numeric = grid.numeric_cols(&blocks);
     let plain_row = |r: u16| grid.cells.iter().any(|c| c.cell.row == r && !c.cell.header);
     // Make the leading rows that contain only headings the thead (if a cell continues into a lower row, do
     // not extend it that far)
@@ -190,7 +208,7 @@ fn table(s: &mut String, blocks: &[Block], page: bool) {
         }
         s.push_str("<tr>");
         while let Some(c) = cells.next_if(|c| c.cell.row == r) {
-            let part = &blocks[c.blocks.clone()];
+            let part = &refs[c.blocks.clone()];
             let tag = if c.cell.header { "th" } else { "td" };
             s.push_str(&format!("<{tag}"));
             if let [b] = part {
@@ -210,7 +228,7 @@ fn table(s: &mut String, blocks: &[Block], page: bool) {
                 if part.len() > 1 {
                     s.push_str(&format!("<p{}>", block_attrs(b)));
                 }
-                inline(s, b);
+                inline(s, b, notes);
                 if part.len() > 1 {
                     s.push_str("</p>");
                 }
@@ -252,7 +270,7 @@ fn order(k: &MarkKind) -> u8 {
         MarkKind::Superscript => 5,
         MarkKind::Subscript => 6,
         // Does not appear in the styles of a segment ([`Segment::ruby`], [`Segment::math`], [`inline`])
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => 7,
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => 7,
     }
 }
 
@@ -266,7 +284,7 @@ fn open_tag(k: &MarkKind) -> String {
         MarkKind::Superscript => "<sup>".into(),
         MarkKind::Subscript => "<sub>".into(),
         MarkKind::Font(f) => format!("<span style=\"font-family: {}\">", escape(&css_family(f))),
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => String::new(),
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => String::new(),
     }
 }
 
@@ -280,7 +298,7 @@ fn close_tag(k: &MarkKind) -> &'static str {
         MarkKind::Superscript => "</sup>",
         MarkKind::Subscript => "</sub>",
         MarkKind::Font(_) => "</span>",
-        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => "",
+        MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => "",
     }
 }
 
@@ -319,6 +337,8 @@ pub(crate) struct Segment<'a> {
     pub kinds: Vec<&'a MarkKind>,
     /// For math, the LaTeX and whether it is display math. `text` is one [`OBJECT`] character.
     pub math: Option<(&'a str, bool)>,
+    /// The text, if it is a footnote. `text` is one [`OBJECT`] character.
+    pub note: Option<&'a str>,
     /// The reading, if within a furigana range.
     pub ruby: Option<&'a str>,
     /// Whether it is the first or the last segment of a furigana range.
@@ -329,11 +349,11 @@ pub(crate) struct Segment<'a> {
 impl Segment<'_> {
     /// Whether the segment has no characters (an empty paragraph, a U+FFFC without contents).
     pub fn is_blank(&self) -> bool {
-        self.math.is_none() && self.text.chars().all(|c| c == OBJECT)
+        self.math.is_none() && self.note.is_none() && self.text.chars().all(|c| c == OBJECT)
     }
 }
 
-/// Divides the text of a block where the marks change. Each math is a segment of its own.
+/// Splits the text of a block where the formatting changes. Each formula and footnote is separate.
 pub(crate) fn segments(b: &Block) -> Vec<Segment<'_>> {
     segments_cut(b, &[])
 }
@@ -368,6 +388,7 @@ fn segments_cut<'a>(b: &'a Block, also: &[std::ops::Range<usize>]) -> Vec<Segmen
                 text: g[a..z].concat(),
                 kinds,
                 math: if g[a].starts_with(OBJECT) { b.math_at(a) } else { None },
+                note: if g[a].starts_with(OBJECT) { b.footnote_at(a) } else { None },
                 ruby_start: ruby.as_ref().is_some_and(|r| r.1.start == a),
                 ruby_end: ruby.as_ref().is_some_and(|r| r.1.end == z),
                 ruby: ruby.map(|r| r.0),
@@ -378,7 +399,7 @@ fn segments_cut<'a>(b: &'a Block, also: &[std::ops::Range<usize>]) -> Vec<Segmen
 
 /// Text and marks of a block. Elements are opened and closed for each segment. The `ruby` of furigana goes
 /// outside the marks.
-fn inline(s: &mut String, b: &Block) {
+fn inline<'a>(s: &mut String, b: &'a Block, notes: &mut NoteList<'a>) {
     // Characters set side by side in one cell go outside the styles and inside the furigana
     let tcy = b.tcy_ranges();
     let segs = segments_cut(b, &tcy);
@@ -391,14 +412,24 @@ fn inline(s: &mut String, b: &Block) {
             s.push_str("<span class=\"tcy\">");
         }
         if !seg.is_blank() {
-            for k in &seg.kinds {
+            // The number itself is a link, in superscript
+            let kinds: Vec<_> = seg.kinds.iter().filter(|k| seg.note.is_none() || !matches!(k, MarkKind::Link(_) | MarkKind::Superscript)).collect();
+            for k in &kinds {
                 s.push_str(&open_tag(k));
             }
+            if let Some(t) = seg.note {
+                notes.texts.push(t);
+                let n = notes.before + notes.texts.len();
+                s.push_str(&format!(
+                    "<sup><a epub:type=\"noteref\" role=\"doc-noteref\" href=\"#{NOTE_ID}{n}\" id=\"{REF_ID}{n}\">{n}</a></sup>"
+                ));
+            }
             match seg.math {
+                _ if seg.note.is_some() => {}
                 Some((latex, display)) => s.push_str(&crate::math::mathml(latex, display)),
                 None => s.push_str(&escape(&seg.text)),
             }
-            for k in seg.kinds.iter().rev() {
+            for k in kinds.iter().rev() {
                 s.push_str(close_tag(k));
             }
         }
@@ -660,6 +691,8 @@ struct Building {
     rb: std::collections::VecDeque<std::ops::Range<usize>>,
     /// Whether the trailing space came from a line break (indentation by formatting).
     soft_end: bool,
+    /// A footnote that was inside `ruby` (placed after the `ruby`).
+    notes: Vec<MarkKind>,
     /// A picture in this paragraph was output as the preceding paragraph (without text, this paragraph is not
     /// made).
     after_picture: bool,
@@ -672,6 +705,149 @@ struct Capture {
     text: String,
     /// Depth of the element whose text is being taken (counted by the skip depth).
     at: Option<usize>,
+}
+
+/// One footnote in a chapter.
+struct NoteText {
+    text: String,
+    /// The `id` on the number (the destination of the link back).
+    from: Vec<String>,
+    /// Besides the text, there is something that cannot be placed (formatting, pictures, a second paragraph
+    /// and so on).
+    lossy: bool,
+    used: bool,
+}
+
+/// Whether `epub:type` or `role` has any of `names`.
+fn has_type(e: &BytesStart, names: &[&str]) -> bool {
+    let has = |a: &str| attr(e, a).is_some_and(|v| v.split_whitespace().any(|w| names.contains(&w)));
+    has("type") || has("role")
+}
+
+/// The `id` of the text, if this is a footnote number.
+fn note_target(e: &BytesStart) -> Option<String> {
+    let href = attr(e, "href")?;
+    let id = href.strip_prefix('#').filter(|id| !id.is_empty())?;
+    has_type(e, &["noteref", "doc-noteref"]).then(|| id.to_string())
+}
+
+/// The character of an entity reference. `None` if unknown. The second value is its name.
+fn entity(g: quick_xml::events::BytesRef) -> (Option<String>, String) {
+    let char_ref = g.resolve_char_ref();
+    let name = g.into_inner().to_string();
+    let known = match char_ref {
+        Ok(Some(c)) => Some(c.to_string()),
+        // The 5 of XML, and the named entities of XHTML (&nbsp;, &mdash; and so on)
+        _ => quick_xml::escape::resolve_xml_entity(&name)
+            .or_else(|| quick_xml::escape::resolve_html5_entity(&name))
+            .map(String::from),
+    };
+    (known, name)
+}
+
+/// First collects the footnote texts that numbers point to.
+fn note_texts(xhtml: &str) -> HashMap<String, NoteText> {
+    let mut notes: HashMap<String, NoteText> = HashMap::new();
+    if !xhtml.contains("noteref") {
+        return notes;
+    }
+    let mut r = Reader::from_str(xhtml);
+    while let Ok(ev) = r.read_event() {
+        match ev {
+            Event::Eof => break,
+            Event::Start(e) if local(&e) == "a" => {
+                if let Some(id) = note_target(&e) {
+                    let n = notes.entry(id).or_insert(NoteText { text: String::new(), from: Vec::new(), lossy: false, used: false });
+                    n.from.extend(attr(&e, "id"));
+                }
+            }
+            _ => {}
+        }
+    }
+    // The texts are read in the second pass. `open` is the footnote being read and the depth within it
+    let mut r = Reader::from_str(xhtml);
+    let mut open: Option<(String, usize)> = None;
+    let mut skip = 0usize;
+    let mut found: HashSet<String> = HashSet::new();
+    let mut paragraphs = 0;
+    while let Ok(ev) = r.read_event() {
+        match ev {
+            Event::Eof => break,
+            Event::Start(e) => {
+                let Some((id, depth)) = &mut open else {
+                    if let Some(id) = attr(&e, "id").filter(|id| notes.contains_key(id) && local(&e) != "a" && !found.contains(id)) {
+                        found.insert(id.clone());
+                        paragraphs = usize::from(local(&e) == "p");
+                        open = Some((id, 0));
+                    }
+                    continue;
+                };
+                *depth += 1;
+                if skip > 0 {
+                    skip += 1;
+                    continue;
+                }
+                let n = notes.get_mut(id).expect("上で確かめた");
+                match local(&e).as_str() {
+                    "p" | "div" => {
+                        paragraphs += usize::from(local(&e) == "p");
+                        n.lossy |= paragraphs > 1;
+                        n.text.push(' ');
+                    }
+                    "a" if has_type(&e, &["backlink", "doc-backlink"])
+                        || attr(&e, "href").and_then(|h| h.strip_prefix('#').map(String::from)).is_some_and(|h| n.from.contains(&h)) =>
+                    {
+                        skip = 1;
+                    }
+                    "span" if attr(&e, "style").is_none() => {}
+                    "math" | "svg" | "rt" | "rp" | "script" | "style" => {
+                        n.lossy = true;
+                        skip = 1;
+                    }
+                    _ => n.lossy = true,
+                }
+            }
+            Event::End(_) => {
+                skip = skip.saturating_sub(1);
+                match &mut open {
+                    Some((_, 0)) => open = None,
+                    Some((_, d)) => *d -= 1,
+                    None => {}
+                }
+            }
+            Event::Empty(e) => {
+                if let Some(n) = open.as_ref().filter(|_| skip == 0).and_then(|o| notes.get_mut(&o.0)) {
+                    n.text.push(' ');
+                    n.lossy |= local(&e) != "br";
+                }
+            }
+            Event::Text(t) => {
+                if let Some(n) = open.as_ref().filter(|_| skip == 0).and_then(|o| notes.get_mut(&o.0)) {
+                    n.text.push_str(&t.xml10_content());
+                }
+            }
+            Event::CData(t) => {
+                if let Some(n) = open.as_ref().filter(|_| skip == 0).and_then(|o| notes.get_mut(&o.0)) {
+                    n.text.push_str(&t.into_inner());
+                }
+            }
+            Event::GeneralRef(g) => {
+                if let Some(n) = open.as_ref().filter(|_| skip == 0).and_then(|o| notes.get_mut(&o.0)) {
+                    let (known, name) = entity(g);
+                    n.text.push_str(&known.unwrap_or_else(|| format!("&{name};")));
+                }
+            }
+            _ => {}
+        }
+    }
+    // One without a text is read as an ordinary link
+    notes.retain(|_, n| {
+        let one = MarkKind::footnote(&n.text);
+        let MarkKind::Footnote(t) = one else { return false };
+        n.text = t;
+        !n.text.is_empty()
+    });
+    notes
 }
 
 /// Reads the XHTML of a chapter and adds blocks to `out`.
@@ -694,6 +870,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     let mut figure: Option<Figure> = None;
     // Blocks with a page break before them (numbers in `out`), and whether the page breaks after the open
     // elements
+    let mut footnotes = note_texts(xhtml);
     let mut breaks: Vec<usize> = Vec::new();
     let mut after: Vec<bool> = Vec::new();
     loop {
@@ -718,6 +895,26 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     continue;
                 }
                 if !in_body {
+                    continue;
+                }
+                // The text of a footnote is read where its number is
+                if name != "a" && attr(&e, "id").is_some_and(|id| footnotes.contains_key(&id)) {
+                    skip = 1;
+                    continue;
+                }
+                if name == "a"
+                    && let Some(n) = note_target(&e).and_then(|id| footnotes.get_mut(&id))
+                {
+                    skip = 1;
+                    n.used = true;
+                    let b = match &mut cur {
+                        Some(b) => b,
+                        None => cur.insert(cell_paragraph(&mut table).unwrap_or_else(|| Building::new(None, None, BlockKind::Paragraph))),
+                    };
+                    b.notes.push(MarkKind::footnote(&n.text));
+                    if b.ruby.is_none() {
+                        b.put_notes();
+                    }
                     continue;
                 }
                 let page = if table.is_some() { (false, false) } else { page_breaks(&e) };
@@ -962,12 +1159,18 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             && let Some(kind) = kind
                         {
                             let end = text::grapheme_len(&b.text);
-                            if end > start {
+                            // A superscript that surrounds only the number is part of the footnote
+                            let number = kind == MarkKind::Superscript
+                                && (start..end).all(|i| b.marks.iter().any(|m| matches!(m.kind, MarkKind::Footnote(_)) && m.range.contains(&i)));
+                            if end > start && !number {
                                 b.mark(kind, start..end);
                             }
                         } else if let Some(b) = &mut cur {
                             match name.as_str() {
-                                "ruby" => b.ruby = None,
+                                "ruby" => {
+                                    b.ruby = None;
+                                    b.put_notes();
+                                }
                                 "rb" => {
                                     let from = b.rb.back().map_or(b.ruby, |r| Some(r.end));
                                     let end = text::grapheme_len(&b.text);
@@ -1043,15 +1246,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 }
             }
             Event::GeneralRef(g) => {
-                let char_ref = g.resolve_char_ref();
-                let name = g.into_inner();
-                let known = match char_ref {
-                    Ok(Some(c)) => Some(c.to_string()),
-                    // The 5 of XML, and the named entities of XHTML (&nbsp;, &mdash; and so on)
-                    _ => quick_xml::escape::resolve_xml_entity(&name)
-                        .or_else(|| quick_xml::escape::resolve_html5_entity(&name))
-                        .map(String::from),
-                };
+                let (known, name) = entity(g);
                 let value = known.unwrap_or_else(|| {
                     // Unknown entities are kept as written and reported
                     if skip == 0 {
@@ -1081,6 +1276,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
         }
     }
     finish(&mut cur, out, ids, &mut taken, exact);
+    // Footnotes that lost part of their text, or whose number had no place to go
+    if footnotes.values().any(|n| n.lossy || !n.used) {
+        push_unique(&mut notes.skipped, "aside");
+    }
     for i in breaks {
         if let Some(b) = out.get_mut(i) {
             b.attrs.break_before = true;
@@ -1138,6 +1337,7 @@ impl Building {
             rb: Default::default(),
             soft_end: false,
             after_picture: false,
+            notes: Vec::new(),
         }
     }
 
@@ -1148,6 +1348,15 @@ impl Building {
 
     fn push_str(&mut self, s: &str) {
         s.chars().filter(|c| *c != OBJECT).for_each(|c| self.push(c));
+    }
+
+    /// Places the waiting footnotes here.
+    fn put_notes(&mut self) {
+        for kind in std::mem::take(&mut self.notes) {
+            let at = text::grapheme_len(&self.text);
+            self.push(OBJECT);
+            self.marks.push(Mark::new(kind, at..at + 1));
+        }
     }
 
     /// A furigana reading. Applies to the preceding base characters without a reading yet.
@@ -1274,6 +1483,72 @@ mod tests {
             read_chapter(&c.xhtml, &mut out, &mut ids, &mut notes, true).unwrap();
         }
         (out, notes)
+    }
+
+    fn with_source(d: &mut Document, kind: BlockKind, src: &str) -> Block {
+        let (t, m) = pw_model::read_source(src);
+        d.new_block(BlockAttrs::new(kind), &t).with_marks(m)
+    }
+
+    /// Footnotes: adds them to headings, lists, tables, side by side, and in two chapters, then writes and
+    /// reads them.
+    #[test]
+    fn footnotes_round_trip() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let cell = |c: u16| BlockKind::Cell(Cell::new(1, 0, c, false));
+        let blocks: Vec<Block> = [
+            (BlockKind::Heading(1), "章<footnote>見出しの注</footnote>"),
+            (BlockKind::Paragraph, "本文<footnote>同じ</footnote><footnote>同じ</footnote>。<ruby>山<rt>やま</rt></ruby><footnote>a &lt;b&gt; & c</footnote>"),
+            (BlockKind::ListItem { ordered: false, depth: 0 }, "項目<footnote>箇条書き</footnote>"),
+            (cell(0), "表<footnote>表の注</footnote>"),
+            (cell(1), "$x$"),
+            (BlockKind::Heading(1), "次の章"),
+            (BlockKind::Paragraph, "<footnote>頭の注</footnote>あと"),
+        ]
+        .into_iter()
+        .map(|(k, s)| with_source(&mut m, k, s))
+        .collect();
+        let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        let chs = chapters(&d, "見本");
+        assert_eq!(chs.len(), 2);
+        assert!(chs[0].label == "章" && chs[1].xhtml.contains("href=\"#pw-fn-7\"") && chs[1].xhtml.contains("id=\"pw-fnref-7\""), "{}", chs[1].xhtml);
+        let (out, notes) = read_all(&chs);
+        assert_eq!(notes, ReadNotes::default());
+        assert_eq!(out.len(), d.blocks().len());
+        for (a, b) in out.iter().zip(d.blocks()) {
+            assert_eq!((a.text(), a.marks(), &a.id), (b.text(), b.marks(), &b.id));
+        }
+    }
+
+    /// Footnotes written by other software.
+    #[test]
+    fn foreign_footnotes() {
+        let read = |x: &str| {
+            let mut out = Vec::new();
+            let mut notes = ReadNotes::default();
+            read_chapter(&format!("<html><body>{x}</body></html>"), &mut out, &mut IdGen::fixed(3), &mut notes, false).unwrap();
+            (out.iter().map(|b| b.source()).collect::<Vec<_>>(), notes)
+        };
+        let (s, n) = read(
+            "<p>本文<a epub:type=\"noteref\" href=\"#n1\"><sup>1</sup></a>の続き。</p>\
+<aside id=\"n1\" epub:type=\"footnote\"><p>注&amp;文。</p></aside><p>次</p>",
+        );
+        assert_eq!(s, ["本文<footnote>注&文。</footnote>の続き。", "次"]);
+        assert_eq!(n, ReadNotes::default());
+        // In the form of a list, with formatting, two paragraphs, and links back
+        let (s, n) = read(
+            "<p>甲<sup><a role=\"doc-noteref\" id=\"r\" href=\"#n\">*</a></sup></p>\
+<section><ol><li id=\"n\"><p>一<b>二</b> <a href=\"#r\">↩</a></p><p>三</p></li></ol></section>",
+        );
+        assert_eq!(s, ["甲<footnote>一二  三</footnote>"]);
+        assert_eq!(n.skipped, ["aside"]);
+        // A number that points nowhere stays a link. A box without a number is skipped, with a notice
+        let (s, n) = read("<p>乙<a epub:type=\"noteref\" href=\"notes.xhtml#n\">1</a></p><aside><p>囲み</p></aside>");
+        assert_eq!(s, ["乙1"]);
+        assert_eq!(n.skipped, ["aside"]);
+        // A number within furigana is moved after it
+        let (s, _) = read("<p><ruby>山<a epub:type=\"noteref\" href=\"#n\">1</a><rt>やま</rt></ruby>へ</p><aside id=\"n\">注</aside>");
+        assert_eq!(s, ["<ruby>山<rt>やま</rt></ruby><footnote>注</footnote>へ"]);
     }
 
     /// Page breaks: writes and reads them on paragraphs, headings, lists, tables, pictures and the start of
@@ -1564,7 +1839,7 @@ mod tests {
             (4, 8, MarkKind::tcy()),
         ]));
         let mut s = String::new();
-        inline(&mut s, &b);
+        inline(&mut s, &b, &mut NoteList { before: 0, texts: Vec::new() });
         assert_eq!(s, "<ruby><span class=\"tcy\">1<strong>2</strong></span><rt>ひ</rt></ruby><strong>日</strong>3456789");
         let (out, notes) = read("<p>一<span class=\"x tcy\">12</span><span class=\"tcy\">34</span></p>", false);
         assert_eq!(out[0].tcy_ranges(), [1..3, 3..5]);

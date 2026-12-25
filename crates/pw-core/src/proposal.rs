@@ -237,6 +237,8 @@ pub enum ProposeError {
     Picture(BlockId),
     /// The math cannot be read (formula and reason).
     BadFormula(String, String),
+    /// There is an empty footnote, or a footnote within a footnote.
+    BadFootnote,
     /// The text contained the page break mark ([`PAGE_BREAK_TAG`]).
     PageBreakTag,
     /// The page cannot break before the first paragraph of the document.
@@ -251,6 +253,7 @@ pub const PAGE_BREAK_TAG: &str = "<page-break>";
 impl fmt::Display for ProposeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            ProposeError::BadFootnote => write!(f, "a <footnote> must contain text, and must not contain another <footnote>"),
             ProposeError::ReadOnly => write!(f, "the AI permission for this document is read only; it cannot be written"),
             ProposeError::NoEdits => write!(f, "there are no edits"),
             ProposeError::NoBlock(id) => write!(f, "block {id} does not exist (check the ID with get_outline)"),
@@ -971,8 +974,12 @@ fn parse_marks(line: &str) -> (BlockKind, &str) {
     (BlockKind::Paragraph, line)
 }
 
-/// Whether all the math written there can be read.
+/// Whether all the math and footnotes written there can be read.
 fn check_formulas(text: &str) -> Result<(), ProposeError> {
+    // A footnote with a line break inside is refused too, as unreadable
+    if pw_model::has_bad_footnote(text) || text.split('\n').any(pw_model::has_bad_footnote) {
+        return Err(ProposeError::BadFootnote);
+    }
     for line in text.split('\n') {
         for m in read_source(line).1 {
             if let MarkKind::Math { latex, .. } = &m.kind

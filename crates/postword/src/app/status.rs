@@ -198,7 +198,7 @@ impl App {
     fn status_left(&self) -> Vec<(Option<u8>, Item)> {
         let doc = self.session.doc();
         let writing = self.page_view.is_none();
-        let chars: usize = doc.blocks().iter().map(|b| b.len()).sum();
+        let chars: usize = doc.blocks().iter().map(|b| b.len() - b.footnotes().len()).sum();
         let sheets = self.canvas.sheet_counts(doc).filter(|_| writing);
         let selected = sheets.map_or(0, |_| pw_canvas::edit::selected_len(doc, self.canvas.selection()));
         let count = if selected > 0 { t!("status-selected", selected = selected, count = chars) } else { t!("status-chars", count = chars) };

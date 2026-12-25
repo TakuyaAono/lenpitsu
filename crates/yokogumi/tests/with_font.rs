@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use yokogumi::{Flow, Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
+use yokogumi::{Flow, Notes, Font, FontSet, Options, ParaStyle, Paragraph, Ruby, Span, TextStyle, layout_paragraph};
 
 /// Fails if there is no font (does not report success without checking anything). To skip where there is
 /// none, set `LENPITSU_SKIP_FONT_TESTS=1`.
@@ -165,7 +165,7 @@ fn styles_inside_a_ruby_base() {
     let mut p = plain("漢字X");
     p.ruby = vec![Ruby { base: 0..7, text: "かんじえっくす".into() }];
     let st = TextStyle { cjk_font: other, latin_font: other, size: 10.0 };
-    p.spans = vec![Span { range: 6..7, style: st, shift: 0.0, tag: 3 }];
+    p.spans = vec![Span { range: 6..7, style: st, shift: 0.0, tag: 3, note: None }];
     let lines = layout_paragraph(&fonts, &p, 100.0, &Options::default());
     let base: Vec<_> = lines[0].runs.iter().filter(|r| r.baseline >= 0.0).collect();
     assert!(base.iter().any(|r| r.font == other && r.tag == 3 && r.glyphs.len() == 1), "{base:?}");
@@ -256,5 +256,144 @@ fn shaped_text_is_reused_without_changes() {
             let once = |f: &FontSet| layout_paragraph(f, &para, 120.0, &Options::default());
             assert_eq!(once(&shared), once(&font().unwrap()), "{w} {size}");
         }
+    }
+}
+
+/// Lays out paragraphs of `lines` lines each, with one number and one footnote each.
+fn with_notes(fonts: &FontSet, paras: &[(&str, Option<&str>)], height: f32) -> Vec<yokogumi::Page> {
+    let small = TextStyle { cjk_font: 0, latin_font: 0, size: 6.5 };
+    let mut notes = Notes { gap: (6.0, 4.0), ..Notes::default() };
+    let mut flow = Vec::new();
+    for (text, note) in paras {
+        let mut p = plain(text);
+        if let Some(n) = note {
+            let i = notes.paragraphs.len();
+            let number = (i + 1).to_string();
+            let from = p.text.len();
+            p.text.push_str(&number);
+            p.text.push_str("、終わり。");
+            p.spans.push(Span { range: from..from + number.len(), style: small, shift: 3.8, tag: 0, note: Some(i) });
+            let mut np = plain(n);
+            np.marker = Some(number);
+            np.style = ParaStyle { text: TextStyle { size: 8.0, ..small }, line_height: 12.0, left_indent: 10.0, ..style() };
+            notes.paragraphs.push(np);
+        }
+        flow.push(Flow::Paragraph(p));
+    }
+    let page = yokogumi::PageSpec { width: 240.0, height, margin_top: 20.0, margin_bottom: 20.0, margin_left: 20.0, margin_right: 20.0 };
+    let mut out = Vec::new();
+    yokogumi::layout_notes_each(fonts, &flow, &notes, &page, &Options::default(), |p| {
+        out.push(p);
+        true
+    });
+    out
+}
+
+fn text_of(p: &yokogumi::Page, size: f32) -> String {
+    p.runs.iter().filter(|r| (r.size - size).abs() < 0.01).flat_map(|r| &r.glyphs).map(|g| g.text.as_str()).collect()
+}
+
+/// A number is not separated from the previous character, and the footnote is at the bottom of the same page
+/// as its number, without overlapping the text.
+#[test]
+fn notes_stay_with_their_numbers() {
+    let Some(fonts) = font() else { return };
+    let body = "本文の文字が続く。".repeat(9);
+    let paras: Vec<_> = (0..12).map(|i| (body.as_str(), (i % 2 == 0).then_some("注の文。二行に届くほどの長さがある、少し長めの注を書いておく。もう少し。"))).collect();
+    let pages = with_notes(&fonts, &paras, 260.0);
+    assert!(pages.len() > 3);
+    let mut seen = 0;
+    for p in &pages {
+        let numbers = p.runs.iter().filter(|r| (r.size - 6.5).abs() < 0.01).count();
+        let notes = text_of(p, 8.0).matches("注の文。").count();
+        assert_eq!(numbers, notes);
+        seen += notes;
+        let lowest = p.runs.iter().filter(|r| r.size > 9.0).map(|r| r.baseline).fold(0.0, f32::max);
+        if let Some((_, y, w)) = p.note_rule {
+            assert!(lowest < y, "{lowest} {y}");
+            assert!((w - 200.0 / 3.0).abs() < 0.1);
+            let last = p.runs.iter().map(|r| r.baseline).fold(0.0, f32::max);
+            assert!(last < 240.0 && last > 228.0, "ページの下に置く {last}");
+        }
+    }
+    assert_eq!(seen, 6);
+    // Whatever the width, a number never comes at the start of a line
+    for n in 10..40 {
+        let text = "字".repeat(n);
+        let p = &with_notes(&fonts, &[(&text, Some("注"))], 260.0)[0];
+        let x = p.runs.iter().find(|r| (r.size - 6.5).abs() < 0.01).unwrap().glyphs[0].x;
+        assert!(x > 25.0, "{n}: {x}");
+    }
+}
+
+/// A Latin "." is not separated from the number even when spaces are spread to justify the line.
+#[test]
+fn a_stop_stays_with_the_number() {
+    let Some(fonts) = font() else { return };
+    let small = TextStyle { cjk_font: 0, latin_font: 0, size: 6.5 };
+    let mut p = plain("Call me Ishmael1. Some years ago I thought I would sail about a little and see the watery part of the world.");
+    p.spans.push(Span { range: 15..16, style: small, shift: 3.8, tag: 0, note: Some(0) });
+    let notes = Notes { paragraphs: vec![plain("注")], gap: (6.0, 4.0) };
+    let page = yokogumi::PageSpec { width: 240.0, height: 260.0, margin_top: 20.0, margin_bottom: 20.0, margin_left: 20.0, margin_right: 20.0 };
+    let mut pages = Vec::new();
+    yokogumi::layout_notes_each(&fonts, &[Flow::Paragraph(p)], &notes, &page, &Options::default(), |p| {
+        pages.push(p);
+        true
+    });
+    let x = |size: f32, text: &str| pages[0].runs.iter().filter(|r| (r.size - size).abs() < 0.01).flat_map(|r| &r.glyphs).find(|g| g.text.contains(text)).unwrap().x;
+    let gap = x(10.0, ".") - x(6.5, "1");
+    assert!(gap > 0.0 && gap < 6.0, "{gap}");
+}
+
+/// A very long footnote continues on the next page, and no character is lost.
+#[test]
+fn long_notes_continue() {
+    let Some(fonts) = font() else { return };
+    let long = "長い注の文。".repeat(200);
+    let pages = with_notes(&fonts, &[("前の段落。", None), ("本文", Some(&long)), ("次の本文", Some("短い注。")), ("後の段落。", None)], 260.0);
+    let all: String = pages.iter().map(|p| text_of(p, 8.0)).collect();
+    assert_eq!(all.matches("長い注の文。").count(), 200);
+    assert_eq!(all.matches("短い注。").count(), 1);
+    for p in &pages[..pages.len() - 1] {
+        let (_, y, _) = p.note_rule.expect("続きがある");
+        assert!(y > 20.0 + 220.0 / 3.0 - 13.0, "{y}");
+    }
+    assert!(text_of(&pages[0], 10.0).contains("、終わり。"), "ページを送らずに始める");
+}
+
+/// Footnotes in a table. The footnotes of a repeated heading appear only once.
+#[test]
+fn notes_in_tables() {
+    let Some(fonts) = font() else { return };
+    let small = TextStyle { cjk_font: 0, latin_font: 0, size: 6.5 };
+    let mut notes = Notes { gap: (6.0, 4.0), ..Notes::default() };
+    let cells = (0..30)
+        .map(|row| {
+            let mut p = plain("項目");
+            p.style.space_after = 0.0;
+            if row % 5 == 0 {
+                let i = notes.paragraphs.len();
+                p.text.push_str(&format!("{}", i + 1));
+                p.spans.push(Span { range: 6..p.text.len(), style: small, shift: 3.8, tag: 0, note: Some(i) });
+                let mut np = plain("表の注。");
+                np.style = ParaStyle { text: TextStyle { size: 8.0, ..small }, line_height: 12.0, left_indent: 10.0, ..style() };
+                notes.paragraphs.push(np);
+            }
+            yokogumi::TableCell { row, col: 0, rows: 1, cols: 1, header: row == 0, align_right: false, paragraphs: vec![p] }
+        })
+        .collect();
+    let flow = [Flow::Table(yokogumi::Table { cells, padding: (5.0, 3.0), space_before: 0.0, space_after: 0.0 })];
+    let page = yokogumi::PageSpec { width: 240.0, height: 260.0, margin_top: 20.0, margin_bottom: 20.0, margin_left: 20.0, margin_right: 20.0 };
+    let mut pages = Vec::new();
+    yokogumi::layout_notes_each(&fonts, &flow, &notes, &page, &Options::default(), |p| {
+        pages.push(p);
+        true
+    });
+    assert!(pages.len() > 2);
+    let all: String = pages.iter().map(|p| text_of(p, 8.0)).collect();
+    assert_eq!(all.matches("表の注。").count(), 6);
+    for p in &pages {
+        let low = p.cells.iter().map(|c| c.y + c.height).fold(0.0, f32::max);
+        assert!(low <= p.note_rule.map_or(240.1, |r| r.1), "{low} {:?}", p.note_rule);
     }
 }

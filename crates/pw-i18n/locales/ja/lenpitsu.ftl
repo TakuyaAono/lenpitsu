@@ -124,7 +124,7 @@ cmd-insert-math = 数式を入れる
     .tip = LaTeX で数式を入れます
     .aliases = 数式|数式の挿入
 cmd-insert-footnote = 脚注を付ける
-    .tip = 脚注を付けます
+    .tip = この場所に番号を付け、注の文を書きます。
     .aliases = 脚注の挿入|脚注
 cmd-insert-ruby = ふりがなを付ける
     .tip = 文字にふりがなを付けます
@@ -1068,6 +1068,17 @@ ruby-ok = 決定
 ruby-remove = ふりがなを消す
 ruby-select-text = ふりがなを付ける文字を選んでください。
 ruby-select-shorter = 1 つの段落の中で、20 字までを選んでください。
+
+footnote-title = 脚注を付ける
+footnote-edit-title = 脚注 { $n } を直す
+footnote-field = 脚注の文
+footnote-placeholder = 脚注の文を書く
+footnote-ok = 決定
+footnote-remove = 脚注を消す
+footnote-removed = 脚注を消しました。Ctrl+Z で戻せます
+footnote-need-text = 文字の所にカーソルを置いてください。
+footnote-in-proposal = （脚注: { $text }）
+footnote-a11y = 脚注 { $n }: { $text }
 
 # Pictures
 picture-files = 画像

@@ -151,7 +151,7 @@ fn picking_a_font_keeps_the_selection_and_typing() {
 /// list of the command search.
 #[test]
 fn commands_not_made_yet_say_so() {
-    let not_yet = [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+    let not_yet = [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
     for lang in ["ja", "en", "zh-Hans"] {
         let mut h = harness(Document::new(), lang, 1280.0);
         let why = tr("not-yet");
@@ -178,14 +178,14 @@ fn commands_not_made_yet_say_so() {
         // It does not say "works in the writing view" even while looking at the pages
         let ctx = h.ctx.clone();
         h.state_mut().run(ids::VIEW_PAGE, &ctx);
-        assert_eq!(h.state().cmd_state(ids::INSERT_FOOTNOTE).why, Some("not-yet"));
+        assert_eq!(h.state().cmd_state(ids::INSERT_TOC).why, Some("not-yet"));
         h.state_mut().run(ids::VIEW_EDIT, &ctx);
 
         h.state_mut().ribbon_mut().set_active_tab("home");
         h.run_steps(3);
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("command-search")).click();
         h.run_steps(3);
-        let name = command::info(ids::INSERT_FOOTNOTE).unwrap().label();
+        let name = command::info(ids::INSERT_TOC).unwrap().label();
         h.event(egui::Event::Text(name.clone()));
         h.run_steps(4);
         h.get_by_role_and_label(egui::accesskit::Role::Button, &name).hover();

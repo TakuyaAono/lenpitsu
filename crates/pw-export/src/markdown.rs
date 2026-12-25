@@ -22,6 +22,8 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
     let mut lists: Vec<(usize, u32, bool)> = Vec::new();
     let mut in_list = false;
     let mut in_table = 0;
+    // The text of footnotes (numbered from 1; all written at the end)
+    let mut notes: Vec<String> = Vec::new();
     // Markdown has no page breaks, so they are kept as HTML
     let page = |out: &mut String, indent: usize| {
         if !out.is_empty() {
@@ -45,7 +47,7 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
             if !out.is_empty() {
                 out.push('\n');
             }
-            table(&mut out, &doc.blocks()[r]);
+            table(&mut out, &doc.blocks()[r], &mut notes);
             continue;
         }
         if let BlockKind::ListItem { ordered, depth } = b.kind() {
@@ -70,7 +72,7 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
             }
             out.push_str(&" ".repeat(indent));
             out.push_str(&marker);
-            out.push_str(&line(b));
+            out.push_str(&line(b, &mut notes));
             out.push('\n');
             in_list = true;
             continue;
@@ -97,8 +99,11 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
             out.push_str(&"#".repeat(usize::from(l)));
             out.push(' ');
         }
-        out.push_str(&line(b));
+        out.push_str(&line(b, &mut notes));
         out.push('\n');
+    }
+    for (i, t) in notes.iter().enumerate() {
+        out.push_str(&format!("{}[^{}]: {}\n", if i == 0 && !out.is_empty() { "\n" } else { "" }, i + 1, t));
     }
     out
 }
@@ -106,12 +111,12 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
 /// A table. In Markdown the 1st row of a table is always a heading, so a table without one gets an empty
 /// heading. Merged cells cannot be expressed, so the contents go into the top left square and the rest is
 /// empty.
-fn table(out: &mut String, blocks: &[Block]) {
+fn table(out: &mut String, blocks: &[Block], notes: &mut Vec<String>) {
     let grid = Grid::of(blocks);
     let cols = usize::from(grid.cols);
     let mut rows = vec![vec![String::new(); cols]; usize::from(grid.rows)];
     for c in &grid.cells {
-        let text: Vec<String> = blocks[c.blocks.clone()].iter().map(line).collect();
+        let text: Vec<String> = blocks[c.blocks.clone()].iter().map(|b| line(b, notes)).collect();
         rows[usize::from(c.cell.row)][usize::from(c.cell.col)] = text.join("<br>");
     }
     if !grid.has_header() {
@@ -126,7 +131,7 @@ fn table(out: &mut String, blocks: &[Block]) {
 }
 
 /// Text of a block.
-fn line(b: &Block) -> String {
+fn line(b: &Block, notes: &mut Vec<String>) -> String {
     let segs = segments(b);
     let in_cell = b.kind().cell().is_some();
     let mut s = String::new();
@@ -137,7 +142,10 @@ fn line(b: &Block) -> String {
         if seg.ruby_start && !neighbours[0].is_some_and(|p| p.ruby.is_some()) {
             s.push_str("<ruby>");
         }
-        if !seg.is_blank() {
+        if let Some(t) = seg.note {
+            notes.push(escape_line_start(escape(t)));
+            s.push_str(&format!("[^{}]", notes.len()));
+        } else if !seg.is_blank() {
             let mut close = Vec::new();
             for k in &seg.kinds {
                 let (open, end) = tags(k, html);
@@ -187,7 +195,7 @@ fn tags(k: &MarkKind, html: bool) -> (String, String) {
         MarkKind::Superscript => tag("sup"),
         MarkKind::Subscript => tag("sub"),
         // Markdown cannot express fonts. Furigana and math are written with the segments
-        MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => Default::default(),
+        MarkKind::Font(_) | MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => Default::default(),
         MarkKind::Link(url) => {
             ("[".into(), format!("](<{}>)", link_target(url)))
         }
@@ -324,6 +332,13 @@ mod tests {
         assert_eq!(p("式 $x^2$ と 5$"), "式 $x^2$ と 5\\$\n");
         assert_eq!(p("$$a|b$$"), "$$a|b$$\n");
         assert_eq!(p("<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>へ"), "<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>へ\n");
+    }
+
+    #[test]
+    fn footnotes() {
+        let (t, m) = pw_model::read_source("語<footnote>一*つ*</footnote>と<footnote>二つ</footnote>。");
+        let md = write(&doc(vec![(BlockKind::Paragraph, t.as_str(), m)]), "images");
+        assert_eq!(md, "語[^1]と[^2]。\n\n[^1]: 一\\*つ\\*\n[^2]: 二つ\n");
     }
 
     #[test]

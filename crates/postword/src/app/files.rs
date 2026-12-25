@@ -887,13 +887,14 @@ impl App {
         // discard silently)
         let math = self.math.as_ref().is_some_and(math::MathWindow::changed);
         let fonts = self.font_embed.as_ref().is_some_and(font_embed::FontEmbed::changed);
-        if self.doc_settings_changed() || math || fonts || self.ruby.as_ref().is_some_and(ruby::RubyWindow::typed) || self.picture_note.as_ref().is_some_and(super::picture::PictureNote::typed) {
+        if self.doc_settings_changed() || math || fonts || self.ruby.as_ref().is_some_and(ruby::RubyWindow::typed) || self.footnote.as_ref().is_some_and(super::footnote::FootnoteWindow::typed) || self.picture_note.as_ref().is_some_and(super::picture::PictureNote::typed) {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             return;
         }
         self.doc_settings = None;
         self.math = None;
         self.ruby = None;
+        self.close_footnote();
         self.font_embed = None;
         self.settings = None;
         self.about = None;

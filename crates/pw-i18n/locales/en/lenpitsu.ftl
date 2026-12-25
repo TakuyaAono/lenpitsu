@@ -125,7 +125,7 @@ cmd-insert-math = Add math
     .tip = Add math written in LaTeX
     .aliases = Equation|Insert Equation
 cmd-insert-footnote = Add a footnote
-    .tip = Add a footnote
+    .tip = Add a number here and write a note.
     .aliases = Insert Footnote|Footnote
 cmd-insert-ruby = Add reading aid
     .tip = Add ruby (reading aid) to the text
@@ -1176,6 +1176,17 @@ ruby-ok = Done
 ruby-remove = Remove
 ruby-select-text = Select the text to add a reading aid to.
 ruby-select-shorter = Select up to 20 characters in one paragraph.
+
+footnote-title = Add a footnote
+footnote-edit-title = Edit footnote { $n }
+footnote-field = Footnote text
+footnote-placeholder = Write the footnote
+footnote-ok = Done
+footnote-remove = Remove footnote
+footnote-removed = Footnote removed. Press Ctrl+Z to undo
+footnote-need-text = Place the cursor in text.
+footnote-in-proposal = (footnote: { $text })
+footnote-a11y = Footnote { $n }: { $text }
 
 # Pictures
 picture-files = Pictures

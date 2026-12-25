@@ -233,6 +233,12 @@ impl Document {
         &self.blocks
     }
 
+    /// Number of footnotes before block `i`. The number of a footnote is this plus its order in the
+    /// paragraph.
+    pub fn footnotes_before(&self, i: usize) -> usize {
+        self.blocks.iter().take(i).map(|b| b.footnotes().len()).sum()
+    }
+
     pub fn block(&self, id: &BlockId) -> Option<&Block> {
         self.index_of(id).map(|i| &self.blocks[i])
     }

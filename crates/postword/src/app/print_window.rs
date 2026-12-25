@@ -400,6 +400,7 @@ impl App {
     pub(super) fn open_print(&mut self, ctx: &egui::Context) {
         self.commit_ime();
         self.ruby = None;
+        self.close_footnote();
         self.picture_note = None;
         self.table_picker = None;
         self.font_picker = None;

@@ -45,11 +45,20 @@ fn fonts(name: &str) -> String {
 /// Pictures to include (original file name, data, form for docx; `None` if it cannot be shown).
 type MediaFile<'a> = (&'a str, &'a ImageData, Option<(pw_image::Format, Vec<u8>)>);
 
+/// What the text refers to.
+#[derive(Default)]
+struct Refs<'a> {
+    /// The destinations of external links.
+    links: Vec<&'a str>,
+    /// The text of footnotes (numbered from 1).
+    notes: Vec<&'a str>,
+}
+
 /// Turns a document into docx.
 pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     let mut body = String::new();
     // Targets of external links (relationship IDs start at rIdL1)
-    let mut links: Vec<&str> = Vec::new();
+    let mut refs = Refs::default();
     // The ordered list now running (definition number per depth)
     let mut open: Vec<Option<usize>> = Vec::new();
     let mut lists = BULLETS;
@@ -68,7 +77,7 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
             // put an empty paragraph between them and at the end
             let next = doc.blocks().get(r.end);
             open.clear();
-            table(&mut body, &doc.blocks()[r.clone()], doc, &mut links, page);
+            table(&mut body, &doc.blocks()[r.clone()], doc, &mut refs, page);
             if next.is_none_or(|b| b.kind().cell().is_some()) {
                 body.push_str("<w:p/>");
             }
@@ -114,7 +123,7 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
         }
-        inline(&mut body, b, &mut links, false, half_points(doc, b.kind()));
+        inline(&mut body, b, &mut refs, false, half_points(doc, b.kind()));
         body.push_str("</w:p>");
     }
 
@@ -126,7 +135,10 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     for (i, part) in ["styles", "numbering", "settings"].iter().enumerate() {
         let _ = write!(rels, "<Relationship Id=\"rId{}\" Type=\"{R_NS}/{part}\" Target=\"{part}.xml\"/>", i + 1);
     }
-    for (i, url) in links.iter().enumerate() {
+    if !refs.notes.is_empty() {
+        let _ = write!(rels, "<Relationship Id=\"rIdN\" Type=\"{R_NS}/footnotes\" Target=\"footnotes.xml\"/>");
+    }
+    for (i, url) in refs.links.iter().enumerate() {
         let _ = write!(
             rels,
             "<Relationship Id=\"rIdL{}\" Type=\"{R_NS}/hyperlink\" Target=\"{}\" TargetMode=\"External\"/>",
@@ -144,6 +156,14 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     }
     let kinds: String =
         kinds.iter().map(|f| format!("<Default Extension=\"{}\" ContentType=\"{}\"/>", f.extension(), f.media_type())).collect();
+    let (note_type, note_settings) = if refs.notes.is_empty() {
+        (String::new(), "")
+    } else {
+        (
+            format!("<Override PartName=\"/word/footnotes.xml\" ContentType=\"{CT}.footnotes+xml\"/>"),
+            "<w:footnotePr><w:footnote w:id=\"-1\"/><w:footnote w:id=\"0\"/></w:footnotePr>",
+        )
+    };
     let types = format!(
         "{HEAD}<Types xmlns=\"{PKG_NS}/content-types\">\
 <Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/>\
@@ -151,7 +171,7 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
 <Override PartName=\"/word/document.xml\" ContentType=\"{CT}.document.main+xml\"/>\
 <Override PartName=\"/word/styles.xml\" ContentType=\"{CT}.styles+xml\"/>\
 <Override PartName=\"/word/numbering.xml\" ContentType=\"{CT}.numbering+xml\"/>\
-<Override PartName=\"/word/settings.xml\" ContentType=\"{CT}.settings+xml\"/>\
+<Override PartName=\"/word/settings.xml\" ContentType=\"{CT}.settings+xml\"/>{note_type}\
 <Override PartName=\"/docProps/core.xml\" ContentType=\"application/vnd.openxmlformats-package.core-properties+xml\"/>\
 </Types>"
     );
@@ -162,7 +182,7 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     let relationships = |r: &str| format!("{HEAD}<Relationships xmlns=\"{PKG_NS}/relationships\">{r}</Relationships>");
     // Specify the layout of Word 2013 and later, so that it does not open in compatibility mode
     let settings = format!(
-        "{HEAD}<w:settings {W_NS}><w:compat><w:compatSetting w:name=\"compatibilityMode\" \
+        "{HEAD}<w:settings {W_NS}>{note_settings}<w:compat><w:compatSetting w:name=\"compatibilityMode\" \
 w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:settings>"
     );
 
@@ -181,6 +201,11 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
         z.start_file(name, options).map_err(|e| e.to_string())?;
         z.write_all(data.as_bytes()).map_err(|e| e.to_string())?;
     }
+    if !refs.notes.is_empty() {
+        let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        z.start_file("word/footnotes.xml", options).map_err(|e| e.to_string())?;
+        z.write_all(footnotes(&refs.notes).as_bytes()).map_err(|e| e.to_string())?;
+    }
     for (i, (_, _, data)) in files.iter().enumerate() {
         let Some((f, data)) = data else { continue };
         let options = SimpleFileOptions::default().compression_method(zip::CompressionMethod::Stored);
@@ -190,8 +215,29 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
 }
 
+/// The text of footnotes. The first two are the separator line and the line used when continuing on the next
+/// page.
+fn footnotes(notes: &[&str]) -> String {
+    let mut s = format!("{HEAD}<w:footnotes {W_NS}>");
+    for (id, kind, mark) in [(-1, "separator", "separator"), (0, "continuationSeparator", "continuationSeparator")] {
+        let _ = write!(s, "<w:footnote w:type=\"{kind}\" w:id=\"{id}\"><w:p><w:r><w:{mark}/></w:r></w:p></w:footnote>");
+    }
+    for (i, t) in notes.iter().enumerate() {
+        let _ = write!(
+            s,
+            "<w:footnote w:id=\"{}\"><w:p><w:pPr><w:pStyle w:val=\"FootnoteText\"/></w:pPr>\
+<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteRef/></w:r>\
+<w:r><w:t xml:space=\"preserve\"> {}</w:t></w:r></w:p></w:footnote>",
+            i + 1,
+            escape(t)
+        );
+    }
+    s.push_str("</w:footnotes>");
+    s
+}
+
 /// A table. Column widths are equal.
-fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Vec<&'a str>, page: &str) {
+fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, refs: &mut Refs<'a>, page: &str) {
     let grid = Grid::of(blocks);
     let numeric = grid.numeric_cols(blocks);
     let p = doc.page_setup();
@@ -247,7 +293,7 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, links: &mut Ve
                 if !page.is_empty() || !right.is_empty() {
                     let _ = write!(s, "<w:pPr>{page}{right}</w:pPr>");
                 }
-                inline(s, b, links, header, half_points(doc, b.kind()));
+                inline(s, b, refs, header, half_points(doc, b.kind()));
                 s.push_str("</w:p>");
             }
             if c.is_none() {
@@ -374,6 +420,14 @@ fn styles(doc: &Document) -> String {
             fonts(doc.fonts.heading.as_deref().unwrap_or(&t.output.docx_sans))
         );
     }
+    let note = (size * 4 / 5).max(2);
+    let _ = write!(
+        s,
+        "<w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\"><w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\
+<w:rPr><w:sz w:val=\"{note}\"/><w:szCs w:val=\"{note}\"/></w:rPr></w:style>\
+<w:style w:type=\"character\" w:styleId=\"FootnoteReference\"><w:name w:val=\"footnote reference\"/>\
+<w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>"
+    );
     s.push_str("</w:styles>");
     s
 }
@@ -406,7 +460,7 @@ fn numbering(last: usize, t: &Typeset) -> String {
 
 /// Text and marks. With `bold`, all of it is bold (table headings). `size` is the character size (half
 /// points).
-fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool, size: u32) {
+fn inline<'a>(s: &mut String, b: &'a Block, refs: &mut Refs<'a>, bold: bool, size: u32) {
     let segs = segments(b);
     let mut i = 0;
     while i < segs.len() {
@@ -426,9 +480,9 @@ fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool
             _ => None,
         });
         if let Some(url) = link {
-            let i = links.iter().position(|l| *l == url).unwrap_or_else(|| {
-                links.push(url);
-                links.len() - 1
+            let i = refs.links.iter().position(|l| *l == url).unwrap_or_else(|| {
+                refs.links.push(url);
+                refs.links.len() - 1
             });
             let _ = write!(s, "<w:hyperlink r:id=\"rIdL{}\">", i + 1);
         }
@@ -444,11 +498,11 @@ fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool
                     escape(rt)
                 );
                 for x in part {
-                    run(s, x, bold);
+                    run(s, x, bold, refs);
                 }
                 s.push_str("</w:rubyBase></w:ruby></w:r>");
             }
-            None => run(s, seg, bold),
+            None => run(s, seg, bold, refs),
         }
         if link.is_some() {
             s.push_str("</w:hyperlink>");
@@ -457,9 +511,15 @@ fn inline<'a>(s: &mut String, b: &'a Block, links: &mut Vec<&'a str>, bold: bool
 }
 
 /// One run of characters with the same marks.
-fn run(s: &mut String, seg: &Segment<'_>, bold: bool) {
+fn run<'a>(s: &mut String, seg: &Segment<'a>, bold: bool, refs: &mut Refs<'a>) {
     if let Some((latex, display)) = seg.math {
         s.push_str(&crate::math::omml(latex, display));
+        return;
+    }
+    if let Some(t) = seg.note {
+        refs.notes.push(t);
+        let id = refs.notes.len();
+        let _ = write!(s, "<w:r><w:rPr><w:rStyle w:val=\"FootnoteReference\"/></w:rPr><w:footnoteReference w:id=\"{id}\"/></w:r>");
         return;
     }
     if seg.is_blank() {
@@ -624,6 +684,29 @@ mod tests {
         let count = |s: &str| x.matches(s).count();
         assert_eq!((count("<w:ruby>"), count("<w:rubyBase><w:r><w:rPr><w:rFonts")), (1, 1), "{x}");
         assert_eq!((count("<m:sSup>"), count("<m:oMathPara>"), count("<m:f>"), count("\u{FFFC}")), (1, 1, 1, 0), "{x}");
+    }
+
+    #[test]
+    fn footnotes_are_real_footnotes() {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let (t, marks) = pw_model::read_source("語<footnote>一 & 二</footnote>と<footnote>三</footnote>。");
+        let b = m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks);
+        let d = Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap();
+        let mut z = zip::ZipArchive::new(std::io::Cursor::new(write(&d, "注").unwrap())).unwrap();
+        let mut part = |name: &str| {
+            let mut x = String::new();
+            z.by_name(name).unwrap().read_to_string(&mut x).unwrap();
+            let mut r = quick_xml::Reader::from_str(&x);
+            while !matches!(r.read_event().unwrap(), quick_xml::events::Event::Eof) {}
+            x
+        };
+        let body = part("word/document.xml");
+        assert_eq!(body.matches("<w:footnoteReference ").count(), 2, "{body}");
+        assert!(!body.contains('\u{FFFC}') && !body.contains("一 &"));
+        let notes = part("word/footnotes.xml");
+        assert!(notes.contains("一 &amp; 二") && notes.contains("三"), "{notes}");
+        assert!(part("[Content_Types].xml").contains("/word/footnotes.xml"));
+        assert!(part("word/_rels/document.xml.rels").contains("footnotes.xml"));
     }
 
     #[test]

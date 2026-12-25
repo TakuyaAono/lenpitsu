@@ -267,6 +267,9 @@ pub struct Canvas {
     math: Option<inline::MathFonts>,
     /// An object to edit was chosen (goes into the result of this frame).
     open: Option<OpenObject>,
+    note_removed: bool,
+    /// Keeps showing the caret even while typing elsewhere (while the small window is open).
+    hold_caret: bool,
     /// The text last copied. If the pasted text is the same, marks and math are inserted too.
     copied: Option<Copied>,
     /// The copy became text only (formatting or pictures were lost).
@@ -307,6 +310,8 @@ pub struct CanvasOutput {
     pub pasted: Option<Pasted>,
     /// The object whose edit window opens (by double-click, or Enter with math selected).
     pub open: Option<OpenObject>,
+    /// A footnote number was removed with Backspace or Delete.
+    pub note_removed: bool,
     /// Insert and overwrite were switched with the Insert key.
     pub overwrite_key: bool,
     /// An image was pasted (the pixels of the copied image).
@@ -369,6 +374,8 @@ impl Canvas {
             typeset: Typeset::of_doc(doc),
             math: None,
             open: None,
+            note_removed: false,
+            hold_caret: false,
             copied: None,
             copied_as_text: false,
             pictures: picture::Pictures::new(),
@@ -688,6 +695,7 @@ impl Canvas {
                     self.paint_bands(ui, session.doc(), rect.min.to_vec2(), vp);
                     out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
                 }
+                self.hover_note(ui, &resp, session.doc());
                 if let Some(id) = self.drop_break.take() {
                     out.changed |= self.remove_break(session, &id, now_ms);
                     ui.ctx().request_repaint();
@@ -747,6 +755,7 @@ impl Canvas {
             });
         out.focused = self.focused;
         out.open = self.open.take();
+        out.note_removed = std::mem::take(&mut self.note_removed);
         if self.focused {
             // Blinking of the caret
             ui.ctx()
@@ -889,6 +898,8 @@ impl Canvas {
         }
         let z = self.zoom;
         let comp = self.composition.clone();
+        // Number of footnotes up to here
+        let mut notes = 0;
         let mut alive = std::collections::HashSet::new();
         for b in doc.blocks() {
             alive.insert(&b.id);
@@ -899,8 +910,17 @@ impl Canvas {
             let (kind, quant_w, zoom) = (b.kind(), quant(width - block_style(b.kind()).indent * z), quant(z));
             let key = |text: String, marks| LayoutKey { text, marks, kind, width: quant_w, zoom };
             let now = self.cache.get(&b.id).map(|c| &c.key);
+            let first = notes;
+            let noted = b.footnotes().len();
+            notes += noted;
             let key = if comp.block.as_ref() == Some(&b.id) {
-                let key = key(comp.text.clone(), shift_marks(b, &comp));
+                let key = key(comp.text.clone(), numbered(shift_marks(b, &comp), first));
+                if now == Some(&key) {
+                    continue;
+                }
+                key
+            } else if noted > 0 {
+                let key = key(b.text().to_string(), numbered(b.marks().iter().cloned().collect(), first));
                 if now == Some(&key) {
                     continue;
                 }
@@ -981,7 +1001,7 @@ impl Canvas {
                     StyleProperty::FontFamily(FontFamily::Source(Cow::Owned(format!("{}, {family}", inline::quote(f))))),
                     r,
                 ),
-                MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => {}
+                MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => {}
             }
         }
         for (&i, &w) in &gaps {
@@ -1138,7 +1158,10 @@ impl Canvas {
             resp.request_focus();
         }
         let on_picture = resp.hover_pos().or(resp.interact_pointer_pos()).and_then(|p| self.picture_hit(to_content(p))).cloned();
-        if let Some(id) = on_picture.clone().filter(|_| resp.double_clicked()) {
+        let note = resp.interact_pointer_pos().filter(|_| resp.clicked() && !shift).and_then(|p| self.note_at(doc, to_content(p)));
+        if let Some((block, at, _)) = note {
+            self.open = Some(OpenObject::Footnote(block, at));
+        } else if let Some(id) = on_picture.clone().filter(|_| resp.double_clicked()) {
             self.sel = Selection::caret(Position::new(id.clone(), 0));
             self.open = Some(OpenObject::Picture(id));
         } else if resp.double_clicked()
@@ -1355,8 +1378,13 @@ impl Canvas {
             K::Home | K::End if on_picture.is_some() && !m.command => return false,
             // Do not type an indent below the picture
             K::Tab if on_picture.is_some() => return false,
-            K::Backspace => Some(edit::backspace(session, &self.sel, now_ms)),
-            K::Delete => Some(edit::delete_forward(session, &self.sel, now_ms)),
+            K::Backspace | K::Delete => {
+                let count = |s: &Session| s.doc().footnotes_before(s.doc().blocks().len());
+                let before = if self.sel.is_caret() { count(session) } else { 0 };
+                let r = if key == K::Backspace { edit::backspace(session, &self.sel, now_ms) } else { edit::delete_forward(session, &self.sel, now_ms) };
+                self.note_removed |= count(session) < before;
+                Some(r)
+            }
             K::Enter if !m.command && !m.shift && self.selected_math(doc).is_some() => {
                 self.open = self.selected_math(doc).map(|(b, at)| OpenObject::Math(b, at));
                 return false;
@@ -1463,6 +1491,11 @@ impl Canvas {
         let (s, e) = edit::ordered(doc, &self.sel);
         let one = s.block == e.block && e.offset == s.offset + 1 && doc.block(&s.block)?.math_at(s.offset).is_some();
         one.then_some((s.block, s.offset))
+    }
+
+    /// Whether to show the caret even while not typing in the text.
+    pub fn hold_caret(&mut self, on: bool) {
+        self.hold_caret = on;
     }
 
     /// Copies the selection (pasting within Lenpitsu keeps marks, math and furigana).
@@ -1717,7 +1750,7 @@ impl Canvas {
             self.caret_rect = Some(r);
             let t = ui.input(|i| i.time);
             let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(|b| b.picture().is_some());
-            if self.focused && self.picked_break.is_none() && !on_picture && (t * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(&painter, doc) {
+            if (self.focused && (t * 2.0) as i64 % 2 == 0 || self.hold_caret) && self.picked_break.is_none() && !on_picture && !self.paint_overwrite(&painter, doc) {
                 painter.rect_filled(
                     Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
                     0.0,
@@ -1832,6 +1865,17 @@ fn shift_marks(b: &pw_model::Block, comp: &Composition) -> Vec<Mark> {
         })
         .filter(|m| !m.range.is_empty())
         .collect()
+}
+
+/// Replaces the text of footnote marks with the characters of the number (`first` is the number of footnotes
+/// up to the previous paragraph). The number is put in the key used for layout, so that only the paragraphs
+/// whose numbers changed are laid out again.
+fn numbered(marks: Vec<Mark>, first: usize) -> Vec<Mark> {
+    let (notes, mut out): (Vec<Mark>, Vec<Mark>) = marks.into_iter().partition(|m| matches!(m.kind, MarkKind::Footnote(_)));
+    let mut at: Vec<usize> = notes.into_iter().flat_map(|m| m.range).collect();
+    at.sort_unstable();
+    out.extend(at.into_iter().enumerate().map(|(i, p)| Mark::new(MarkKind::Footnote((first + i + 1).to_string()), p..p + 1)));
+    out
 }
 
 /// List bullets and numbers. `counters` are the numbers per depth.

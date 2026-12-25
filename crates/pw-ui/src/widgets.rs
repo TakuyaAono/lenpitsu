@@ -698,6 +698,33 @@ pub fn text_area(ui: &mut Ui, enabled: bool, width: f32, rows: usize, text: &mut
     .inner
 }
 
+/// An input field that grows with its text from the first to the last number of lines in `rows`, and then
+/// scrolls inside its frame. Enter is not accepted. `hint` is the guidance shown when empty.
+pub fn growing_text_area(ui: &mut Ui, width: f32, rows: (usize, usize), text: &mut String, name: &str, hint: &str) -> Response {
+    let mut frame = egui::Frame::new().fill(theme::PAPER).corner_radius(theme::RADIUS).inner_margin(egui::Margin::symmetric(10, 8)).begin(ui);
+    let r = {
+        let ui = &mut frame.content_ui;
+        let inner = width - 20.0;
+        ui.set_width(inner);
+        let tall = ui.text_style_height(&egui::TextStyle::Body) * rows.1 as f32;
+        let edit = egui::TextEdit::multiline(text)
+            .return_key(None)
+            .desired_width(inner)
+            .desired_rows(rows.0)
+            .margin(egui::Margin::ZERO)
+            .frame(egui::Frame::NONE)
+            .hint_text(egui::RichText::new(hint).color(theme::DISABLED));
+        egui::ScrollArea::vertical().id_salt(name).max_height(tall).min_scrolled_height(tall).show(ui, |ui| ui.add(edit)).inner
+    };
+    frame.frame.stroke = if r.has_focus() { Stroke::new(2.0, theme::AI_BLUE) } else { Stroke::new(1.0, theme::RULE_STRONG) };
+    // The place inside does not move when the line thickness changes
+    let line = frame.frame.stroke.width as i8;
+    frame.frame.inner_margin = egui::Margin::symmetric(10 - line, 8 - line);
+    frame.end(ui);
+    ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+    r
+}
+
 /// A small framed button with only a picture (previous, next).
 pub fn step_button(ui: &mut Ui, enabled: bool, icon: Icon, name: &str) -> Response {
     let sense = if enabled { Sense::click() } else { Sense::hover() };

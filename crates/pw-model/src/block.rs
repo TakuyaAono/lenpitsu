@@ -202,12 +202,13 @@ impl Block {
         crate::Source::of(self).text
     }
 
-    /// Characters-only text for the outline and the like (math as LaTeX, furigana left out).
+    /// The text as characters only, for the list of headings and so on (math as LaTeX, without furigana and
+    /// footnotes).
     pub fn label(&self) -> String {
         if !self.text.contains(crate::OBJECT) {
             return self.text.clone();
         }
-        crate::text::graphemes(&self.text).iter().enumerate().map(|(i, g)| self.math_at(i).map_or(*g, |m| m.0)).collect()
+        crate::text::graphemes(&self.text).iter().enumerate().map(|(i, g)| self.shown_at(i, g)).collect()
     }
 
     /// The math at character `at` (LaTeX, and whether it is display math).
@@ -216,6 +217,34 @@ impl Block {
             crate::MarkKind::Math { latex, display } if m.range.contains(&at) => Some((latex.as_str(), *display)),
             _ => None,
         })
+    }
+
+    /// The character `g` at `at`, in a form shown with characters only (math as LaTeX, without footnotes).
+    pub fn shown_at<'a>(&'a self, at: usize, g: &'a str) -> &'a str {
+        if !g.starts_with(crate::OBJECT) {
+            return g;
+        }
+        self.math_at(at).map_or(if self.footnote_at(at).is_some() { "" } else { g }, |m| m.0)
+    }
+
+    /// The text of the footnote at character `at`.
+    pub fn footnote_at(&self, at: usize) -> Option<&str> {
+        self.marks.iter().find_map(|m| match &m.kind {
+            crate::MarkKind::Footnote(t) if m.range.contains(&at) => Some(t.as_str()),
+            _ => None,
+        })
+    }
+
+    /// Positions and texts of the footnotes (from the start).
+    pub fn footnotes(&self) -> Vec<(usize, &str)> {
+        let mut v: Vec<(usize, &str)> = Vec::new();
+        for m in self.marks.iter() {
+            if let crate::MarkKind::Footnote(t) = &m.kind {
+                v.extend(m.range.clone().map(|at| (at, t.as_str())));
+            }
+        }
+        v.sort_by_key(|x| x.0);
+        v
     }
 
     /// Whether the paragraph has just one formula and it is display math.

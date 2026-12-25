@@ -26,8 +26,8 @@ use crate::typeset::Typeset;
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.4.0+quote+dash",
-        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash",
+        Mode::Yokogaki => "yokogumi 0.4.0+quote+dash+notes",
+        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash+notes",
     }
 }
 
@@ -306,6 +306,9 @@ struct Composer<'a> {
     decos: Vec<Deco>,
     objects: Vec<Object>,
     images: Vec<pw_page::PageImage>,
+    /// The footnotes in order of appearance, and the form of their paragraphs.
+    notes: yk::Notes,
+    note_style: yk::ParaStyle,
 }
 
 impl Composer<'_> {
@@ -318,6 +321,34 @@ impl Composer<'_> {
             let start = out.text.len();
             if seg.ruby_start {
                 ruby_from = start;
+            }
+            if let Some(t) = seg.note {
+                let number = (self.notes.paragraphs.len() + 1).to_string();
+                out.from.push((start, seg.at));
+                out.text.push_str(&number);
+                let style = self.reg.rescue(base, '1').unwrap_or(base);
+                out.spans.push(yk::Span {
+                    range: start..out.text.len(),
+                    style: yk::TextStyle { size: base.size * SCRIPT_SCALE, ..style },
+                    shift: base.size * SUPER_RISE,
+                    tag: 0,
+                    note: Some(self.notes.paragraphs.len()),
+                });
+                let style = self.note_style.clone();
+                let other = |(at, c): (usize, char)| {
+                    self.reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0, note: None })
+                };
+                let spans = t.char_indices().filter_map(other).collect();
+                self.notes.paragraphs.push(yk::Paragraph {
+                    id: None,
+                    text: t.to_string(),
+                    spans,
+                    ruby: vec![],
+                    objects: vec![],
+                    marker: Some(number),
+                    style,
+                });
+                continue;
             }
             let mut d = Deco { size: base.size, ..Deco::default() };
             let mut shift = 0.0;
@@ -335,7 +366,7 @@ impl Composer<'_> {
                     }
                     MarkKind::Link(u) => d.link = Some(u.clone()),
                     MarkKind::Font(f) => family = Some(f.as_str()),
-                    MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => {}
+                    MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Footnote(_) | MarkKind::Tcy(_) => {}
                 }
             }
             let mut text = seg.text.replace('\n', " ");
@@ -382,7 +413,7 @@ impl Composer<'_> {
             let mut from = start;
             let mut push = |range: std::ops::Range<usize>, style, plain: bool| {
                 if !plain && !range.is_empty() {
-                    out.spans.push(yk::Span { range, style, shift, tag });
+                    out.spans.push(yk::Span { range, style, shift, tag, note: None });
                 }
             };
             let mut at = start;
@@ -635,7 +666,19 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
     };
     let marks = markers(doc.blocks(), f.typeset);
     let measure = page_spec(doc.page_setup(), body_text).measure();
-    let mut comp = Composer { fonts: f, reg, decos: Vec::new(), objects: Vec::new(), images: Vec::new() };
+    // Footnotes are 0.8 times the size of the text. The text has a hanging indent that fits the digits of the
+    // number
+    let note_size = body_size * 0.8;
+    let digits = doc.footnotes_before(doc.blocks().len()).to_string().len() as f32;
+    let note_style = yk::ParaStyle {
+        text: yk::TextStyle { size: note_size, ..body.text },
+        line_height: note_size * 1.5,
+        space_after: 0.0,
+        left_indent: note_size * (0.6 * digits + 0.5),
+        ..body.clone()
+    };
+    let notes = yk::Notes { paragraphs: Vec::new(), gap: (body_line * 0.5, body_size * 0.4) };
+    let mut comp = Composer { fonts: f, reg, decos: Vec::new(), objects: Vec::new(), images: Vec::new(), notes, note_style };
     let area = text_area(doc.page_setup(), body_text);
     let blocks = doc.blocks();
     // Per paragraph ID, a table for finding the original position from the laid-out string
@@ -706,7 +749,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
     let flow = flow(doc, paras, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = f.typeset.options();
-    let Composer { mut reg, decos, objects, images, .. } = comp;
+    let Composer { mut reg, decos, objects, images, notes, .. } = comp;
     // Page numbers are 10pt whatever the size of the body text
     let nombre = yk::ParaStyle { text: yk::TextStyle { size: 10.0, ..body.text }, line_height: 10.0, justify: false, ..body.clone() };
     let small = yk::ParaStyle { text: yk::TextStyle { size: 8.0, ..body.text }, line_height: 12.0, ..nombre.clone() };
@@ -717,7 +760,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         return;
     }
     let mut i = 0;
-    yk::layout_flow_each(&set, &flow, &spec, &opts, |p| {
+    yk::layout_notes_each(&set, &flow, &notes, &spec, &opts, |p| {
         let spots = p.spots.iter().map(|s| {
             let from = &origin[&p.block_ids[s.block]];
             let offset = source_offset(from, s.at);
@@ -733,6 +776,9 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                 stroke: Some((TABLE_RULE, 0.5)),
                 fill: c.header.then_some(TABLE_HEAD),
             });
+        }
+        if let Some((x, y, w)) = p.note_rule {
+            pg.items.push(pw_page::Item::Line { x1: x, y1: y, x2: x + w, y2: y, width: 0.5, color: pw_page::Color::BLACK });
         }
         place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
         for o in &p.objects {
@@ -768,7 +814,7 @@ fn source_offset(from: &[(usize, usize)], at: usize) -> usize {
 /// displayed. Characters missing from the font of the body text come from other fonts.
 fn hole_lines(reg: &mut Registry, name: &str, style: &yk::ParaStyle) -> Vec<yk::Paragraph> {
     let line = |text: String| {
-        let other = |(at, c): (usize, char)| reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0 });
+        let other = |(at, c): (usize, char)| reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0, note: None });
         let spans = text.char_indices().filter_map(other).collect();
         yk::Paragraph { id: None, text, spans, ruby: vec![], objects: vec![], marker: None, style: style.clone() }
     };
@@ -813,6 +859,16 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
             (first, g, picked)
         })
         .collect();
+    // The text of footnotes is placed after the main text, with one empty line between
+    let notes: Vec<(u32, gk::ParaGrid, Vec<usize>)> = gk::note_grids(doc, lines, &spec, f.typeset)
+        .into_iter()
+        .map(|(first, g)| {
+            let picked = g.cells.iter().map(|c| fonts.pick(&g, c)).collect();
+            lines = first + g.lines;
+            (first, g, picked)
+        })
+        .collect();
+    let before: Vec<usize> = doc.blocks().iter().scan(0, |n, b| Some(std::mem::replace(n, *n + b.footnotes().len()))).collect();
     let out = pw_page::Document { fonts: fonts.fonts().to_vec(), missing: fonts.missing().into(), ..head };
     if !emit(Step::Start(out)) {
         return;
@@ -851,6 +907,25 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
             }
         }
         let body = fonts.body();
+        for (first, g, picked) in &notes {
+            let mut last: Option<pw_page::Cell> = None;
+            for (cell, font) in g.cells.iter().zip(picked).filter(|(c, _)| here.contains(&(first + c.line))) {
+                let (x, y) = gk::cell_origin(&geo, first + cell.line, cell);
+                let made = fonts.cell(*font, (gk::pt(x), gk::pt(y), c), font_pt, g.char(cell), cell.tcy);
+                if let Some([x, y, w, h]) = last.and_then(|l| fonts.dash_link(&l, &made)) {
+                    pg.items.push(pw_page::Item::Rect { x, y, w, h, stroke: None, fill: Some(made.run.color) });
+                }
+                last = Some(made.clone());
+                pg.items.push(pw_page::Item::Cell(made));
+            }
+        }
+        for i in on.clone() {
+            for n in paras[i].1.note_numbers(paras[i].0, &geo).into_iter().filter(|n| here.contains(&n.line)) {
+                let size = gk::pt(n.size);
+                let text = (before[i] + n.index + 1).to_string();
+                pg.items.push(pw_page::Item::Cell(fonts.cell(body, (gk::pt(n.x), gk::pt(n.y), size), size, &text, true)));
+            }
+        }
         for (first, g, _) in &paras[on] {
             for r in g.ruby(*first, &geo).into_iter().filter(|r| here.contains(&r.line)) {
                 let size = gk::pt(r.size);
@@ -1277,5 +1352,50 @@ mod tests {
             let end = if vertical { (last.x + 1.0, last.y + last.h * 0.9) } else { (last.x + last.w + 5.0, last.y + 1.0) };
             assert_eq!(p.hit(end.0, end.1, vertical).unwrap().1, len, "{mode:?}");
         }
+    }
+
+    fn noted(sources: &[&str]) -> Document {
+        let mut maker = Document::with_id_gen(IdGen::fixed(1));
+        let make = |s: &&str| {
+            let (t, m) = pw_model::read_source(s);
+            maker.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m)
+        };
+        Document::from_blocks(sources.iter().map(make).collect(), IdGen::fixed(2)).unwrap()
+    }
+
+    /// Footnotes appear at the bottom of the page with their number in horizontal writing, and after the text
+    /// on manuscript paper.
+    #[cfg(windows)]
+    #[test]
+    fn footnotes_on_pages() {
+        let long = "吾輩は猫である。名前はまだ無い。".repeat(40);
+        let mut d = noted(&["はじめ<footnote>一つ目の注</footnote>。", &long, &long, &long, "<ruby>終<rt>おわ</rt></ruby>り<footnote>二つ目の注</footnote>"]);
+        let text = |p: &pw_page::Page| -> String {
+            let of = |i: &pw_page::Item| match i {
+                pw_page::Item::Glyphs(r) => r.glyphs.iter().map(|g| g.text.as_str()).collect(),
+                pw_page::Item::Cell(c) => c.run.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(),
+                _ => String::new(),
+            };
+            p.items.iter().map(of).collect()
+        };
+        let p = layout(&d, "T").unwrap();
+        let rules = |p: &pw_page::Page| p.items.iter().filter(|i| matches!(i, pw_page::Item::Line { .. })).count();
+        assert!(p.pages.len() >= 2);
+        assert!(text(&p.pages[0]).contains("一つ目の注") && rules(&p.pages[0]) == 1);
+        let last = p.pages.last().unwrap();
+        assert!(text(last).contains("二つ目の注") && rules(last) == 1);
+        d.mode = Mode::Genko;
+        let before = {
+            let bare = noted(&["はじめ。", &long, &long, &long, "終り"]);
+            let mut bare = bare;
+            bare.mode = Mode::Genko;
+            layout(&bare, "T").unwrap().pages.len()
+        };
+        let p = layout(&d, "T").unwrap();
+        assert!(p.pages.len() >= before);
+        // The digits of the numbers and the texts are in order
+        let all: String = p.pages.iter().map(text).collect();
+        let (one, two) = (all.find("1　一つ目の注").unwrap(), all.find("2　二つ目の注").unwrap());
+        assert!(one < two && all[..one].contains("名前はまだ無い"));
     }
 }

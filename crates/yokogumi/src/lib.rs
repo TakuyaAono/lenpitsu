@@ -21,6 +21,7 @@
 //! ([`Page`]). It does not draw or make PDF (the caller does that).
 
 mod class;
+mod notes;
 mod table;
 
 use std::collections::HashMap;
@@ -34,6 +35,7 @@ use unicode_segmentation::UnicodeSegmentation;
 
 pub use class::{Class, OBJECT, Rules};
 use class::Kind;
+pub use notes::Notes;
 pub use table::{CellBox, Table, TableCell};
 
 // ---------------------------------------------------------------------------
@@ -200,6 +202,9 @@ pub struct Span {
     /// A tag for the caller. Passed on as it is to [`GlyphRun::tag`] in the output (used for decorations that
     /// do not affect the layout, such as underlines and colors).
     pub tag: u32,
+    /// For the characters of a footnote number, the index in [`Notes::paragraphs`]. It is not separated from
+    /// the previous character, and no spacing between Japanese and Latin text is put around it.
+    pub note: Option<usize>,
 }
 
 /// Paragraph.
@@ -296,6 +301,8 @@ pub struct Page {
     pub block_ids: Vec<String>,
     /// Places of characters (without list marks and ruby).
     pub spots: Vec<Spot>,
+    /// The separator line above the footnotes (left end x, y, length).
+    pub note_rule: Option<(f32, f32, f32)>,
 }
 
 /// The place of one character on the page (for finding the character at a point pressed on screen).
@@ -384,6 +391,8 @@ struct Unit {
     /// Continuation of a Latin word that was split for being too long (the line may be broken between it and
     /// the previous unit).
     split: bool,
+    /// Attached to the previous unit (footnote numbers).
+    attached: bool,
     /// Number of the thing in the line.
     object: Option<usize>,
     /// 1em (pt, the size of Japanese text).
@@ -535,6 +544,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 ruby: Some(RubyUnit { font, size: rsize, glyphs: ruby_glyphs }),
                 base,
                 split: false,
+                attached: false,
                 object: None,
                 em: size,
                 shift,
@@ -565,6 +575,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 ruby: None,
                 base: Vec::new(),
                 split: false,
+                attached: false,
                 object: Some(oi),
                 em: size,
                 shift,
@@ -605,6 +616,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 ruby: None,
                 base: Vec::new(),
                 split: false,
+                attached: false,
                 object: None,
                 em: size,
                 shift,
@@ -714,6 +726,7 @@ fn simple_unit(bytes: Range<usize>, kind: Kind, text: &str, font: FontId, adv: f
         ruby: None,
         base: Vec::new(),
         split: false,
+        attached: false,
         object: None,
         em: size,
         shift: 0.0,
@@ -830,6 +843,16 @@ struct Glue {
 }
 
 fn glue_between(a: &Unit, b: &Unit, rules: &Rules) -> Glue {
+    if b.attached {
+        // When numbers follow each other, leaves a little space so that they do not look like one number
+        let natural = if a.attached { b.em * 0.25 } else { 0.0 };
+        return Glue { joined: true, natural, ..Glue::default() };
+    }
+    if a.attached && b.first != Class::Space {
+        // A Latin "." and the like stay attached to the number (not spread by justification either)
+        let inter_char = !matches!(b.first, Class::Latin | Class::Object);
+        return Glue { natural: b.aki_before, inter_char, ..Glue::default() };
+    }
     if b.split {
         return Glue { joined: true, ..Glue::default() };
     }
@@ -943,6 +966,9 @@ fn can_break(units: &[Unit], e: usize, strict: bool) -> bool {
         return true;
     }
     let (a, b) = (&units[e - 1], &units[e]);
+    if b.attached {
+        return false;
+    }
     if a.first == Class::Space || b.first == Class::Space {
         return true;
     }
@@ -1210,7 +1236,12 @@ fn push_glyphs(runs: &mut Vec<GlyphRun>, u: &Unit, glyphs: &[ShapedGlyph], x: f3
 
 /// Lays out one paragraph, divided into lines. `measure` is the line length (pt, without the indent).
 pub fn layout_paragraph(fonts: &FontSet, para: &Paragraph, measure: f32, opts: &Options) -> Vec<Line> {
-    let units = build_units(fonts, para, opts, 0..para.text.len(), true);
+    let mut units = build_units(fonts, para, opts, 0..para.text.len(), true);
+    for s in para.spans.iter().filter(|s| s.note.is_some()) {
+        if let Some(u) = units.iter_mut().find(|u| u.bytes.start == s.range.start) {
+            u.attached = true;
+        }
+    }
     if let Some(p) = split_ruby(para, &units, measure) {
         return layout_paragraph(fonts, &p, measure, opts);
     }
@@ -1373,7 +1404,13 @@ pub fn layout_flow(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Optio
 
 /// Lays out like [`layout_flow`] and passes pages one at a time as they are finished. Stops when `emit`
 /// returns false.
-pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Options, mut emit: impl FnMut(Page) -> bool) {
+pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &Options, emit: impl FnMut(Page) -> bool) {
+    layout_notes_each(fonts, flow, &Notes::default(), page, opts, emit);
+}
+
+/// Lays out in the same way as [`layout_flow_each`], and places footnotes at the bottom of the page that has
+/// their number ([`Span::note`]).
+pub fn layout_notes_each(fonts: &FontSet, flow: &[Flow], notes: &Notes, page: &PageSpec, opts: &Options, mut emit: impl FnMut(Page) -> bool) {
     // A heading is placed by looking at the height of the next thing, so proceed while laying out one ahead
     let mut blocks = flow
         .iter()
@@ -1386,8 +1423,8 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
         })
         .peekable();
     let bottom = page.height - page.margin_bottom;
-    let new_page = || Page { width: page.width, height: page.height, ..Page::default() };
-    let mut pages = vec![new_page()];
+    let mut foot = notes::Foot::new(fonts, notes, page, opts);
+    let mut pages = vec![foot.first_page()];
     let mut y = page.margin_top;
     let mut at_top = true;
     while let Some(built) = blocks.next() {
@@ -1400,7 +1437,7 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
         let (p, lines) = match &built {
             Built::Lines(p, lines) => (*p, lines),
             Built::PageBreak => {
-                pages.push(new_page());
+                foot.turn(&mut pages);
                 y = page.margin_top;
                 at_top = true;
                 continue;
@@ -1410,7 +1447,7 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
                     y += t.space_before;
                 }
                 let area = (page.margin_top, bottom);
-                y = sheet.paginate(fonts, opts, page.margin_left, y, area, at_top, &mut pages, new_page);
+                y = sheet.paginate(fonts, opts, page.margin_left, y, area, at_top, &mut pages, &mut foot);
                 y += t.space_after;
                 at_top = false;
                 continue;
@@ -1432,8 +1469,13 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
                     Some(Built::Table(t, s)) => st.space_after + t.space_before + s.first_height(),
                     Some(Built::PageBreak) | None => 0.0,
                 };
-                if y + h > bottom {
-                    pages.push(new_page());
+                // So that the footnotes of a heading and of the next line fit on the same page too
+                let mut with = notes::refs(p, lines);
+                if let Some(Built::Lines(np, nl)) = blocks.peek() {
+                    with.extend(notes::refs(np, &nl[..nl.len().min(2)]));
+                }
+                if y + h > bottom - foot.grown(&with) {
+                    foot.turn(&mut pages);
                     y = page.margin_top;
                     at_top = true;
                 }
@@ -1444,12 +1486,14 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
             let measure = page.measure() - st.left_indent;
             let x0 = if st.center { x0 + ((measure - line.width) / 2.0).max(0.0) } else { x0 };
             let mut placed = place_line(fonts, line, st, opts, x0, y, at_top);
-            if y + placed.height > bottom + 0.01 && !at_top {
-                pages.push(new_page());
+            let here = notes::refs(p, std::slice::from_ref(line));
+            if y + placed.height > bottom - foot.wanted(&here, placed.height) + 0.01 && !at_top {
+                foot.turn(&mut pages);
                 y = page.margin_top;
                 at_top = true;
                 placed = place_line(fonts, line, st, opts, x0, y, at_top);
             }
+            foot.add(&here, bottom - y - placed.height);
             let pg = pages.last_mut().expect("page");
             if let Some(id) = &p.id
                 && pg.block_ids.last() != Some(id)
@@ -1472,6 +1516,7 @@ pub fn layout_flow_each(fonts: &FontSet, flow: &[Flow], page: &PageSpec, opts: &
         }
         y += st.space_after;
     }
+    foot.finish(&mut pages);
     for p in pages {
         if !emit(p) {
             return;

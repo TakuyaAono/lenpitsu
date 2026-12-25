@@ -4,6 +4,7 @@
 //! preferably at row boundaries (where no merged cell is crossed), and between lines of text only when one
 //! row is taller than a page. Heading rows are repeated on the following pages.
 
+use crate::notes::Foot;
 use crate::{FontSet, Options, Page, Paragraph, PlacedLine, layout_paragraph, place_line};
 
 /// One cell of a table.
@@ -166,7 +167,7 @@ impl Sheet<'_> {
         (top, bottom): (f32, f32),
         mut at_top: bool,
         pages: &mut Vec<Page>,
-        new_page: impl Fn() -> Page,
+        foot: &mut Foot,
     ) -> f32 {
         let mut from = 0.0;
         // Repeat the heading on the following pages only if it is lower than half a page
@@ -177,18 +178,32 @@ impl Sheet<'_> {
             let repeat = if from > 0.0 { head } else { 0.0 };
             let gap = if inside { self.pad } else { 0.0 };
             let room = bottom - y - repeat - gap;
-            let cut = match self.row_cut(from, room) {
+            // The height of the footnotes changes with where the table is split, so lower it until it fits
+            let fits = |cut: f32| cut - from <= room - foot.grown(&self.notes(from, cut)) + 0.01;
+            let mut rows = self.row_cut(from, room);
+            while let Some(c) = rows.filter(|c| !fits(*c)) {
+                rows = self.row_cut(from, c - from - 0.02).filter(|n| *n < c - 0.005);
+            }
+            let cut = match rows {
                 Some(c) => c,
                 None if !at_top => {
                     // Whether starting at the top of the next page avoids cutting in the middle of a row; if
                     // not, at least start from the top
-                    pages.push(new_page());
+                    foot.turn(pages);
                     y = top;
                     at_top = true;
                     continue;
                 }
-                None => self.line_cut(from, room - self.pad).min(self.height),
+                None => {
+                    let inner = room - self.pad;
+                    let cut = self.line_cut(from, inner).min(self.height);
+                    // If the footnotes do not fit, splits that much earlier (the place for footnotes is up to
+                    // two thirds of the page)
+                    let need = foot.grown(&self.notes(from, cut)).min(foot.limit());
+                    if need > 0.0 && cut - from > inner - need { self.line_cut(from, inner - need).min(self.height) } else { cut }
+                }
             };
+            foot.add(&self.notes(from, cut), room - (cut - from));
             let pg = pages.last_mut().expect("ページ");
             if repeat > 0.0 {
                 self.put(fonts, opts, pg, x0, y, 0.0, repeat, 0.0);
@@ -208,12 +223,18 @@ impl Sheet<'_> {
             inside = split;
             at_top = false;
             if from < self.height - 0.01 {
-                pages.push(new_page());
+                foot.turn(pages);
                 y = top;
                 at_top = true;
             }
         }
         y
+    }
+
+    /// The footnote numbers in the part `from` to `to` of a table.
+    fn notes(&self, from: f32, to: f32) -> Vec<usize> {
+        let on = self.lines.iter().filter(|l| l.top >= from - 0.01 && l.top < to - 0.01);
+        on.flat_map(|l| crate::notes::refs(l.para, std::slice::from_ref(&l.line))).collect()
     }
 
     /// Places the part `from` to `to` of the table at `y` of the page. `gap` is the margin added above the
@@ -308,7 +329,10 @@ mod tests {
 
     fn run(s: &Sheet, y: f32) -> (Boxes, f32) {
         let mut pages = vec![Page::default()];
-        let end = s.paginate(&FontSet::default(), &Options::default(), 0.0, y, (0.0, 100.0), y == 0.0, &mut pages, Page::default);
+        let (fonts, opts, notes) = (FontSet::default(), Options::default(), crate::Notes::default());
+        let page = crate::PageSpec { width: 100.0, height: 100.0, margin_top: 0.0, margin_bottom: 0.0, margin_left: 0.0, margin_right: 0.0 };
+        let mut foot = Foot::new(&fonts, &notes, &page, &opts);
+        let end = s.paginate(&fonts, &opts, 0.0, y, (0.0, 100.0), y == 0.0, &mut pages, &mut foot);
         (pages.iter().map(|p| p.cells.iter().map(|b| (b.y, b.height, b.header)).collect()).collect(), end)
     }
 

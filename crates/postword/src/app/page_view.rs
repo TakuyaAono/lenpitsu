@@ -1093,6 +1093,7 @@ impl App {
         }
         self.commit_ime();
         self.ruby = None;
+        self.close_footnote();
         self.picture_note = None;
         self.table_picker = None;
         self.font_picker = None;

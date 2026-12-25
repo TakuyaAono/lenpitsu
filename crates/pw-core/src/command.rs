@@ -180,7 +180,7 @@ cmds! {
     INSERT_TABLE = "insert.table", None;
     INSERT_IMAGE = "insert.image", None;
     INSERT_MATH = "insert.math", Some(Shortcut { ctrl: false, shift: true, alt: true, key: Key::Equals });
-    INSERT_FOOTNOTE = "insert.footnote", None;
+    INSERT_FOOTNOTE = "insert.footnote", Some(Shortcut { ctrl: true, shift: false, alt: true, key: Key::Letter('F') });
     INSERT_RUBY = "insert.ruby", None;
     INSERT_TCY = "insert.tcy", None;
     PAGE_BREAK = "insert.page_break", Some(Shortcut { ctrl: true, shift: false, alt: false, key: Key::Enter });

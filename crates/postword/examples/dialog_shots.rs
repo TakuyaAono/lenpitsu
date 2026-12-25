@@ -462,6 +462,89 @@ fn ruby_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// The small footnote window, the numbers, an AI proposal, manuscript paper, and pages.
+fn footnote_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::command::ids;
+    let (body, note) = match lang {
+        "ja" => ("吾輩は猫である。名前<footnote>人に付けられた呼び名。</footnote>はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で泣いていた事だけは記憶している。", "夏目漱石の小説の書き出し。"),
+        "en" => ("Call me Ishmael<footnote>The narrator.</footnote>. Some years ago, never mind how long precisely, I thought I would sail about a little and see the watery part of the world.", "The opening of Moby-Dick."),
+        _ => ("学而时习之<footnote>出自《论语》。</footnote>，不亦说乎？有朋自远方来，不亦乐乎？人不知而不愠，不亦君子乎？", "《论语》的开头。"),
+    };
+    // Name, paragraph counted from the end of the text, where to select, text to type, screen size, whether
+    // manuscript paper
+    let long = note.repeat(14);
+    let cases: &[(&str, usize, &str, Option<(f32, f32)>, bool)] = &[
+        ("", 5, note, None, false),
+        ("-edit", 11, "", None, false),
+        ("-long", 5, &long, None, false),
+        ("-small", 5, note, Some((640.0, 400.0)), false),
+        ("-end", usize::MAX, note, Some((640.0, 400.0)), false),
+        ("-genko", 5, note, None, true),
+        ("-pages", 0, "", None, false),
+        ("-pages-genko", 0, "", None, true),
+        ("-proposal", 0, "", None, false),
+    ];
+    for (name, at, typed, size, genko) in cases {
+        let mut m = pw_model::Document::with_id_gen(pw_model::IdGen::fixed(1));
+        let (t, marks) = pw_model::read_source(body);
+        let n = if *at == usize::MAX { 9 } else { 2 };
+        let blocks: Vec<_> = (0..n).map(|_| m.new_block(pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), &t).with_marks(marks.clone())).collect();
+        let mut doc = pw_model::Document::from_blocks(blocks, pw_model::IdGen::fixed(2)).unwrap();
+        if *genko {
+            doc.mode = pw_model::Mode::Genko;
+        }
+        let mut app = App::new(doc, None);
+        app.set_autosave_root(None);
+        let mut h = harness(app, scale);
+        if let Some((x, y)) = size {
+            h.set_size(Vec2::new(*x, *y));
+        }
+        let ctx = h.ctx.clone();
+        h.run_steps(3);
+        let doc = h.state().session().doc().clone();
+        let b = if *at == usize::MAX { doc.blocks().last().unwrap() } else { &doc.blocks()[0] };
+        let note = b.footnotes()[0].0;
+        let p = pw_model::Position::new(b.id.clone(), if *name == "-edit" { note + 1 } else { (*at).min(b.len()) });
+        h.state_mut().canvas_mut().set_selection(&doc, pw_model::Selection::caret(p));
+        h.run_steps(8);
+        match *name {
+            "-pages" | "-pages-genko" => {
+                h.state_mut().run(ids::VIEW_PAGE, &ctx);
+                h.run_steps(3);
+                // When narrow, it becomes a button without text
+                if let Some(b) = h.query_by_label(&pw_i18n::tr("page-view-whole")) {
+                    b.click();
+                }
+                for _ in 0..40 {
+                    h.run_steps(2);
+                    std::thread::sleep(std::time::Duration::from_millis(50));
+                }
+            }
+            "-proposal" => {
+                let id = doc.blocks()[0].id.clone();
+                let text = body.replacen("</footnote>", "!!</footnote>", 1) + "<footnote>ABC</footnote>";
+                let (session, ai) = h.state_mut().session_and_ai();
+                let rev = session.doc().rev();
+                ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![Edit::block(id, EditKind::Replace, text)], "", "", 0).expect("提案");
+                h.run_steps(5);
+            }
+            _ => {
+                h.state_mut().run(ids::INSERT_FOOTNOTE, &ctx);
+                h.run_steps(5);
+                if !typed.is_empty() {
+                    h.event(egui::Event::Text(typed.to_string()));
+                }
+                h.run_steps(5);
+                if *name == "-long" {
+                    h.event(egui::Event::Text("!".into()));
+                    h.run_steps(5);
+                }
+            }
+        }
+        save(&mut h, dir, &format!("{lang}-footnote{name}{suffix}.png"));
+    }
+}
+
 /// A sample picture (sky, mountains and sun).
 fn landscape(w: u32, h: u32) -> Vec<u8> {
     let color = |x: u32, y: u32| -> [u8; 4] {
@@ -1519,6 +1602,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("ruby") {
                 ruby_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("footnote") {
+                footnote_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("picture") {
                 picture_shots(&dir, lang, scale, suffix);
             }
@@ -1554,7 +1640,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if matches!(only.as_deref(), Some("about" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

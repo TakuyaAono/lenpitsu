@@ -7,6 +7,7 @@
 - The language of the document is now passed to the font when choosing glyph shapes (`Rules::language`)
 - In fonts that leave a gap between the lines of a two-character dash, the two are moved together with the Japanese rules too (the width does not change)
 - In fonts where ’ has a full-width glyph, the space around ’ in English words is tightened
+- Footnotes can be laid out (`layout_notes_each`, `Notes`, `Span::note`, `Page::note_rule`)
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
 
 ## 0.3.1 (unreleased)

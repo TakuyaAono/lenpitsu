@@ -173,7 +173,9 @@ pub struct EditParam {
     /// pictures cannot be added, swapped, resized or deleted by the AI.
     /// Formulas: `$LaTeX$` inside a sentence, `$$LaTeX$$` alone on a line for a formula on its own line. Write `\$` for a literal
     /// dollar sign that would otherwise start a formula. Readings (furigana): `<ruby>図書館<rt>としょかん</rt></ruby>`.
-    /// Keep the formulas and readings that read_range returned unless you mean to change them. No markup for bold etc.
+    /// Footnotes: `<footnote>note text</footnote>` right after the word it belongs to (plain text, one line, not empty, not nested;
+    /// write `&lt;` for a literal `<` in the note). Numbers are added automatically, so do not write them.
+    /// Keep the formulas, readings and footnotes that read_range returned unless you mean to change them. No markup for bold etc.
     #[serde(default)]
     pub text: String,
     /// Page breaks. A block marked <page-break> after its [ID] starts on a new page. With op `page_break`, true adds a page break before

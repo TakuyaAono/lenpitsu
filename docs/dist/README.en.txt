@@ -27,8 +27,8 @@ No warranty
 
 What it does not do yet
 -----------------------
-Footnotes, table of contents, columns, and changing themes or styles are
-not available yet. Their buttons are gray, and pointing at one tells you so.
+Table of contents, columns, and changing themes or styles are not
+available yet. Their buttons are gray, and pointing at one tells you so.
 Manuscript paper does not show text formatting, and shows tables, math and pictures as
 text only.
 

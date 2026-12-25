@@ -45,6 +45,8 @@ const TAG: Color32 = Color32::from_rgb(0x5C, 0x58, 0x50);
 const CLAUSE: Color32 = Color32::from_rgb(0xC9, 0xD3, 0xF5);
 /// Background of characters that an AI proposal deletes.
 const STRIKE: Color32 = Color32::from_rgb(0xFB, 0xE6, 0xE3);
+/// The text of the footnotes shown after the text (in light ink).
+const NOTE_INK: Color32 = Color32::from_rgb(0x75, 0x70, 0x67);
 const CLAUSE_SOFT: Color32 = Color32::from_rgb(0xEE, 0xF1, 0xFB);
 
 /// A paragraph that has been laid out.
@@ -109,6 +111,10 @@ pub(super) struct Sheets {
     /// Height (cells) kept while pressing ← and →.
     goal: Option<u16>,
     fonts: Option<Fonts>,
+    /// The footnotes placed after the text (first line, what was laid out, font of each character), with
+    /// their text and the number of lines of the main text.
+    notes: Vec<(u32, ParaGrid, Option<Vec<usize>>)>,
+    notes_for: (Vec<String>, u32),
     /// The card of the open proposal.
     card: Option<(String, usize)>,
     /// Number of the proposal to open after accepting or rejecting (from 0. If there is none, closes).
@@ -137,6 +143,8 @@ impl Sheets {
             at_end: false,
             goal: None,
             fonts: None,
+            notes: Vec::new(),
+            notes_for: Default::default(),
             card: None,
             next_card: None,
             placed: false,
@@ -170,7 +178,8 @@ impl Sheets {
     }
 
     fn count(&self) -> u32 {
-        self.total().div_ceil(self.per_sheet()).max(1)
+        let end = self.notes.last().map_or(self.total(), |n| n.0 + n.1.lines);
+        end.div_ceil(self.per_sheet()).max(1)
     }
 
     fn paper(&self) -> Vec2 {
@@ -296,6 +305,9 @@ impl Canvas {
         for p in self.sheets.paras.values_mut() {
             p.fonts = None;
         }
+        for n in &mut self.sheets.notes {
+            n.2 = None;
+        }
         self.sheets.fonts.is_some()
     }
 
@@ -310,6 +322,8 @@ impl Canvas {
             s.spec = gk::grid_spec(setup.1, self.typeset);
             s.geo = gk::geometry(setup.0, setup.1);
             s.paras.clear();
+            s.notes_for = Default::default();
+            s.notes.clear();
         }
         s.rev = doc.rev();
         s.avail = avail;
@@ -355,6 +369,12 @@ impl Canvas {
             s.filled += s.paras[&b.id].grid.lines;
         }
         s.rows.push(row);
+        let notes: Vec<&str> = doc.blocks().iter().flat_map(Block::footnotes).map(|n| n.1).collect();
+        if s.notes_for.1 != row || !s.notes_for.0.iter().eq(&notes) {
+            s.notes = gk::note_grids(doc, row, &s.spec, self.typeset).into_iter().map(|(first, g)| (first, g, None)).collect();
+            s.notes_for = (notes.into_iter().map(String::from).collect(), row);
+        }
+        s.filled += s.notes.iter().map(|n| n.1.lines).sum::<u32>();
         if s.paras.len() != doc.blocks().len() {
             let alive: std::collections::HashSet<&BlockId> = doc.blocks().iter().map(|b| &b.id).collect();
             s.paras.retain(|k, _| alive.contains(k));
@@ -705,6 +725,36 @@ impl Canvas {
         self.para(doc, id).map(|(_, first, p)| self.sheets.runs(first, p, r)).unwrap_or_default()
     }
 
+    /// Rectangle of a footnote number (in text coordinates).
+    fn note_rect(&self, n: &gk::NoteNumber) -> Rect {
+        let s = &self.sheets;
+        let at = s.sheet(n.line / s.per_sheet()).min + vec2(n.x as f32, n.y as f32) * s.scale;
+        Rect::from_min_size(at, Vec2::splat(n.size as f32 * s.scale))
+    }
+
+    /// The footnote under a point (its number in the text, or its text after the main text).
+    pub(super) fn genko_note(&self, doc: &Document, p: Pos2) -> Option<(BlockId, usize, Rect)> {
+        let s = &self.sheets;
+        let sheet = s.sheet_at(p.y);
+        for i in s.blocks_on(sheet..sheet + 1) {
+            let b = doc.blocks().get(i)?;
+            let para = s.paras.get(&b.id)?;
+            for n in para.grid.note_numbers(s.rows[i], &s.geo) {
+                let r = self.note_rect(&n);
+                if r.expand(((inline::NOTE_HIT - r.width()) / 2.0).max(0.0)).contains(p) {
+                    return Some((b.id.clone(), n.offset, r));
+                }
+            }
+        }
+        let hit = s.notes.iter().enumerate().find_map(|(i, (first, g, _))| {
+            let r = g.cells.iter().map(|c| s.cell_rect(*first, c)).find(|r| r.expand2(vec2(s.cell() * 0.2, 0.0)).contains(p))?;
+            Some((i, r))
+        });
+        let (i, r) = hit?;
+        let all = doc.blocks().iter().flat_map(|b| b.footnotes().into_iter().map(move |n| (&b.id, n.0)));
+        all.into_iter().nth(i).map(|(id, at)| (id.clone(), at, r))
+    }
+
     /// The thing under a point that is edited in a window.
     pub(super) fn genko_object(&self, doc: &Document, p: Pos2) -> Option<OpenObject> {
         let s = &self.sheets;
@@ -934,7 +984,7 @@ impl Canvas {
         let Some(r) = self.genko_caret(doc, &focus) else { return };
         let r = r.translate(o);
         self.caret_rect = Some(r);
-        if self.focused && self.picked_break.is_none() && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 && !self.paint_overwrite(painter, doc) {
+        if (self.focused && (ui.input(|i| i.time) * 2.0) as i64 % 2 == 0 || self.hold_caret) && self.picked_break.is_none() && !self.paint_overwrite(painter, doc) {
             painter.rect_filled(r, 0.0, INK);
         }
     }
@@ -988,6 +1038,12 @@ impl Canvas {
             }
             made
         };
+        // Colors the selected number
+        let (from, to) = edit::ordered(doc, &self.sel);
+        let ends = (doc.index_of(&from.block).unwrap_or(0), doc.index_of(&to.block).unwrap_or(0));
+        let held = |id: &BlockId, at: usize| {
+            doc.index_of(id).is_some_and(|i| (ends.0, from.offset) <= (i, at) && (i, at) < (ends.1, to.offset))
+        };
         let mut tags = Vec::new();
         let mut links: Vec<[f32; 4]> = Vec::new();
         let mut table = blocks.start.checked_sub(1).and_then(|i| doc.blocks()[i].kind().cell()).map(|c| c.table);
@@ -1013,6 +1069,17 @@ impl Canvas {
                 let side = r.size as f32 * s.scale;
                 put(&mut fonts, body, Rect::from_min_size(at, Vec2::splat(side)).translate(o), side, r.text, false, INK);
             }
+            let numbers = para.grid.note_numbers(first, &s.geo);
+            let before = if numbers.is_empty() { 0 } else { doc.footnotes_before(i) };
+            for n in numbers.into_iter().filter(|n| rows.contains(&n.line)) {
+                let r = self.note_rect(&n).translate(o);
+                if held(&b.id, n.offset) {
+                    painter.rect_filled(r, 0.0, SELECTION);
+                }
+                let struck = self.suggestions.iter().any(|s| s.block == b.id && s.strike.iter().any(|r| r.contains(&n.offset)));
+                let color = if struck { DELETE_RED } else { inline::NOTE_COLOR };
+                put(&mut fonts, body, r, r.width(), &(before + n.index + 1).to_string(), true, color);
+            }
             let cell = b.kind().cell().map(|c| c.table);
             let tag = if b.picture().is_some() {
                 if para.grid.cells.len() == para.typed().1 && para.typed().1 == 0 {
@@ -1037,9 +1104,31 @@ impl Canvas {
             }
             self.sheets.paras.insert(b.id.clone(), para);
         }
+        // The text of footnotes. It cannot be typed in here, so it is shown in light ink
+        let mut notes = std::mem::take(&mut self.sheets.notes);
+        let mut pale: Vec<[f32; 4]> = Vec::new();
+        for (first, g, picked) in &mut notes {
+            if *first >= rows.end || *first + g.lines <= rows.start {
+                continue;
+            }
+            let picked = picked.get_or_insert_with(|| g.cells.iter().map(|c| fonts.grid.pick(g, c)).collect());
+            let s = &self.sheets;
+            let mut last: Option<pw_page::Cell> = None;
+            for (c, font) in g.cells.iter().zip(picked.iter()).filter(|(c, _)| rows.contains(&(*first + c.line))) {
+                let r = s.cell_rect(*first, c);
+                if r.bottom() > vp.top() - 20.0 && r.top() < vp.bottom() + 20.0 {
+                    let made = put(&mut fonts, *font, r.translate(o), s.cell() * 0.8, g.char(c), c.tcy, NOTE_INK);
+                    pale.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)));
+                    last = Some(made);
+                }
+            }
+        }
+        self.sheets.notes = notes;
         painter.add(egui::Shape::mesh(mesh));
-        for [x, y, w, h] in links {
-            painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, INK);
+        for (links, color) in [(links, INK), (pale, NOTE_INK)] {
+            for [x, y, w, h] in links {
+                painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
+            }
         }
         for (at, t) in tags {
             let g = self.tag_text(ui, t, TAG, 0.0);
@@ -1080,7 +1169,12 @@ impl Canvas {
                 if let Some(p) = picture {
                     words.push(if p.alt.is_empty() || p.decorative { pw_i18n::tr("picture-spoken-none") } else { pw_i18n::t!("picture-spoken", alt = p.alt.as_str()) });
                 }
-                words.extend((*from..to).map(|k| para.block.math_at(k).map_or_else(|| chars[k].to_string(), |m| format!(" {} ", m.0))));
+                let notes = para.block.footnotes();
+                let before = if notes.is_empty() { 0 } else { doc.footnotes_before(i) };
+                words.extend((*from..to).map(|k| match notes.iter().position(|n| n.0 == k) {
+                    Some(n) => format!(" {} ", pw_i18n::t!("footnote-a11y", n = before + n + 1, text = notes[n].1)),
+                    None => para.block.math_at(k).map_or_else(|| chars[k].to_string(), |m| format!(" {} ", m.0)),
+                }));
                 // The length of a character is up to 255 bytes
                 for w in &mut words {
                     w.truncate(w.floor_char_boundary(255));

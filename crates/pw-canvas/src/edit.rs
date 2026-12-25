@@ -119,6 +119,8 @@ fn plain_part(b: &Block, from: usize, to: usize) -> String {
         match b.math_at(from + k) {
             Some((latex, true)) => out.push_str(&format!("$${latex}$$")),
             Some((latex, false)) => out.push_str(&format!("${latex}$")),
+            // Text passed to other software does not include footnote numbers
+            None if b.footnote_at(from + k).is_some() => {}
             None => out.push_str(g),
         }
     }
@@ -940,6 +942,61 @@ pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display:
         lines.push(line(String::new(), Vec::new()));
     }
     insert_lines(session, sel, lines, Coalesce::Never, now_ms)
+}
+
+/// Where to add a footnote, or the footnote to edit (true to edit). Right after a number, or with only one
+/// number selected, it is that footnote. Selected characters are not deleted, and the footnote goes after
+/// them. In the middle of furigana or characters set side by side, it goes after that group. Footnotes cannot
+/// be added to pictures or display math.
+pub fn footnote_place(doc: &Document, sel: &Selection) -> Option<(Position, bool)> {
+    let (s, e) = ordered(doc, sel);
+    let b = doc.block(&e.block)?;
+    if b.picture().is_some() || b.display_math().is_some() {
+        return None;
+    }
+    if let Some(at) = e.offset.checked_sub(1)
+        && b.footnote_at(at).is_some()
+        && (sel.is_caret() || s == Position::new(b.id.clone(), at))
+    {
+        return Some((Position::new(b.id.clone(), at), true));
+    }
+    let tcy = b.tcy_ranges();
+    let rubies = b.marks().iter().filter(|m| is_ruby(m)).map(|m| m.range.clone());
+    let whole: Vec<_> = rubies.chain(tcy).collect();
+    let mut at = e.offset;
+    while let Some(r) = whole.iter().find(|r| r.start < at && at < r.end) {
+        at = r.end;
+    }
+    Some((Position::new(b.id.clone(), at), false))
+}
+
+/// Adds a footnote. The caret is placed right after the number.
+pub fn insert_footnote(session: &mut Session, sel: &Selection, at: &Position, text: &str, now_ms: u64) -> Result<Selection, ModelError> {
+    let kind = MarkKind::footnote(text);
+    if kind == MarkKind::Footnote(String::new()) {
+        return Ok(sel.clone());
+    }
+    let op = Op::InsertText { block: at.block.clone(), at: at.offset, text: pw_model::OBJECT.to_string(), marks: vec![Mark::new(kind, 0..1)] };
+    let after = Selection::caret(Position::new(at.block.clone(), at.offset + 1));
+    commit(session, sel, vec![op], after, Coalesce::Never, now_ms)
+}
+
+/// Edits the text of a footnote (`None` removes it together with its number).
+pub fn set_footnote(session: &mut Session, sel: &Selection, at: &Position, text: Option<&str>, now_ms: u64) -> Result<Selection, ModelError> {
+    let doc = session.doc();
+    let Some(old) = doc.block(&at.block).and_then(|b| b.footnote_at(at.offset)) else { return Ok(sel.clone()) };
+    let r = at.offset..at.offset + 1;
+    let Some(text) = text else {
+        let op = doc.delete_text_op(&at.block, r)?;
+        return commit(session, sel, vec![op], Selection::caret(at.clone()), Coalesce::Never, now_ms);
+    };
+    let (old, new) = (MarkKind::Footnote(old.to_string()), MarkKind::footnote(text));
+    let after = Selection::caret(Position::new(at.block.clone(), at.offset + 1));
+    if new == MarkKind::Footnote(String::new()) || new == old {
+        return Ok(after);
+    }
+    let ops = vec![doc.set_mark_op(&at.block, r.clone(), old, false)?, doc.set_mark_op(&at.block, r, new, true)?];
+    commit(session, sel, ops, after, Coalesce::Never, now_ms)
 }
 
 /// Changes the font of the selected characters (`None` clears the per-character font).

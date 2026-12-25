@@ -50,6 +50,8 @@ pub enum OpenObject {
     Ruby(pw_model::BlockId, Range<usize>),
     /// Description of a picture.
     Picture(pw_model::BlockId),
+    /// A footnote (paragraph and character position).
+    Footnote(pw_model::BlockId, usize),
 }
 
 /// The font that draws math glyphs.
@@ -76,7 +78,16 @@ pub(super) enum Object {
     Math(MathBox),
     /// Math that cannot be typeset (the LaTeX is shown as is).
     Raw(Box<Layout<Color32>>),
+    /// The number of a footnote, and how far it is raised.
+    Note(Box<Layout<Color32>>, f32),
 }
+
+/// Size of footnote numbers (relative to the text), how far they are raised, their color, and the width that
+/// can be clicked.
+const NOTE: f32 = 0.65;
+const NOTE_RISE: f32 = 0.36;
+pub(super) const NOTE_COLOR: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
+pub(super) const NOTE_HIT: f32 = 12.0;
 
 impl Object {
     fn size(&self) -> (f32, f32, f32) {
@@ -85,6 +96,10 @@ impl Object {
             Object::Raw(l) => {
                 let base = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
                 (l.width(), base, l.height() - base)
+            }
+            Object::Note(l, rise) => {
+                let base = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
+                (l.width() + rise * 0.12, base + rise, 0.0)
             }
         }
     }
@@ -168,6 +183,17 @@ impl Canvas {
                 continue;
             }
             let at = text::byte_offset(&key.text, i).expect("字の位置");
+            // The number is in the key used for layout
+            let number = key.marks.iter().find_map(|m| match &m.kind {
+                MarkKind::Footnote(n) if m.range.contains(&i) => Some(n.clone()),
+                _ => None,
+            });
+            if let Some(n) = number {
+                let family = self.family(key.kind);
+                let l = self.small_layout_weight(&n, &family, size * NOTE, NOTE_COLOR, 600.0);
+                out.push((at, Object::Note(Box::new(l), size * NOTE_RISE)));
+                continue;
+            }
             let Some((latex, display)) = key.marks.iter().find_map(|m| match &m.kind {
                 MarkKind::Math { latex, display } if m.range.contains(&i) => Some((latex.clone(), *display)),
                 _ => None,
@@ -188,10 +214,15 @@ impl Canvas {
     }
 
     fn small_layout(&mut self, t: &str, family: &str, size: f32, color: Color32) -> Layout<Color32> {
+        self.small_layout_weight(t, family, size, color, 400.0)
+    }
+
+    fn small_layout_weight(&mut self, t: &str, family: &str, size: f32, color: Color32, weight: f32) -> Layout<Color32> {
         let mut b = self.lcx.ranged_builder(&mut self.fcx, t, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(family))));
         b.push_default(locale(self.typeset));
         b.push_default(StyleProperty::FontSize(size));
+        b.push_default(StyleProperty::FontWeight(parley::FontWeight::new(weight)));
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(1.0)));
         b.push_default(StyleProperty::Brush(color));
         let mut l = b.build(shown(t));
@@ -310,6 +341,60 @@ impl Canvas {
         out
     }
 
+    /// The footnote number under a point (paragraph, character position, rectangle of the number, in text
+    /// coordinates).
+    pub(super) fn note_at(&self, doc: &pw_model::Document, p: Pos2) -> Option<(pw_model::BlockId, usize, Rect)> {
+        if self.composition.block.is_some() {
+            return None;
+        }
+        if self.sheets.on {
+            return self.genko_note(doc, p);
+        }
+        let near = |r: Rect| r.expand2(vec2(((NOTE_HIT - r.width()) / 2.0).max(0.0), 1.0)).contains(p);
+        for (i, g) in self.geom.iter().enumerate().filter(|(_, g)| p.y >= g.top && p.y <= g.top + g.height) {
+            let (Some(c), Some(b)) = (self.cache.get(&g.id), doc.blocks().get(i)) else { continue };
+            if c.key.text != b.text() {
+                continue;
+            }
+            // When numbers are side by side, the nearer one
+            let mut found: Option<(f32, usize, Rect)> = None;
+            for (at, _) in b.footnotes() {
+                let Some(r) = c.grapheme_rects().get(at) else { continue };
+                let r = r.translate(vec2(g.x, g.top));
+                // The number is only in the upper part of the line
+                let r = Rect::from_min_max(r.min, pos2(r.right(), r.top() + r.height() * 0.62));
+                let far = (r.center().x - p.x).abs();
+                if near(r) && found.is_none_or(|f| far < f.0) {
+                    found = Some((far, at, r));
+                }
+            }
+            if let Some((_, at, r)) = found {
+                return Some((g.id.clone(), at, r));
+            }
+        }
+        None
+    }
+
+    /// When the pointer is on a number, adds a light background and an underline, and shows the text of the
+    /// footnote.
+    pub(super) fn hover_note(&self, ui: &egui::Ui, resp: &egui::Response, doc: &pw_model::Document) {
+        let Some(p) = resp.hover_pos().filter(|_| !resp.dragged()) else { return };
+        let origin = self.origin.to_vec2();
+        let Some((block, at, r)) = self.note_at(doc, p - origin) else { return };
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+        let r = r.translate(origin);
+        let painter = ui.painter_at(ui.clip_rect());
+        painter.rect_filled(r, 2.0, NOTE_COLOR.gamma_multiply(0.12));
+        painter.hline(r.x_range(), r.bottom(), Stroke::new(1.0, NOTE_COLOR));
+        let Some(note) = doc.block(&block).and_then(|b| b.footnote_at(at)) else { return };
+        resp.clone().on_hover_ui_at_pointer(|ui| {
+            let mut job = egui::text::LayoutJob::simple(note.to_string(), egui::FontId::proportional(13.0), ui.visuals().text_color(), 320.0);
+            job.wrap.max_rows = 3;
+            job.wrap.break_anywhere = false;
+            ui.add(egui::Label::new(job).extend());
+        });
+    }
+
     /// The object at a point on the screen (math, or the small characters of furigana).
     pub(super) fn object_at(&self, doc: &pw_model::Document, p: Pos2) -> Option<OpenObject> {
         if self.sheets.on {
@@ -405,6 +490,10 @@ impl Pen<'_> {
             (Object::Raw(l), _) => {
                 let top = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
                 self.text(l, origin - vec2(0.0, top), 0.0);
+            }
+            (Object::Note(l, rise), _) => {
+                let top = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
+                self.text(l, origin - vec2(0.0, top + rise), 0.0);
             }
             (Object::Math(b), Some(f)) => self.math(b, f, origin, color),
             _ => {}

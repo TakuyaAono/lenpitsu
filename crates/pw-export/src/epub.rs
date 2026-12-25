@@ -852,6 +852,8 @@ th { background: #f0eee8; font-weight: bold; }\n\
 td p, th p { margin: 0; }\n\
 figure { margin: 1em 0; text-align: center; }\n\
 figure img { max-width: 100%; }\n\
+aside { font-size: 0.85em; margin: 0.5em 0; }\n\
+aside p { margin: 0; }\n\
 .pw-break { break-before: page; page-break-before: always; }\n\
 body > .pw-break:first-child, body > :first-child > li.pw-break:first-child { break-before: auto; page-break-before: auto; }\n",
     );
@@ -1241,7 +1243,7 @@ mod tests {
         assert!(shown.contains("第一章守られた段落"), "本文が文字のまま入る: {shown}");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.4.0+quote+dash");
+        assert_eq!(m.layout_engine, "yokogumi 0.4.0+quote+dash+notes");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)
@@ -1337,7 +1339,8 @@ mod tests {
         assert_eq!(cache.builds(), 3, "文字の大きさが変われば組み直す");
         assert_eq!(load(&bytes).unwrap().doc.body_text, d.body_text);
         let css = EpubReader::new(Cursor::new(&bytes[..])).unwrap().read_string("flow/css/theme.css").unwrap();
-        assert!(css.contains("line-height: 2;") && !css.contains("font-size"), "{css}");
+        let body = css.lines().find(|l| l.starts_with("body {")).unwrap();
+        assert!(body.contains("line-height: 2;") && !body.contains("font-size"), "{css}");
         // A file with a different layout version is laid out again even if the text is the same
         cache.built.as_mut().unwrap().engine = "yokogumi 0.0.1".into();
         save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();

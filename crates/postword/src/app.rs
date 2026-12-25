@@ -34,6 +34,7 @@ mod print_window;
 mod picture;
 mod popup;
 mod ruby;
+mod footnote;
 mod settings_window;
 mod about;
 mod status;
@@ -97,6 +98,7 @@ pub struct App {
     table_picker: Option<table::TablePicker>,
     /// The small "Add reading aid" window.
     ruby: Option<ruby::RubyWindow>,
+    footnote: Option<footnote::FootnoteWindow>,
     /// The small "Picture description" window.
     picture_note: Option<picture::PictureNote>,
     card: Option<card::Card>,
@@ -268,6 +270,7 @@ impl App {
             overwrite: None,
             table_picker: None,
             ruby: None,
+            footnote: None,
             picture_note: None,
             card: None,
             picture_width: None,
@@ -551,7 +554,7 @@ impl App {
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
     /// the text stays visible.
     fn popup_open(&self) -> bool {
-        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.picture_note.is_some()
+        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some()
     }
 
     /// Whether one of the lists on the right (AI proposals, fonts in use, Find) is shown.
@@ -751,6 +754,9 @@ impl App {
                 if let Some(p) = out.pasted {
                     self.table_pasted(p);
                 }
+                if out.note_removed {
+                    self.notify(t!("footnote-removed"));
+                }
                 self.tell_copied_as_text();
                 if self.session.doc().rev() != rev {
                     self.typed = Some((self.canvas.selection().focus.block.clone(), now));
@@ -781,6 +787,7 @@ impl App {
 
         self.table_picker_window(ui.ctx());
         self.ruby_window(ui.ctx(), view);
+        self.footnote_window(ui.ctx(), view);
         self.picture_note_window(ui.ctx(), view);
         self.suggestion_card(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
@@ -899,6 +906,11 @@ impl App {
                 continue;
             }
             let Some(key) = egui_key(sc.key) else { continue };
+            // On layouts where Ctrl+Alt is the same as AltGr, if the key combination types a character, the
+            // character comes first
+            if sc.ctrl && sc.alt && ctx.input(|i| i.events.iter().any(|e| matches!(e, egui::Event::Text(_)))) {
+                continue;
+            }
             let mut m = Modifiers::NONE;
             if sc.ctrl {
                 m |= Modifiers::COMMAND;
@@ -1037,6 +1049,10 @@ impl App {
             ids::INSERT_RUBY => {
                 let t = ruby::target(doc, sel);
                 CmdState { enabled: self.ruby.is_some() || t.is_ok(), checked: self.ruby.is_some(), why: t.err() }
+            }
+            ids::INSERT_FOOTNOTE => {
+                let open = self.footnote.is_some();
+                CmdState { enabled: open || edit::footnote_place(doc, sel).is_some(), checked: open, why: Some("footnote-need-text") }
             }
             ids::INSERT_TCY if doc.mode != pw_model::Mode::Genko => CmdState { enabled: false, checked: false, why: Some("only-in-genko") },
             ids::INSERT_TCY => {
@@ -1211,6 +1227,10 @@ impl App {
                 self.toggle_ruby(ctx);
                 return;
             }
+            ids::INSERT_FOOTNOTE => {
+                self.toggle_footnote(ctx);
+                return;
+            }
             ids::INSERT_MATH => {
                 self.open_math();
                 return;
@@ -1333,7 +1353,7 @@ impl App {
             ids::AI_PROTECT => edit::toggle_protect(&mut self.session, &sel, now),
             ids::WORD_COUNT => {
                 let doc = self.session.doc();
-                let all: usize = doc.blocks().iter().map(|b| b.len()).sum();
+                let all: usize = doc.blocks().iter().map(|b| b.len() - b.footnotes().len()).sum();
                 let no_space: usize = doc
                     .blocks()
                     .iter()
@@ -1377,6 +1397,7 @@ fn edits_text(c: CommandId) -> bool {
             | ids::INSERT_IMAGE
             | ids::INSERT_MATH
             | ids::INSERT_RUBY
+            | ids::INSERT_FOOTNOTE
             | ids::INSERT_TCY
             | ids::PAGE_BREAK
             | ids::AI_PROTECT
@@ -1384,8 +1405,8 @@ fn edits_text(c: CommandId) -> bool {
 }
 
 /// Commands that have a button but are not made yet. The button is gray, and says so on hover.
-const NOT_YET: [CommandId; 7] =
-    [ids::INSERT_FOOTNOTE, ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+const NOT_YET: [CommandId; 6] =
+    [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

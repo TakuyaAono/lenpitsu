@@ -365,7 +365,7 @@ impl Ai {
                     continue;
                 }
                 // People are not shown the markup (the diff is taken in that form too)
-                let source = pw_model::Source::shown(b);
+                let source = pw_model::Source::shown(b, &note_in_words);
                 let n = b.len();
                 let mut strike = Vec::new();
                 let mut insert = Vec::new();
@@ -900,9 +900,14 @@ fn proposal_card(
     out
 }
 
+/// How a footnote is written in a proposal.
+fn note_in_words(text: &str) -> String {
+    t!("footnote-in-proposal", text = text)
+}
+
 /// Turns text exchanged with the AI into the form shown to people (furigana as 「記録（きろく）」).
 fn shown(s: &str) -> std::borrow::Cow<'_, str> {
-    if s.contains("<ruby>") || s.contains('\\') { pw_model::shown_source(s).into() } else { s.into() }
+    if ["<ruby>", "<footnote>", "\\"].iter().any(|t| s.contains(t)) { pw_model::shown_source(s, &note_in_words).into() } else { s.into() }
 }
 
 thread_local! {
