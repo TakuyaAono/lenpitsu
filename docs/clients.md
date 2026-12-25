@@ -12,7 +12,7 @@ A definition file is TOML that only says what to write, where, and in which sett
 ```toml
 name = "My App"                       # name shown on screen
 order = 90                            # order in the list (smaller is higher; 1000 if omitted)
-client_names = ["my-app"]             # names the app gives when it connects (a * at the end matches anything). Used for the name in the bar at the bottom. If omitted, the name it gives is shown as is
+client_names = ["my-app"]             # names the app gives when it connects (a * at the end matches anything). Used for the name in the bar at the bottom, in proposals and in the operation log. If omitted, the name it gives is shown as is
 installed = ["~/.myapp"]              # counts as "installed" if any exists (judged by the place of the settings file if omitted)
 
 [config]

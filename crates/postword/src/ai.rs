@@ -608,9 +608,10 @@ impl Ai {
     }
 }
 
-/// Name of the AI app (without the connection number).
-fn app_name(client: &str) -> &str {
-    client.rsplit_once('#').map_or(client, |(name, _)| name)
+/// The name used for an AI app (without the connection number, the same name as in the list of "Connecting
+/// AI").
+fn app_name(client: &str) -> String {
+    crate::clients::display_name(client.rsplit_once('#').map_or(client, |(name, _)| name))
 }
 
 /// Number of lines shown in the activity log (newest first).

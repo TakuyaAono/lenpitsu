@@ -11,7 +11,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::{App, sample_document};
 use rmcp::ServiceExt;
-use rmcp::model::CallToolRequestParams;
+use rmcp::model::{CallToolRequestParams, ClientCapabilities, ClientConfig, Implementation};
 
 fn harness() -> Harness<'static, App> {
     let mut a = App::new(sample_document(), None);
@@ -26,11 +26,22 @@ fn call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
 /// Runs a client on another thread. `script` is what the client does.
 fn client<F, Fut, T>(h: &Harness<'static, App>, script: F) -> JoinHandle<T>
 where
-    F: FnOnce(rmcp::service::RunningService<rmcp::RoleClient, ()>) -> Fut + Send + 'static,
+    F: FnOnce(rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>) -> Fut + Send + 'static,
+    Fut: std::future::Future<Output = T>,
+    T: Send + 'static,
+{
+    client_as(h, "rmcp", script)
+}
+
+/// A client that gives the name `name`.
+fn client_as<F, Fut, T>(h: &Harness<'static, App>, name: &str, script: F) -> JoinHandle<T>
+where
+    F: FnOnce(rmcp::service::RunningService<rmcp::RoleClient, ClientConfig>) -> Fut + Send + 'static,
     Fut: std::future::Future<Output = T>,
     T: Send + 'static,
 {
     let server = h.state().ai().server();
+    let info = ClientConfig::new(ClientCapabilities::default(), Implementation::new(name.to_string(), "1"));
     std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
@@ -38,7 +49,7 @@ where
             tokio::spawn(async move {
                 let _ = server.serve_io(a).await;
             });
-            let c = ().serve(b).await.unwrap();
+            let c = info.serve(b).await.unwrap();
             script(c).await
         })
     })
@@ -435,6 +446,35 @@ fn accepted_title_survives_saving_and_undo_follows_the_file() {
     h.run_steps(3);
     assert_eq!(h.state().session().doc().meta.title, "乙", "取り消しても前のファイル名「甲」には戻さない");
     std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// The proposal card, the side-by-side window and the operation log show the same name as the list, not the
+/// name the AI app gives (claude-ai and so on).
+#[test]
+fn proposals_and_the_log_use_the_names_in_the_list() {
+    for (reported, name) in [("claude-ai", "Claude Desktop"), ("codex-mcp-client", "Codex"), ("知らない AI", "知らない AI")] {
+        let mut h = harness();
+        let t = client_as(&h, reported, |c| async move {
+            let read = text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap());
+            // "Side by side" appears only for a large rewrite
+            let edit = serde_json::json!({"doc_id": "doc-1", "base_rev": rev_of(&read), "summary": "書き直す",
+                "edits": [{"target_id": id_of(&read, "連筆で書く"), "op": "replace", "text": "まったく別の言い方に直した見出し"}]});
+            c.call_tool(call("propose_edit", edit)).await.unwrap();
+            c.cancel().await.unwrap();
+        });
+        pump(&mut h, t);
+        h.get_by_label(name);
+        h.query_all_by_label("並べて見る").next().unwrap().click();
+        h.run_steps(2);
+        assert!(h.query_by_label_contains(&format!("{name} の提案")).is_some(), "{name}");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(2);
+        let ctx = h.ctx.clone();
+        h.state_mut().run(pw_core::ids::AI_LOG, &ctx);
+        h.run_steps(3);
+        // One on the card, and two lines in the log (reading, proposing)
+        assert_eq!(h.query_all_by_label(name).count(), 3, "{name}");
+    }
 }
 
 /// Window that compares a rewrite side by side: while open, no input reaches the text. Closing with Esc keeps
