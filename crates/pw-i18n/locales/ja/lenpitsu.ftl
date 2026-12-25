@@ -432,6 +432,7 @@ compare-by = { $app } の提案
 compare-by-reason = { $app } の提案。理由: { $reason }
 compare-note = 承認した変更は Ctrl+Z で戻せます
 ai-log-empty = まだ AI の操作はありません。
+ai-app-unnamed = 名前の分からない AI アプリ
 seconds-ago = { $count } 秒前
 minutes-ago = { $count } 分前
 state-pending = 承認待ち

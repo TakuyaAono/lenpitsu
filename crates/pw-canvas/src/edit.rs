@@ -308,7 +308,7 @@ struct Line {
 /// Ops that delete the selection (empty if there is no selection). Also returns the caret position after
 /// deleting. Page breaks the range spans are deleted too. The one before the starting paragraph is kept.
 pub(crate) fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
-    let (mut ops, at) = range_ops(doc, sel)?;
+    let (mut ops, at) = range_ops(doc, sel, false)?;
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else { return Ok((ops, at)) };
     if i0 == i1 {
@@ -325,12 +325,28 @@ pub(crate) fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<O
     Ok((ops, at))
 }
 
-fn range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
+/// `beyond` says whether the original selection extends outside this range (when a picture at the end was
+/// removed first).
+fn range_ops(doc: &Document, sel: &Selection, beyond: bool) -> Result<(Vec<Op>, Position), ModelError> {
     let (s, e) = ordered(doc, sel);
-    if s == e {
+    let table = |p: &Position| doc.index_of(&p.block).and_then(|i| pw_model::table_range(doc.blocks(), i));
+    let (first_table, last_table) = (table(&s), table(&e));
+    // When the selection goes outside the table, a table at the end is deleted too if all of it is selected
+    // (when only the table is selected, only its contents)
+    let beyond = beyond || first_table != last_table;
+    if s == e && !(beyond && first_table.is_some()) {
         return Ok((Vec::new(), s));
     }
     let mut ops = Vec::new();
+    if beyond && (first_table.is_some() || last_table.is_some()) {
+        let picture = |p: &Position| doc.block(&p.block).is_some_and(|b| b.picture().is_some());
+        if let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block))
+            && !picture(&s)
+            && !picture(&e)
+        {
+            return clear_range_ops(doc, &s, &e, i0..i1 + 1, true);
+        }
+    }
     if s.block == e.block {
         ops.extend(delete_ops(doc, &s.block, s.offset..e.offset)?);
         return Ok((ops, s));
@@ -342,7 +358,7 @@ fn range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), Mod
         return picture_range_ops(doc, &s, &e, i0..i1 + 1);
     }
     if !joinable(first, &doc.blocks()[i1]) {
-        return Ok((clear_range_ops(doc, &s, &e, i0..i1 + 1)?, s));
+        return clear_range_ops(doc, &s, &e, i0..i1 + 1, false);
     }
     if s.offset < first.len() {
         ops.push(doc.delete_text_op(&s.block, s.offset..first.len())?);
@@ -407,7 +423,7 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
     let (first, last) = (&doc.blocks()[a], &doc.blocks()[z - 1]);
     let from = if first.id == s.block { s.clone() } else { Position::new(first.id.clone(), 0) };
     let to = if last.id == e.block { e.clone() } else { Position::new(last.id.clone(), last.len()) };
-    let (rest, at) = range_ops(&scratch, &Selection { anchor: from, focus: to })?;
+    let (rest, at) = range_ops(&scratch, &Selection { anchor: from, focus: to }, true)?;
     ops.extend(rest);
     Ok((ops, at))
 }
@@ -594,23 +610,36 @@ fn joinable(a: &Block, b: &Block) -> bool {
     }
 }
 
-/// Ops that delete a selection with an end in a table cell. Cells remain and only their contents are deleted;
-/// paragraphs are not joined.
+/// The Ops that delete a selection with an end in a table cell, and the position afterwards. The cells stay
+/// and only their contents are deleted, and paragraphs are not joined. With `beyond` (the selection goes
+/// outside the table), a table at the end is deleted whole if all of it is selected.
 fn clear_range_ops(
     doc: &Document,
     s: &Position,
     e: &Position,
     blocks: std::ops::Range<usize>,
-) -> Result<Vec<Op>, ModelError> {
+    beyond: bool,
+) -> Result<(Vec<Op>, Position), ModelError> {
     let mut ops = Vec::new();
     // A table without either end inside is deleted whole
     let whole = |i: usize| {
-        pw_model::table_range(doc.blocks(), i).is_some_and(|r| r.start > blocks.start && r.end < blocks.end)
+        let at_end = doc.blocks()[blocks.end - 1].len() == e.offset;
+        pw_model::table_range(doc.blocks(), i).is_some_and(|r| {
+            (r.start > blocks.start || beyond && r.start == blocks.start && s.offset == 0)
+                && (r.end < blocks.end || beyond && r.end == blocks.end && at_end)
+        })
+    };
+    // When the paragraphs at both ends disappear, an empty paragraph is left where the selection started
+    let (first_gone, last_gone) = (whole(blocks.start), whole(blocks.end - 1));
+    let at = match (first_gone, last_gone) {
+        (false, _) => s.clone(),
+        (true, false) => Position::new(e.block.clone(), 0),
+        (true, true) => Position::new(s.block.clone(), 0),
     };
     let mut prev = blocks.start.checked_sub(1).map(|j| &doc.blocks()[j]);
     for i in blocks.clone() {
         let b = &doc.blocks()[i];
-        let ends = b.id == s.block || b.id == e.block;
+        let ends = b.id == at.block || b.id == s.block && !first_gone || b.id == e.block && !last_gone;
         let extra = prev.is_some_and(|p| p.kind().cell().is_some() && joinable(p, b));
         if !ends && (b.kind().cell().is_none() || whole(i) || extra) {
             ops.push(Op::DeleteBlock { after: prev.map(|p| p.id.clone()), block: b.clone() });
@@ -621,9 +650,12 @@ fn clear_range_ops(
         if from < to {
             ops.extend(delete_ops(doc, &b.id, from..to)?);
         }
+        if first_gone && last_gone {
+            ops.push(picture::emptied(doc, &b.id)?);
+        }
         prev = Some(b);
     }
-    Ok(ops)
+    Ok((ops, at))
 }
 
 pub(crate) fn commit(
@@ -1724,6 +1756,57 @@ mod tests {
         assert!(copy_blocks(s.doc(), &part).is_empty() && has_more_than_text(s.doc(), &part));
         let cells = Selection { anchor: pos(&s, 1, 0), focus: pos(&s, 2, 1) };
         assert!(!has_more_than_text(s.doc(), &cells));
+    }
+
+    /// Deleting a selection that goes outside the table deletes the table at the end as well. With only the
+    /// table, or part of it, the cells stay.
+    #[test]
+    fn tables_at_the_ends_of_a_selection_are_deleted_whole() {
+        let png = || Picture { image: pw_model::ImageData::new("a.png", "image/png", vec![1], None), alt: String::new(), decorative: false, width: 500 };
+        let table = |s: &mut Session, i: usize, cells: &[&str]| {
+            let end = Selection::caret(pos(s, i, s.doc().blocks()[i].len()));
+            let row = cells.iter().map(|c| c.to_string()).collect();
+            crate::table::insert_table(s, &end, &[row], false, 0).unwrap();
+        };
+        let shown = |s: &Session| {
+            let look = |b: &Block| match b.kind() {
+                BlockKind::Cell(_) => format!("[{}]", b.text()),
+                BlockKind::Picture => "#".into(),
+                _ => b.text().to_string(),
+            };
+            s.doc().blocks().iter().map(look).collect::<Vec<_>>().join("/")
+        };
+        let check = |s: &mut Session, a: (usize, usize), z: (usize, usize), want: &str, caret: usize| {
+            let before = shown(s);
+            let sel = Selection { anchor: pos(s, a.0, a.1), focus: pos(s, z.0, z.1) };
+            let after = backspace(s, &sel, 0).unwrap();
+            assert_eq!(shown(s), want, "{before} の {a:?} から {z:?}");
+            assert_eq!(s.doc().index_of(&after.focus.block), Some(caret));
+            s.undo().unwrap();
+            assert_eq!(shown(s), before);
+        };
+        let mut s = session(&["前文", "後文"]);
+        table(&mut s, 0, &["甲", "乙"]);
+        assert_eq!(shown(&s), "前文/[甲]/[乙]/後文");
+        check(&mut s, (0, 1), (2, 1), "前/後文", 0);
+        check(&mut s, (1, 0), (3, 1), "前文/文", 1);
+        check(&mut s, (0, 0), (3, 2), "", 0);
+        // Only the table, and part of a table
+        check(&mut s, (1, 0), (2, 1), "前文/[]/[]/後文", 1);
+        check(&mut s, (0, 1), (1, 1), "前/[]/[乙]/後文", 0);
+        // Two tables. When both disappear, an empty paragraph is left
+        table(&mut s, 3, &["丙"]);
+        assert_eq!(shown(&s).trim_end_matches('/'), "前文/[甲]/[乙]/後文/[丙]");
+        let rest = &shown(&s)["前文/[甲]/[乙]/後文/[丙]".len()..].to_string();
+        check(&mut s, (1, 0), (4, 1), &format!("前文/{rest}"), 1);
+        // A picture at the end
+        let mut s = session(&["前", "後"]);
+        let end = Selection::caret(pos(&s, 0, 1));
+        picture::insert(&mut s, &end, &picture::Place::Caret, vec![png()], 0).unwrap();
+        table(&mut s, 0, &["一"]);
+        assert_eq!(shown(&s), "前/[一]/#/後");
+        check(&mut s, (1, 0), (2, 1), "前//後", 1);
+        check(&mut s, (0, 1), (2, 1), "前/後", 0);
     }
 
     /// Pasting a table alone in the middle of a paragraph splits the paragraph.

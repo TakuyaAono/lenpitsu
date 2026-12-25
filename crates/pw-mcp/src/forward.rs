@@ -291,7 +291,7 @@ impl ServerHandler for Forwarder {
         let name = context
             .client_info()
             .map(|i| i.name)
-            .unwrap_or_else(|| "unknown client".into());
+            .unwrap_or_else(|| crate::UNNAMED.into());
         self.remember(context.client_info().map(|i| i.name));
         let mut req = request;
         req.meta = None;

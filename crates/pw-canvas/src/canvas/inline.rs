@@ -225,6 +225,39 @@ impl Canvas {
         out
     }
 
+    /// The part of the space added after a character (negative to tighten) that depends on the glyphs:
+    /// consecutive dashes are moved together until the lines join, and ’ in an English word is tightened
+    /// after it when the font has only a full-width glyph. The same as the page layout (`yokogumi`).
+    pub(super) fn tighten(&mut self, key: &LayoutKey, gaps: &mut BTreeMap<usize, f32>) {
+        if !key.text.contains(['—', '―', '’']) {
+            return;
+        }
+        let size = block_style(key.kind).size * self.zoom;
+        let base = self.family(key.kind);
+        let all = text::graphemes(&key.text);
+        let letter = |g: Option<&&str>| g.is_some_and(|g| g.bytes().all(|b| b.is_ascii_alphanumeric()));
+        for (i, g) in all.iter().enumerate() {
+            let dash = matches!(*g, "—" | "―") && all.get(i + 1) == Some(g);
+            let quote_in_word = *g == "’"
+                && self.typeset.latin_apostrophe()
+                && letter(i.checked_sub(1).and_then(|p| all.get(p)))
+                && letter(all.get(i + 1));
+            if !dash && !quote_in_word {
+                continue;
+            }
+            let font = key.marks.iter().find_map(|m| match &m.kind {
+                MarkKind::Font(f) if m.range.contains(&i) => Some(format!("{}, {base}", quote(f))),
+                _ => None,
+            });
+            let l = self.small_layout(g, font.as_deref().unwrap_or(&base), size, INK);
+            let Some((left, right, advance)) = glyph_ink(&l) else { continue };
+            let cut = if dash { left + advance - right + size * 0.02 } else if advance > size * 0.9 { advance - right - size * 0.06 } else { 0.0 };
+            if cut > 0.0 {
+                *gaps.entry(i).or_default() -= cut;
+            }
+        }
+    }
+
     /// Places furigana above a laid-out paragraph. When the base characters span lines, the reading is
     /// divided in proportion to the number of base characters.
     pub(super) fn readings(&mut self, key: &LayoutKey, layout: &Layout<Color32>, spacing: &BTreeMap<usize, f32>) -> Vec<Reading> {
@@ -303,6 +336,18 @@ impl Canvas {
         }
         None
     }
+}
+
+/// The left and right edges of the visible part of one shaped character, and its advance.
+fn glyph_ink(l: &Layout<Color32>) -> Option<(f32, f32, f32)> {
+    let line = l.lines().next()?;
+    let PositionedLayoutItem::GlyphRun(r) = line.items().next()? else { return None };
+    let g = r.positioned_glyphs().next()?;
+    let font = swash::FontRef::from_index(r.run().font().data.data(), r.run().font().index as usize)?;
+    let mut cx = swash::scale::ScaleContext::new();
+    let size = r.run().font_size();
+    let b = cx.builder(font).size(size).normalized_coords(r.run().normalized_coords().iter().map(|c| c.to_bits())).build().scale_outline(g.id as u16)?.bounds();
+    Some((b.min.x, b.max.x, g.advance))
 }
 
 /// When a tab is laid out as a space, the space added after it (relative to the character size).
@@ -506,6 +551,43 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// Consecutive dashes join into one line, and there is no gap after ’ in an English word (in SimSun both
+    /// have full-width glyphs, and the dash has gaps at both ends).
+    #[test]
+    fn dashes_touch_and_quotes_are_tight() {
+        if !std::path::Path::new("C:/Windows/Fonts/simsun.ttc").exists() {
+            let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+            assert!(ok, "SimSun がない。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
+            return;
+        }
+        let mut d = pw_model::Document::new();
+        d.meta.language = "zh-Hans".into();
+        let mut c = Canvas::new(&d);
+        c.follow_language(&d);
+        c.set_fonts(CanvasFonts { body: Some("SimSun".into()), ..CanvasFonts::default() });
+        let mut xs = |t: &str| {
+            let key = LayoutKey { text: t.into(), marks: vec![], kind: pw_model::BlockKind::Paragraph, width: 4000, zoom: 100 };
+            let (l, ..) = c.build_layout(&key, 400.0);
+            let line = l.lines().next().unwrap();
+            let mut out = Vec::new();
+            for i in line.items() {
+                let PositionedLayoutItem::GlyphRun(r) = i else { continue };
+                out.extend(r.positioned_glyphs().map(|g| (g.x, r.run().font_size())));
+            }
+            out
+        };
+        let x = xs("走——了");
+        let size = x[0].1;
+        let step = (x[2].0 - x[1].0) / size;
+        assert!((0.8..0.99).contains(&step), "{step}");
+        assert!(((x[3].0 - x[2].0) / size - 1.0).abs() < 0.01, "2 つ目の後ろは詰めない");
+        let x = xs("don’t");
+        assert!((x[4].0 - x[3].0) / size < 0.6, "{x:?}");
+        // Left as it is if not between Latin letters
+        let x = xs("走’了");
+        assert!((x[2].0 - x[1].0) / size > 0.9, "{x:?}");
     }
 
     /// Bold text looks bold even with a font that has no bold face (BIZ UDMincho of Windows has weight 500).

@@ -432,6 +432,7 @@ compare-by = { $app } 的建议
 compare-by-reason = { $app } 的建议。理由：{ $reason }
 compare-note = 已采纳的更改可按 Ctrl+Z 撤销
 ai-log-empty = 还没有 AI 操作。
+ai-app-unnamed = 未知名称的 AI 应用
 seconds-ago = { $count } 秒前
 minutes-ago = { $count } 分钟前
 state-pending = 待确认

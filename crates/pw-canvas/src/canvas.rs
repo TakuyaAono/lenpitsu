@@ -937,6 +937,13 @@ impl Canvas {
         let family = self.family(key.kind);
         let objects = self.objects(key, width);
         let spacing = self.ruby_spacing(key);
+        let mut gaps = spacing.clone();
+        for (i, g) in text::graphemes(text).iter().enumerate() {
+            if *g == "\t" {
+                *gaps.entry(i).or_default() += st.size * z * inline::TAB;
+            }
+        }
+        self.tighten(key, &mut gaps);
         let mut b = self.lcx.ranged_builder(&mut self.fcx, text, 1.0, false);
         b.push_default(StyleProperty::FontFamily(FontFamily::Source(Cow::Borrowed(
             &family,
@@ -975,12 +982,6 @@ impl Canvas {
                     r,
                 ),
                 MarkKind::Ruby { .. } | MarkKind::Math { .. } | MarkKind::Tcy(_) => {}
-            }
-        }
-        let mut gaps = spacing.clone();
-        for (i, g) in text::graphemes(text).iter().enumerate() {
-            if *g == "\t" {
-                *gaps.entry(i).or_default() += st.size * z * inline::TAB;
             }
         }
         for (&i, &w) in &gaps {

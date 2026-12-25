@@ -42,9 +42,12 @@ pub enum Status {
     Unreadable(String),
 }
 
-/// Turns the name an AI app gave into the name used in the list. If it is not in the list, the name it gave
-/// stays.
+/// Turns the name an AI app gives into the name in the list. If it is not in the list, the name it gives as
+/// is. If it gives none, says so.
 pub fn display_name(reported: &str) -> String {
+    if reported == pw_mcp::UNNAMED {
+        return pw_i18n::t!("ai-app-unnamed");
+    }
     static DEFS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();
     let defs = DEFS.get_or_init(|| def::load(def::user_dir().as_deref()).0);
     name_in(defs, reported)

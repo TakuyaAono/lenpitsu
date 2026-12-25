@@ -441,6 +441,7 @@ compare-by = Proposed by { $app }
 compare-by-reason = Proposed by { $app }. Reason: { $reason }
 compare-note = Ctrl+Z takes back an accepted change
 ai-log-empty = No AI activity yet.
+ai-app-unnamed = Unnamed AI app
 seconds-ago = { $count ->
     [one] { $count } second ago
    *[other] { $count } seconds ago

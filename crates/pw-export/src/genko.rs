@@ -252,13 +252,22 @@ impl ParaGrid {
         for (range, reading) in &self.text.ruby {
             let from = self.cells.partition_point(|c| c.bytes.end <= range.start);
             let base = &self.cells[from..self.cells.partition_point(|c| c.bytes.start < range.end).max(from)];
+            // If the next character has furigana too, it does not extend to that side (the readings would
+            // overlap)
+            let read = |i: Option<usize>, line: u32| {
+                let c = i.and_then(|i| self.cells.get(i)).filter(|c| c.line == line);
+                c.is_some_and(|c| self.text.ruby.iter().any(|(r, _)| r.contains(&c.bytes.start)))
+            };
             let whole = base.first().map_or(0, |c| c.offset)..base.last().map_or(0, |c| c.offset + c.len);
             let chars: Vec<&str> = pw_model::text::graphemes(reading);
             let (mut done, mut i) = (0, 0);
             while i < base.len() {
                 let same = base[i..].iter().take_while(|p| p.line == base[i].line).count();
                 let part = &base[i..i + same];
+                let room = |taken: bool| if taken { 0.0 } else { geo.cell_mm / 2.0 };
+                let above = room(read((from + i).checked_sub(1), part[0].line));
                 i += same;
+                let below = room(read(Some(from + i), part[0].line));
                 let to = chars.len() * i / base.len();
                 let text = &chars[done..to];
                 done = to;
@@ -268,13 +277,15 @@ impl ParaGrid {
                 let line = first + part[0].line;
                 let (x, top) = cell_origin(geo, line, &part[0]);
                 let height = cell_origin(geo, line, &part[part.len() - 1]).1 + geo.cell_mm - top;
-                // The size is half that of the base characters. A long reading may extend up to half a cell
-                // above and below; if it still does not fit, it is shrunk
+                // The size is half of the base characters. A long reading may extend half a cell above and
+                // below (except on a side where the neighbor has furigana too), and is shrunk if it still
+                // does not fit
                 let half = geo.cell_mm * 0.8 * 0.5;
                 let n = text.len() as f64;
-                let size = half.min((height + geo.cell_mm) / n).min(geo.gap_mm);
+                let size = half.min((height + above + below) / n).min(geo.gap_mm);
                 let step = (height / n).max(size);
-                let start = top + (height - step * n) / 2.0 + (step - size) / 2.0;
+                let over = step * n - height;
+                let start = top - (over / 2.0).clamp((over - below).min(above), above) + (step - size) / 2.0;
                 let left = x + geo.cell_mm + (geo.gap_mm - size) / 2.0;
                 out.extend(text.iter().enumerate().map(|(k, t)| RubyCell { line, x: left, y: start + step * k as f64, size, text: t, base: whole.clone() }));
             }
@@ -365,5 +376,40 @@ impl GridFonts {
         let text = text.replace('\t', " ");
         let size = if tcy { size * 0.9 } else { size };
         self.shaper.cell(font, &self.reg.page[font], square, size, &text, tcy)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Long readings next to each other do not overlap. Without furigana on the neighbor, a reading extends
+    /// up to half a cell.
+    #[test]
+    fn long_readings_of_neighbours_do_not_overlap() {
+        let mut m = Document::new();
+        m.mode = pw_model::Mode::Genko;
+        let ruby = |r, t: &str| pw_model::Mark::new(MarkKind::Ruby { text: t.into(), alt: false }, r);
+        let mut place = |text: &str, marks: Vec<pw_model::Mark>| {
+            let b = m.new_block(pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), text).with_marks(marks);
+            let setup = m.grid_setup();
+            let geo = geometry(m.page_setup(), setup);
+            let g = ParaGrid::new(&b, &grid_spec(setup, Typeset::of("ja")), Typeset::of("ja"));
+            let r: Vec<_> = g.ruby(0, &geo).into_iter().map(|r| (r.base.start, r.y / geo.cell_mm, (r.y + r.size) / geo.cell_mm)).collect();
+            r
+        };
+        let r = place("中装承る", vec![ruby(0..1, "zhōng"), ruby(1..2, "zhuāng"), ruby(2..3, "うけたまわ")]);
+        for (a, b) in r.iter().zip(&r[1..]) {
+            assert!(b.1 >= a.2 - 0.001, "{r:?}");
+        }
+        // The first reading extends only upward, and the last one only downward (toward 「る」, which has no
+        // furigana)
+        let top = r[0].1;
+        assert!(r.iter().filter(|x| x.0 == 0).all(|x| x.2 <= r[5].1 + 0.001) && r.last().unwrap().2 > top + 3.0);
+        // If there is only one, it extends equally above and below
+        let r = place("前承る", vec![ruby(1..2, "うけたまわ")]);
+        assert!((r[0].2 - r[0].1 - 0.4).abs() < 0.01 || r[0].2 - r[0].1 > 0.35, "{r:?}");
+        let origin = place("前承る", vec![ruby(1..2, "う")])[0].1 + 0.2 - 0.5;
+        assert!(((origin - r[0].1) - (r[4].2 - origin - 1.0)).abs() < 0.02, "{r:?} {origin}");
     }
 }

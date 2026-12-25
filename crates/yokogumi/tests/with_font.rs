@@ -78,7 +78,29 @@ fn dashes_of_a_pair_touch() {
         let middle = (ink(0).0 + ink(1).1) / 2.0;
         assert!((middle - 20.0).abs() < 0.1, "2 字分の中央 {middle}");
     }
-    assert!(gaps[0] > 0.3 && (-0.3..0.0).contains(&gaps[1]), "{gaps:?}");
+    assert!(gaps.iter().all(|g| (-0.3..0.0).contains(g)), "{gaps:?}");
+}
+
+/// ’ in an English word has no gap around it, even in a font with only a full-width glyph (SimSun).
+#[test]
+fn apostrophes_in_words_are_narrow() {
+    use skrifa::MetadataProvider;
+    let path = "C:/Windows/Fonts/simsun.ttc";
+    let Ok(data) = std::fs::read(path) else { return may_skip(path) };
+    let mut fonts = FontSet::default();
+    fonts.add(Font::new(Arc::new(data.clone()), 0).unwrap());
+    let rules = Arc::new(yokogumi::Rules { latin_apostrophe: true, ..Default::default() });
+    let l = &layout_paragraph(&fonts, &plain("don’t"), 500.0, &Options { rules, ..Options::default() })[0];
+    let face = skrifa::FontRef::from_index(&data, 0).unwrap();
+    let m = face.glyph_metrics(skrifa::instance::Size::new(10.0), skrifa::instance::LocationRef::default());
+    let g: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).collect();
+    let ink = |i: usize| m.bounds(u32::from(g[i].id).into()).map(|b| (g[i].x + b.x_min, g[i].x + b.x_max)).unwrap();
+    // Characters are half width, 5pt. The gaps before and after ’ are both narrower than 2pt
+    for (a, z) in [(2, 3), (3, 4)] {
+        let gap = ink(z).0 - ink(a).1;
+        assert!((0.0..2.0).contains(&gap), "{gap}");
+    }
+    assert!((20.0..25.0).contains(&l.width), "{}", l.width);
 }
 
 #[test]

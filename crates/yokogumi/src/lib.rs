@@ -585,7 +585,10 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
             let end = graphemes.get(j).map(|g| g.0).unwrap_or(text.len());
             let word = &text[start..end];
             let font = pick_font(fonts, style, c, true);
-            let glyphs = shape(&fonts.fonts[font], word, size, &rules.language);
+            let mut glyphs = shape(&fonts.fonts[font], word, size, &rules.language);
+            if word.contains('’') {
+                narrow_apostrophes(&fonts.fonts[font], &mut glyphs, size);
+            }
             units.push(Unit {
                 bytes: start..end,
                 first: Class::Latin,
@@ -624,8 +627,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
         if let Some(g) = glyphs.last_mut().filter(|_| tab) {
             g.advance = size * 2.0;
         }
-        if end_i == i + 2 && rules.pair_width > 0.0 && matches!(c, '—' | '―') {
-            join_pair(&fonts.fonts[font], &mut glyphs, size);
+        if end_i == i + 2 && matches!(c, '—' | '―') {
+            join_pair(&fonts.fonts[font], &mut glyphs, size, rules.pair_width > 0.0);
         }
         let adv = glyphs_width(&glyphs);
         units.push(Unit { shift, tag, ..simple_unit(start..end, kind, s, font, adv, size, glyphs, rules) });
@@ -634,18 +637,47 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
     units
 }
 
-/// In fonts that leave a gap between the lines of a two-character dash (such as SimSun), move them together
-/// until they overlap a little.
-fn join_pair(font: &Font, glyphs: &mut [ShapedGlyph], size: f32) {
+/// The left and right edges of the visible part of the glyphs (x within the run of glyphs).
+fn ink(font: &Font, g: &ShapedGlyph, size: f32) -> Option<(f32, f32)> {
+    let face = FontRef::from_index(&font.data, font.index).ok()?;
+    let r = face.glyph_metrics(Size::unscaled(), LocationRef::default()).bounds(u32::from(g.id).into())?;
+    Some((g.x + r.x_min * size / font.upem, g.x + r.x_max * size / font.upem))
+}
+
+/// In fonts that leave a gap between the lines of a two-character dash (SimSun, Yu Mincho and so on), moves
+/// them together until they overlap a little. With `shrink`, the width shrinks by that amount. Otherwise they
+/// are centered without changing the width.
+fn join_pair(font: &Font, glyphs: &mut [ShapedGlyph], size: f32, shrink: bool) {
     let [a, b] = glyphs else { return };
-    let Ok(face) = FontRef::from_index(&font.data, font.index) else { return };
-    let metrics = face.glyph_metrics(Size::unscaled(), LocationRef::default());
-    let ink = |g: &ShapedGlyph| metrics.bounds(u32::from(g.id).into()).map(|r| (g.x + r.x_min * size / font.upem, g.x + r.x_max * size / font.upem));
-    let (Some(first), Some(second)) = (ink(a), ink(b)) else { return };
+    let (Some(first), Some(second)) = (ink(font, a, size), ink(font, b, size)) else { return };
     let over = second.0 - first.1 + size * 0.02;
     if over > 0.0 {
         a.advance -= over;
         b.x -= over;
+        if !shrink {
+            a.x += over / 2.0;
+            b.x += over / 2.0;
+            b.advance += over;
+        }
+    }
+}
+
+/// In fonts where ’ in an English word has a full-width glyph (SimSun, Noto Serif SC and so on), tightens the
+/// space around it.
+fn narrow_apostrophes(font: &Font, glyphs: &mut [ShapedGlyph], size: f32) {
+    let side = size * 0.06;
+    let mut cut = 0.0;
+    for g in glyphs {
+        g.x -= cut;
+        if g.text == "’" && g.advance > size * 0.9
+            && let Some((left, right)) = ink(font, g, size)
+        {
+            let width = right - left + side * 2.0;
+            let start = g.x;
+            g.x -= left - start - side;
+            cut += g.advance - width;
+            g.advance = width;
+        }
     }
 }
 

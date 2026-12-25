@@ -1241,7 +1241,7 @@ mod tests {
         assert!(shown.contains("第一章守られた段落"), "本文が文字のまま入る: {shown}");
         let m: AppManifest = serde_json::from_str(&r.read_string(MANIFEST).unwrap()).unwrap();
         assert_eq!(m.layout_built_from, m.flow_hash);
-        assert_eq!(m.layout_engine, "yokogumi 0.4.0");
+        assert_eq!(m.layout_engine, "yokogumi 0.4.0+quote+dash");
         // Reading uses the reflowable version
         assert_eq!(load(&bytes).unwrap().doc.plain_text(), "第一章\n守られた段落");
         // The same text is not laid out again (same contents as the reused version)

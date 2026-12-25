@@ -257,7 +257,7 @@ impl DocServer {
         let name = ctx
             .client_info()
             .map(|i| i.name)
-            .unwrap_or_else(|| "unknown client".into());
+            .unwrap_or_else(|| crate::UNNAMED.into());
         self.seen(&name, true);
         let client = format!("{name}#{}", self.conn);
         let (reply, rx) = oneshot::channel();

@@ -22,6 +22,9 @@ pub mod tools;
 pub use server::{Bridge, Call, Client, DocServer, HTTP_IDLE, Wake};
 pub use tools::{DocEntry, FailReason, Host, LogEntry, LogResult, Proposed, Request};
 
+/// The name used in the log for an AI app that gave no name.
+pub const UNNAMED: &str = "unknown client";
+
 /// State of listening (shown on screen).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListenState {

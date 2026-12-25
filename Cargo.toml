@@ -6,7 +6,7 @@ members = ["crates/*", "experiments/*"]
 # The version of Lenpitsu (the app, the relay, the extension and the zip). It is set only here: the date of
 # the last commit (Japan time) and the number of the release on that day (2026.12.25.01 is written
 # 2026.1225.1). The versions of the crates published on their own are in their own Cargo.toml
-version = "2026.1225.1"
+version = "2026.1225.2"
 edition = "2024"
 license = "MIT"
 rust-version = "1.96"

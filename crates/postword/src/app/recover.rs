@@ -36,11 +36,12 @@ impl Recoverable {
     }
 }
 
-/// Whether the process is running.
+/// Whether the process that wrote the autosave at `written` (UNIX seconds) is still running. One that started
+/// after the writing is another process, even with the same number.
 #[cfg(windows)]
-fn process_alive(pid: u32) -> bool {
-    use windows::Win32::Foundation::{CloseHandle, STILL_ACTIVE};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+fn process_alive(pid: u32, written: u64) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             // Cannot be opened: it has ended (lack of permission alone would mean it is running, but that
@@ -49,13 +50,17 @@ fn process_alive(pid: u32) -> bool {
         };
         let mut code = 0u32;
         let ok = GetExitCodeProcess(h, &mut code).is_ok();
+        let (mut made, mut x, mut y, mut z) = <(FILETIME, FILETIME, FILETIME, FILETIME)>::default();
+        let known = GetProcessTimes(h, &mut made, &mut x, &mut y, &mut z).is_ok();
         let _ = CloseHandle(h);
-        ok && code == STILL_ACTIVE.0 as u32
+        // A time counted in 100 nanoseconds from 1601, to UNIX seconds
+        let started = ((u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime)) / 10_000_000).saturating_sub(11_644_473_600);
+        ok && code == STILL_ACTIVE.0 as u32 && !(known && started > written + 1)
     }
 }
 
 #[cfg(not(windows))]
-fn process_alive(_pid: u32) -> bool {
+fn process_alive(_pid: u32, _written: u64) -> bool {
     false
 }
 
@@ -65,11 +70,23 @@ pub fn find(root: &Path, own_pid: u32) -> Vec<Recoverable> {
     let Ok(dirs) = std::fs::read_dir(root) else { return out };
     for d in dirs.flatten() {
         let Some(pid) = d.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        if pid == own_pid || process_alive(pid) {
+        if pid == own_pid {
             continue;
         }
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
-        for f in files.flatten() {
+        let files: Vec<_> = files.flatten().collect();
+        let time = |f: &std::fs::DirEntry| {
+            let t = f.metadata().and_then(|m| m.modified()).ok()?;
+            t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
+        };
+        if process_alive(pid, files.iter().filter_map(time).max().unwrap_or(u64::MAX - 1)) {
+            continue;
+        }
+        if files.is_empty() {
+            // An empty place that could not be removed
+            let _ = std::fs::remove_dir(d.path());
+        }
+        for f in files {
             let p = f.path();
             if p.extension().is_none_or(|e| e != "epub") {
                 continue;
@@ -78,12 +95,7 @@ pub fn find(root: &Path, own_pid: u32) -> Vec<Recoverable> {
                 .ok()
                 .filter(|s| !s.trim().is_empty())
                 .map(|s| PathBuf::from(s.trim()));
-            let modified = f
-                .metadata()
-                .and_then(|m| m.modified())
-                .ok()
-                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
-                .map_or(0, |d| d.as_secs());
+            let modified = time(&f).unwrap_or(0);
             out.push(Recoverable { file: p, original, modified });
         }
     }
@@ -342,6 +354,27 @@ mod tests {
         assert_eq!(found[0].name(), "原稿.epub");
         remove(&found[0]);
         assert!(!root.join("4000000001").exists());
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// Finds the autosave even if the number of the ended process is now used by another program (here, this
+    /// test). Empty places are cleaned up.
+    #[cfg(windows)]
+    #[test]
+    fn finds_files_of_a_reused_process_number() {
+        let root = std::env::temp_dir().join(format!("pw-recover-reused-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let d = root.join(std::process::id().to_string());
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("a.epub"), b"x").unwrap();
+        assert_eq!(find(&root, 1), [], "書いたのは、いま動いているプロセス");
+        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
+        std::fs::File::options().write(true).open(d.join("a.epub")).unwrap().set_modified(old).unwrap();
+        assert_eq!(find(&root, 1).len(), 1);
+        let empty = root.join("4000000001");
+        std::fs::create_dir_all(&empty).unwrap();
+        find(&root, 1);
+        assert!(!empty.exists());
         let _ = std::fs::remove_dir_all(&root);
     }
 }

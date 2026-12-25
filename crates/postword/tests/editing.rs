@@ -546,7 +546,9 @@ fn unsaved_document_is_recovered_after_crash() {
     h.run_steps(2);
     assert_eq!(h.state().session().doc().plain_text(), text);
     assert!(h.state().is_dirty(), "保存するまでは未保存のまま");
-    assert!(!dead.exists(), "前のプロセスの置き場所は片付ける");
+    // If antivirus software or the like is touching it, an empty folder may stay for a while (it is removed
+    // at the next search)
+    assert!(std::fs::read_dir(&dead).map_or(0, |d| d.count()) == 0, "前のプロセスの置き場所は片付ける");
     // It has moved to the folder of this process
     let own = root.join(std::process::id().to_string());
     assert!(std::fs::read_dir(&own).unwrap().count() >= 1);
