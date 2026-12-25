@@ -3990,6 +3990,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-ask"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "pw-canvas"
 version = "0.1.0"
 dependencies = [
