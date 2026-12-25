@@ -43,6 +43,7 @@ impl Host for AppHost {
         edits: Vec<Edit>,
         summary: &str,
         reason: &str,
+        _hold: bool,
     ) -> Result<Submitted, String> {
         self.queue
             .propose(
@@ -234,6 +235,7 @@ fn client_reads_and_proposes_over_named_pipe() {
             "get_outline",
             "get_proposal_status",
             "list_documents",
+            "propose_corrections",
             "propose_edit",
             "propose_title",
             "read_range",

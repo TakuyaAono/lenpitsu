@@ -120,7 +120,7 @@ impl App {
                 }
                 // It does apply to conversations in Codex, so it is not shown when connecting
                 if g.side == Training::ChatGpt && !matches!(g.next, Some(Next::Connect(_))) {
-                    widgets::notice(ui, widgets::NoticeKind::Info, &t!("training-chatgpt-note"));
+                    ui.add(egui::Label::new(theme::note(t!("training-chatgpt-note"))).wrap());
                 }
                 let date = t!("history-date-year", year = CHECKED.0.to_string(), month = CHECKED.1, day = CHECKED.2);
                 ui.add(egui::Label::new(theme::note(t!("training-checked", date = date))).wrap());

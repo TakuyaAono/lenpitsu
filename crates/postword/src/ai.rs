@@ -203,12 +203,11 @@ impl Ai {
         base_rev: u64,
         edits: Vec<Edit>,
         summary: &str,
-        reason: &str,
         now_ms: u64,
         busy: Option<&BlockId>,
     ) -> Result<(), String> {
         let policy = held(self.policy, &edits, busy);
-        let r = self.queue.propose(session, policy, self.guard, client, base_rev, edits, summary, reason, now_ms).map_err(|e| e.to_string())?;
+        let r = self.queue.propose(session, policy, self.guard, client, base_rev, edits, summary, "", now_ms).map_err(|e| e.to_string())?;
         let (id, state) = match r {
             Submitted::Pending(id) => (id, Proposed::Pending),
             Submitted::Applied(id) => (id, Proposed::Applied),
@@ -690,7 +689,7 @@ fn log_action_text(tool: &str) -> String {
         "read_range" => t!("log-did-read"),
         "search" => t!("log-did-search"),
         "get_layout_info" => t!("log-did-layout"),
-        "propose_edit" => t!("log-did-propose"),
+        "propose_edit" | "propose_corrections" => t!("log-did-propose"),
         "propose_title" => t!("log-did-title"),
         "get_proposal_status" => t!("log-did-status"),
         other => other.to_string(),
@@ -748,11 +747,12 @@ impl Host for AppHost<'_> {
         edits: Vec<Edit>,
         summary: &str,
         reason: &str,
+        hold: bool,
     ) -> Result<Submitted, String> {
         if doc_id != self.doc_id {
             return Err(format!("document {doc_id} is not open"));
         }
-        let policy = held(self.policy, &edits, self.busy);
+        let policy = if hold && self.policy == AiPolicy::Auto { AiPolicy::Approval } else { held(self.policy, &edits, self.busy) };
         self.queue
             .propose(self.session, policy, self.guard, client, base_rev, edits, summary, reason, self.now_ms)
             .map_err(|e| e.to_string())
@@ -890,6 +890,9 @@ fn proposal_card(
                     pw_canvas::keep_underlines(ui, &mut job);
                     ui.label(job);
                 }
+                if !e.edit.reason.is_empty() {
+                    ui.label(RichText::new(t!("panel-reason", reason = e.edit.reason.as_str())).size(12.0).color(theme::INK_SOFT));
+                }
                 if e.original_text.is_some() {
                     ui.label(RichText::new(t!("panel-amended")).size(11.0).color(theme::INK_SOFT));
                 }
@@ -1006,10 +1009,11 @@ pub fn cached_diff(old: &str, new: &str) -> std::rc::Rc<ja_diff::Diff> {
 fn about_job(p: &Proposal, e: &pw_core::ProposedEdit, width: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    let by = if p.reason.is_empty() {
+    let reason = if e.edit.reason.is_empty() { &p.reason } else { &e.edit.reason };
+    let by = if reason.is_empty() {
         t!("compare-by", app = app_name(&p.client))
     } else {
-        t!("compare-by-reason", app = app_name(&p.client), reason = p.reason.as_str())
+        t!("compare-by-reason", app = app_name(&p.client), reason = reason.as_str())
     };
     let soft = TextFormat { font_id: FontId::proportional(13.0), color: theme::INK_SOFT, valign: egui::Align::BOTTOM, ..Default::default() };
     if !p.summary.is_empty() {

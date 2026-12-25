@@ -5,6 +5,7 @@
 //! changed after the proposal). Accepted changes become Ops and go into the document in one transaction
 //! (originating from the AI).
 
+use std::collections::HashSet;
 use std::fmt;
 
 use pw_model::{
@@ -99,12 +100,15 @@ pub struct Edit {
     /// With PageBreak, true to add and false to remove. With InsertAfter, if true the page breaks before the
     /// first inserted paragraph.
     pub page_break: bool,
+    /// The reason for this change alone (empty if none; the reason for the whole proposal is
+    /// [`Proposal::reason`]).
+    pub reason: String,
 }
 
 impl Edit {
     /// A change to a block.
     pub fn block(target: BlockId, kind: EditKind, text: impl Into<String>) -> Self {
-        Self { target: Some(target), kind, text: text.into(), page_break: false }
+        Self { target: Some(target), kind, text: text.into(), page_break: false, reason: String::new() }
     }
 
     /// Adds (`on`) or removes the page break before `target`.
@@ -114,7 +118,7 @@ impl Edit {
 
     /// A title change.
     pub fn title(text: impl Into<String>) -> Self {
-        Self { target: None, kind: EditKind::Title, text: text.into(), page_break: false }
+        Self { target: None, kind: EditKind::Title, text: text.into(), page_break: false, reason: String::new() }
     }
 }
 
@@ -325,6 +329,75 @@ pub struct ProposalQueue {
 /// The time over which characters deleted by automatic approval are added up (milliseconds).
 const DELETE_WINDOW_MS: u64 = 5 * 60 * 1000;
 
+/// Checks one change and puts it into the form to be registered. `seen` holds the blocks already set to
+/// change in the same proposal.
+fn checked(doc: &Document, base_rev: u64, mut e: Edit, seen: &mut HashSet<(BlockId, bool)>) -> Result<ProposedEdit, ProposeError> {
+    if e.kind == EditKind::Title {
+        e.text = clean_title(&e.text).ok_or(ProposeError::BadTitle)?;
+        return Ok(ProposedEdit {
+            base_text: doc.meta.title.clone(),
+            base_kind: BlockKind::Paragraph,
+            edit: e,
+            state: EditState::Pending,
+            original_text: None,
+        });
+    }
+    let mut target = e.target.clone().ok_or(ProposeError::NoTarget)?;
+    let i = doc.index_of(&target).ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
+    let page = e.kind == EditKind::PageBreak;
+    if page {
+        // The page cannot break inside a table, so it goes before the table
+        let i = doc.page_break_owner(i);
+        target = doc.blocks()[i].id.clone();
+        e.target = Some(target.clone());
+        if i == 0 {
+            return Err(ProposeError::FirstBlock(target));
+        }
+        if doc.page_break_at(i) == e.page_break {
+            return Err(ProposeError::PageBreakIsSo(target, e.page_break));
+        }
+    }
+    let b = doc.block(&target).expect("上で確かめた");
+    if e.text.contains(PAGE_BREAK_TAG) && !b.text().contains(PAGE_BREAK_TAG) {
+        return Err(ProposeError::PageBreakTag);
+    }
+    let described = b.picture().is_some() && matches!(e.kind, EditKind::Replace | EditKind::Delete);
+    if described && e.kind == EditKind::Delete {
+        return Err(ProposeError::Picture(target));
+    }
+    if described {
+        // The description of a picture is held in one line, with symbols as plain characters
+        e.text = Picture::clean_alt(&e.text);
+    } else if e.kind != EditKind::Delete {
+        check_formulas(&e.text)?;
+    }
+    if e.kind != EditKind::InsertAfter {
+        if b.attrs.protected {
+            return Err(ProposeError::Protected(target));
+        }
+        if doc.changed_at(&target) > base_rev {
+            return Err(ProposeError::Changed(target));
+        }
+        if !seen.insert((target.clone(), page)) {
+            return Err(ProposeError::Duplicate(target));
+        }
+    }
+    Ok(ProposedEdit {
+        base_text: b.source(),
+        base_kind: b.attrs.kind,
+        edit: e,
+        state: EditState::Pending,
+        original_text: None,
+    })
+}
+
+/// Checks changes one by one and separates those that can be accepted from the reasons for refusing (in the
+/// same order). Used when all should not be refused because of one.
+pub fn sort_out(doc: &Document, base_rev: u64, edits: Vec<Edit>) -> Vec<Result<Edit, ProposeError>> {
+    let mut seen = HashSet::new();
+    edits.into_iter().map(|e| checked(doc, base_rev, e, &mut seen).map(|p| p.edit)).collect()
+}
+
 impl ProposalQueue {
     pub fn new() -> Self {
         Self::default()
@@ -377,67 +450,10 @@ impl ProposalQueue {
         }
         // A page break can be proposed together with a rewrite of the text, so overlaps are checked
         // separately
-        let mut seen = std::collections::HashSet::new();
+        let mut seen = HashSet::new();
         let mut items = Vec::with_capacity(edits.len());
-        for mut e in edits {
-            if e.kind == EditKind::Title {
-                e.text = clean_title(&e.text).ok_or(ProposeError::BadTitle)?;
-                items.push(ProposedEdit {
-                    base_text: doc.meta.title.clone(),
-                    base_kind: BlockKind::Paragraph,
-                    edit: e,
-                    state: EditState::Pending,
-                    original_text: None,
-                });
-                continue;
-            }
-            let mut target = e.target.clone().ok_or(ProposeError::NoTarget)?;
-            let i = doc.index_of(&target).ok_or_else(|| ProposeError::NoBlock(target.clone()))?;
-            let page = e.kind == EditKind::PageBreak;
-            if page {
-                // The page cannot break inside a table, so it goes before the table
-                let i = doc.page_break_owner(i);
-                target = doc.blocks()[i].id.clone();
-                e.target = Some(target.clone());
-                if i == 0 {
-                    return Err(ProposeError::FirstBlock(target));
-                }
-                if doc.page_break_at(i) == e.page_break {
-                    return Err(ProposeError::PageBreakIsSo(target, e.page_break));
-                }
-            }
-            let b = doc.block(&target).expect("上で確かめた");
-            if e.text.contains(PAGE_BREAK_TAG) && !b.text().contains(PAGE_BREAK_TAG) {
-                return Err(ProposeError::PageBreakTag);
-            }
-            let described = b.picture().is_some() && matches!(e.kind, EditKind::Replace | EditKind::Delete);
-            if described && e.kind == EditKind::Delete {
-                return Err(ProposeError::Picture(target));
-            }
-            if described {
-                // The description of a picture is held in one line, with symbols as plain characters
-                e.text = Picture::clean_alt(&e.text);
-            } else if e.kind != EditKind::Delete {
-                check_formulas(&e.text)?;
-            }
-            if e.kind != EditKind::InsertAfter {
-                if b.attrs.protected {
-                    return Err(ProposeError::Protected(target));
-                }
-                if doc.changed_at(&target) > base_rev {
-                    return Err(ProposeError::Changed(target));
-                }
-                if !seen.insert((target.clone(), page)) {
-                    return Err(ProposeError::Duplicate(target));
-                }
-            }
-            items.push(ProposedEdit {
-                base_text: b.source(),
-                base_kind: b.attrs.kind,
-                edit: e,
-                state: EditState::Pending,
-                original_text: None,
-            });
+        for e in edits {
+            items.push(checked(doc, base_rev, e, &mut seen)?);
         }
         self.next += 1;
         let id = format!("pr_{}", self.next);

@@ -346,7 +346,7 @@ impl App {
                 if !c.edits.is_empty() {
                     let now = self.now_ms();
                     let busy = self.busy_block(now);
-                    let ok = self.ai.propose_own(&mut self.session, run.ai.name(), p.asked.rev, c.edits, &t!("proof-summary"), &c.reason, now, busy.as_ref());
+                    let ok = self.ai.propose_own(&mut self.session, run.ai.name(), p.asked.rev, c.edits, &t!("proof-summary"), now, busy.as_ref());
                     match ok {
                         Ok(()) => run.found += c.used,
                         Err(e) => {
