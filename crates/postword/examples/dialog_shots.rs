@@ -473,6 +473,7 @@ fn footnote_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     // Name, paragraph counted from the end of the text, where to select, text to type, screen size, whether
     // manuscript paper
     let long = note.repeat(14);
+    #[expect(clippy::type_complexity)]
     let cases: &[(&str, usize, &str, Option<(f32, f32)>, bool)] = &[
         ("", 5, note, None, false),
         ("-edit", 11, "", None, false),
