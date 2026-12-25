@@ -75,8 +75,8 @@ pub trait SignIn: Asker {
     /// Starts a login. Open the returned [`Waiting::url`] in the browser, and wait with [`Waiting::finish`].
     fn sign_in(&self) -> Result<Box<dyn Waiting>, AskError>;
 
-    /// Deletes the login information from the PC. Also asks the other side to make it unusable (deleted even
-    /// if that does not arrive).
+    /// Deletes the login information from the PC. Also asks the other side in the background to make it
+    /// unusable (deleted even if that does not arrive).
     fn sign_out(&self) -> std::io::Result<()>;
 }
 

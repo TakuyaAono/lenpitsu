@@ -35,6 +35,7 @@ mod picture;
 mod popup;
 mod ruby;
 mod footnote;
+mod proof_run;
 mod proofread;
 mod training;
 mod history;
@@ -480,6 +481,7 @@ impl App {
         let busy = self.busy_block(now);
         self.ai.request = self.request().cloned();
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
+        self.poll_proofreading(ctx);
         // If fonts or characters are being replaced, it is shown after that closes
         let arrived = std::mem::take(&mut self.ai.arrived);
         if let Some(p) = self.ai.queue.proposals().last().filter(|_| arrived) {

@@ -65,7 +65,6 @@ struct Saved {
 struct Tokens {
     access: String,
     refresh: String,
-    id: String,
     /// When it expires (seconds since 1970).
     until: u64,
     sub: String,
@@ -220,7 +219,6 @@ impl Inner {
             let next = Tokens {
                 access: new.access_token,
                 refresh: new.refresh_token.unwrap_or(t.refresh),
-                id: new.id_token.unwrap_or(t.id),
                 until: now() + new.expires_in.unwrap_or(3600),
                 ..t
             };
@@ -395,10 +393,10 @@ impl SignIn for ChatGpt {
             ("code_challenge_method", "S256"),
             ("code_challenge", &challenge),
         ];
-        match (&saved.client, &saved.tokens) {
-            (None, _) => pairs.push(("agent_name_hint", APP_NAME)),
-            (_, Some(t)) => pairs.push(("id_token_hint", &t.id)),
-            _ => {}
+        // id_token_hint is not used when logging in again (the address becomes long, and Windows sometimes
+        // cannot open the browser)
+        if saved.client.is_none() {
+            pairs.push(("agent_name_hint", APP_NAME));
         }
         let url = format!("{}/api/accounts/authorize?{}", self.inner.servers.issuer, form(&pairs));
         Ok(Box::new(Pending { inner: self.inner.clone(), listener, url, back, state, nonce, verifier, client: saved.client }))
@@ -411,18 +409,22 @@ impl SignIn for ChatGpt {
             self.inner.write(s)?;
             Ok(old)
         });
-        // Makes it unusable on the other side too. Even if this does not arrive, it is already deleted from
-        // the PC
-        if let Ok((Some(client), Some(t))) = &out {
-            let cancel = Cancel::new();
-            let _ = self.inner.discovery("revocation_endpoint", &cancel).and_then(|url| {
-                self.inner.post(&url, &[("token", &t.refresh), ("token_type_hint", "refresh_token"), ("client_id", client)], &cancel)
-            });
-        }
-        out.map(|_| ()).map_err(|e| match e {
+        let (client, tokens) = out.map_err(|e| match e {
             AskError::Other(s) => io::Error::other(s),
             _ => io::Error::other("sign out"),
-        })
+        })?;
+        // Makes it unusable on the other side too. Even if this does not arrive, it is already deleted from
+        // the PC
+        if let (Some(client), Some(t)) = (client, tokens) {
+            let inner = self.inner.clone();
+            std::thread::spawn(move || {
+                let cancel = Cancel::new();
+                let _ = inner.discovery("revocation_endpoint", &cancel).and_then(|url| {
+                    inner.post(&url, &[("token", &t.refresh), ("token_type_hint", "refresh_token"), ("client_id", &client)], &cancel)
+                });
+            });
+        }
+        Ok(())
     }
 }
 
@@ -492,7 +494,6 @@ impl Pending {
                 (true, Some(refresh)) => Some(Tokens {
                     access: new.access_token,
                     refresh,
-                    id,
                     until: now() + new.expires_in.unwrap_or(3600),
                     sub: who.sub,
                     email: who.email,

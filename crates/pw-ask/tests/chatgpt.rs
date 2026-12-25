@@ -289,6 +289,10 @@ fn sign_in_then_ask() {
     // anew next time
     ai.sign_out().unwrap();
     assert_eq!(ai.account(), None);
+    let end = Instant::now() + Duration::from_secs(5);
+    while m.asked().last().unwrap() != "/revoke" && Instant::now() < end {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     let last = m.world(|w| w.seen.last().unwrap().clone());
     assert_eq!((last.0.as_str(), pairs(&last.2)["token"].as_str()), ("/revoke", "refresh-1"));
     let (_, again, _) = m.sign_in(&ai, "code=C&client_id=oaiapp_1");

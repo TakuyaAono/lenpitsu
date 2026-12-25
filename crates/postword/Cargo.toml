@@ -19,6 +19,7 @@ rfd.workspace = true
 pw-model.workspace = true
 pw-page.workspace = true
 pw-core.workspace = true
+pw-ask.workspace = true
 pw-i18n.workspace = true
 pw-dirs.workspace = true
 pw-history.workspace = true

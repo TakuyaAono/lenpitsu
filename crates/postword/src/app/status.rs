@@ -32,6 +32,8 @@ enum Act {
     Overwrite,
     Save,
     Connect,
+    /// Shows the card of the proofreading.
+    Proofreading,
     Proposals,
 }
 
@@ -189,6 +191,10 @@ impl App {
                 self.open_settings(SettingsTab::Connect);
                 None
             }
+            Act::Proofreading => {
+                self.show_proposal_list(true);
+                None
+            }
             Act::Proposals => {
                 // The command of the proposal list shows and hides it, so it is opened from the closed state
                 // (if it is open, it stays open)
@@ -241,6 +247,9 @@ impl App {
 
     fn status_right(&self) -> Vec<Item> {
         let mut v = vec![self.status_ai()];
+        if let Some((done, total)) = self.proof.progress() {
+            v.push(Item::new(t!("proof-status", done = done, total = total)).look(StatusLook::Blue).act(Act::Proofreading));
+        }
         let pending = self.ai.queue.pending_count();
         if pending > 0 {
             v.push(Item::new(t!("status-pending", count = pending)).look(StatusLook::Blue).act(Act::Proposals));
