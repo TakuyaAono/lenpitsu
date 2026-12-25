@@ -44,6 +44,9 @@ pub struct Definition {
     /// When the client can also take an extension besides the settings file, how to tell whether it is
     /// installed.
     pub extension: Option<Extension>,
+    /// What differs on Linux.
+    #[serde(default)]
+    pub linux: Linux,
     /// What to do to use it after connecting (language tag → text).
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
@@ -108,6 +111,21 @@ pub struct Extension {
     pub enabled: String,
 }
 
+/// Places used instead of the same entries of the main part when running on Linux. Entries not written
+/// (empty) use those of the main part.
+#[derive(Clone, Debug, Default, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Linux {
+    /// Instead of `installed`.
+    pub installed: Vec<String>,
+    /// Instead of `config.paths`.
+    pub paths: Vec<String>,
+    /// Instead of `cli.program`.
+    pub program: Vec<String>,
+    /// Instead of `extension.paths`.
+    pub extension: Vec<String>,
+}
+
 /// Embedded definitions.
 const EMBEDDED: &[(&str, &str)] = &[
     ("claude-desktop", include_str!("../../clients/claude-desktop.toml")),
@@ -123,7 +141,7 @@ const EMBEDDED: &[(&str, &str)] = &[
 
 /// Where the user places definition files.
 pub fn user_dir() -> Option<PathBuf> {
-    system_env("APPDATA").map(|a| PathBuf::from(a).join("PostWord").join("clients"))
+    pw_dirs::config().map(|d| d.join("clients"))
 }
 
 /// Reads the embedded definitions and those in `user_dir`. Files that could not be read are returned second,
@@ -159,6 +177,9 @@ pub fn load(user_dir: Option<&Path>) -> (Vec<Definition>, Vec<(String, String)>)
 pub fn parse(id: &str, text: &str, embedded: bool) -> Result<Definition, String> {
     let mut d: Definition = toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
     d.id = id.to_string();
+    if cfg!(target_os = "linux") {
+        d.use_linux();
+    }
     if d.name.trim().is_empty() || d.config.paths.is_empty() || d.config.servers.is_empty() {
         return Err("name, config.paths and config.servers must not be empty".into());
     }
@@ -183,12 +204,17 @@ pub fn parse(id: &str, text: &str, embedded: bool) -> Result<Definition, String>
     Ok(d)
 }
 
+/// What `~` points to.
+fn user_home(env: Env<'_>) -> Option<String> {
+    if cfg!(windows) { env("USERPROFILE") } else { env("HOME") }
+}
+
 /// Replaces `{variable}`, `{variable|fallback}` and a leading `~`. `None` if the variable is missing.
 /// Also `None` if the result is not an absolute path or contains `..`.
 pub fn expand(pattern: &str, env: Env<'_>) -> Option<PathBuf> {
     let home = |s: &str| -> Option<String> {
         match s.strip_prefix('~') {
-            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => Some(env("USERPROFILE")? + rest),
+            Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => Some(user_home(env)? + rest),
             _ => Some(s.to_string()),
         }
     };
@@ -243,6 +269,20 @@ fn glob(p: &Path) -> Vec<PathBuf> {
 }
 
 impl Definition {
+    /// Switches to the places in [`Linux`].
+    fn use_linux(&mut self) {
+        let l = std::mem::take(&mut self.linux);
+        let put = |to: Option<&mut Vec<String>>, from: Vec<String>| {
+            if let Some(to) = to.filter(|_| !from.is_empty()) {
+                *to = from;
+            }
+        };
+        put(Some(&mut self.installed), l.installed);
+        put(Some(&mut self.config.paths), l.paths);
+        put(self.cli.as_mut().map(|c| &mut c.program), l.program);
+        put(self.extension.as_mut().map(|x| &mut x.paths), l.extension);
+    }
+
     /// Settings files to write (or read). Empty if the client is not installed.
     pub fn config_files(&self, env: Env<'_>) -> Vec<PathBuf> {
         let all = |v: &[String]| -> Vec<PathBuf> {

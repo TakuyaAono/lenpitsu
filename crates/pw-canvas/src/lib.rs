@@ -6,7 +6,8 @@
 //! - [`table`] — editing tables, and reading pasted text as a table (independent of the UI)
 //! - [`picture`] — editing picture paragraphs (independent of the UI)
 //! - [`Canvas`] — the canvas widget (horizontal writing, and the grid of manuscript paper)
-//! - [`ImeBridge`] — connection with TSF of Windows (`tsf-ime`)
+//! - [`ImeBridge`] — connection with TSF of Windows (`tsf-ime`). On Linux and others, connection with the IME
+//!   notices that arrive at winit
 
 mod atlas;
 mod canvas;
@@ -14,6 +15,8 @@ pub mod edit;
 pub mod find;
 #[cfg(windows)]
 mod ime;
+#[cfg(not(windows))]
+mod ime_system;
 #[cfg(test)]
 mod page_break_tests;
 pub mod picture;
@@ -25,3 +28,5 @@ pub use canvas::{
 };
 #[cfg(windows)]
 pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};
+#[cfg(not(windows))]
+pub use ime_system::ImeBridge;

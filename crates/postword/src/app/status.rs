@@ -228,7 +228,7 @@ impl App {
         if self.caps {
             v.push((None, Item::new(t!("status-caps")).look(StatusLook::Tinted).tip(t!("status-caps-tip"))));
         }
-        if matches!(self.ime_status, ImeStatus::TsfFailed(_) | ImeStatus::Unsupported) {
+        if matches!(self.ime_status, ImeStatus::TsfFailed(_)) {
             v.push((None, Item::new(t!("status-no-ime")).icon(Icon::Warn).look(StatusLook::Warn).tip(self.ime_status.text())));
         }
         v

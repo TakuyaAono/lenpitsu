@@ -15,6 +15,7 @@ mod tests;
 use std::path::{Path, PathBuf};
 
 use pw_i18n::t;
+use pw_mcp::location::RELAY_EXE;
 
 pub use def::Definition;
 pub use panel::Panel;
@@ -172,29 +173,13 @@ fn extension_file() -> Option<PathBuf> {
     Some(std::env::current_exe().ok()?.with_file_name(EXTENSION_FILE)).filter(|p| p.is_file())
 }
 
-/// Opens the folder in Explorer with the file selected.
-fn show_in_folder(file: &Path) -> std::io::Result<()> {
-    // Explorer does not return failure when the file is missing; it opens another folder
-    std::fs::metadata(file)?;
-    let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    let mut cmd = std::process::Command::new(windows.join("explorer.exe"));
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        // "/select," and the path are one argument, with only the path in quotes (the usual way quotes the
-        // whole, which Explorer cannot read)
-        cmd.raw_arg(format!("/select,\"{}\"", file.display()));
-    }
-    cmd.spawn().map(|_| ())
-}
-
 /// The relay of this Lenpitsu (`lenpitsu-mcp.exe` in the same folder as `lenpitsu.exe`).
 pub fn relay_path() -> Option<PathBuf> {
     let exe = std::env::current_exe().ok()?;
     let dir = exe.parent()?;
     // When run from tests or examples, it is one level up (target\debug)
-    [dir.join("lenpitsu-mcp.exe"), dir.parent()?.join("lenpitsu-mcp.exe")]
+    [dir.join(RELAY_EXE), dir.parent()?.join(RELAY_EXE)]
         .into_iter()
         .find(|p| p.is_file())
-        .or_else(|| Some(dir.join("lenpitsu-mcp.exe")))
+        .or_else(|| Some(dir.join(RELAY_EXE)))
 }

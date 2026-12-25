@@ -8,6 +8,7 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+pw-dirs.workspace = true
 fluent-bundle.workspace = true
 unic-langid.workspace = true
 fluent-syntax.workspace = true

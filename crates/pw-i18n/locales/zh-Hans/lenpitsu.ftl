@@ -374,7 +374,7 @@ word-count-result = 字数 { $all }（不计空格 { $no_space }），段落 { $
 ime-tsf = 文字输入：TSF
 ime-tsf-failed = 文字输入：无法使用 TSF（{ $error }）
 ime-none = 文字输入：无
-ime-unsupported = 文字输入：不支持此操作系统
+ime-system = 文字输入：操作系统标准
 
 ## Connecting AI
 
@@ -602,6 +602,7 @@ cmd-view-language = 界面语言
 group-view-language = 语言
 language-title = 界面语言
 language-follow-system = 与 Windows 一致
+language-follow-system-os = 跟随系统
 language-system-now = 当前为{ $name }
 language-intro = 选择菜单和按钮使用的语言。文档的语言不会改变。
 language-from-user = 自行添加的语言文件
@@ -1186,6 +1187,7 @@ print-next = 下一张
 print-sent = 已发送到打印机（{ $count } 页）
 print-stopped = 已停止打印
 print-no-printer = 未找到可用的打印机。请在 Windows 设置中添加打印机，或导出为 PDF。
+print-no-printer-system = 未找到可用的打印机。请在系统设置中添加打印机，或导出为 PDF。
 print-pdf = 导出为 PDF…
 print-cut = 此打印机无法打印纸张边缘 { $mm } 毫米的范围，部分文字会被截掉。
 print-cut-smaller = 缩小打印

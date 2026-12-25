@@ -3539,6 +3539,7 @@ dependencies = [
  "jsonc-parser",
  "pw-canvas",
  "pw-core",
+ "pw-dirs",
  "pw-export",
  "pw-i18n",
  "pw-image",
@@ -3559,6 +3560,7 @@ dependencies = [
  "tsf-ime",
  "windows",
  "winresource",
+ "zbus",
  "zip",
 ]
 
@@ -3665,6 +3667,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "pw-dirs"
+version = "0.1.0"
+
+[[package]]
 name = "pw-export"
 version = "0.1.0"
 dependencies = [
@@ -3693,6 +3699,7 @@ version = "0.1.0"
 dependencies = [
  "fluent-bundle",
  "fluent-syntax",
+ "pw-dirs",
  "regex",
  "unic-langid",
  "windows",
@@ -3715,6 +3722,7 @@ dependencies = [
  "hyper-util",
  "ja-diff",
  "pw-core",
+ "pw-dirs",
  "pw-i18n",
  "pw-model",
  "regex",

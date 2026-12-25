@@ -98,7 +98,7 @@ impl App {
 
     /// Changes one setting and keeps it (the others stay as they are in the file).
     fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
-        let path = self.settings_path.as_deref().ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+        let path = self.settings_path.as_deref().ok_or_else(|| std::io::Error::other(crate::settings::NO_PLACE))?;
         let mut s = Settings::load_from(path);
         change(&mut s);
         s.save_to(path)
@@ -208,7 +208,8 @@ impl App {
         ui.painter().hline(ui.max_rect().x_range(), ui.cursor().top(), egui::Stroke::new(1.0, theme::RULE));
         let mut pick = None;
         let now = t!("language-system-now", name = l.system.as_str());
-        if widgets::radio_row(ui, l.chosen.is_none(), &t!("language-follow-system"), &now).clicked() {
+        let follow = if cfg!(windows) { t!("language-follow-system") } else { t!("language-follow-system-os") };
+        if widgets::radio_row(ui, l.chosen.is_none(), &follow, &now).clicked() {
             pick = Some(None);
         }
         for i in &l.items {
@@ -244,10 +245,9 @@ impl App {
 
 /// Creates the folder for language files if missing, and opens it in Explorer.
 fn open_language_folder() -> std::io::Result<()> {
-    let dir = pw_i18n::Catalog::default_user_dir().ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+    let dir = pw_i18n::Catalog::default_user_dir().ok_or_else(|| std::io::Error::other(crate::settings::NO_PLACE))?;
     std::fs::create_dir_all(&dir)?;
-    let windows = std::env::var_os("WINDIR").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
-    std::process::Command::new(windows.join("explorer.exe")).arg(&dir).spawn().map(|_| ())
+    crate::folder::open(&dir)
 }
 
 fn connect_tab(ui: &mut egui::Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel, manual: &mut bool) {
@@ -272,8 +272,8 @@ fn manual_view(ui: &mut egui::Ui, ai: &mut crate::ai::Ai) {
     use pw_mcp::ListenState;
     let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
     let relay = crate::clients::relay_path()
-        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join("lenpitsu-mcp.exe")))
-        .map_or_else(|| "lenpitsu-mcp.exe".into(), |p| p.display().to_string());
+        .or_else(|| std::env::current_exe().ok()?.parent().map(|d| d.join(pw_mcp::location::RELAY_EXE)))
+        .map_or_else(|| pw_mcp::location::RELAY_EXE.into(), |p| p.display().to_string());
     let json = format!(
         "{{\n  \"mcpServers\": {{\n    \"lenpitsu\": {{\n      \"command\": {}\n    }}\n  }}\n}}",
         json_string(&relay)

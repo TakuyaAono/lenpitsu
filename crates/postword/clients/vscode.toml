@@ -21,6 +21,9 @@ command = "{relay}"
 args = []
 tools = ["*"]
 
+[linux]
+installed = ["~/.vscode", "{XDG_CONFIG_HOME|~/.config}/Code", "{COPILOT_HOME|~/.copilot}/mcp-config.json"]
+
 [note]
 ja = "VS Code のチャットで新しい Copilot のセッションを始めると使えます。"
 en = "Start a new Copilot session in the VS Code chat to use it."

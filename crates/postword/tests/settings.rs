@@ -217,11 +217,11 @@ fn language_changes_at_once_and_is_saved() {
     let on = |h: &Harness<'static, App>, name: &str| {
         h.get_by_role_and_label(Role::RadioButton, name).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
     };
-    assert!(on(&h, "Windows に合わせる"));
+    assert!(on(&h, if cfg!(windows) { "Windows に合わせる" } else { "OS に合わせる" }));
     h.get_by_role_and_label(Role::RadioButton, "English").click();
     h.run_steps(4);
     h.get_by_role_and_label(Role::Dialog, "Settings");
-    assert!(on(&h, "English") && !on(&h, "Match Windows"));
+    assert!(on(&h, "English") && !on(&h, if cfg!(windows) { "Match Windows" } else { "Follow the system" }));
     assert_eq!(postword::settings::Settings::load_from(&path).language.as_deref(), Some("en"));
     // If it cannot be kept, say so in the window
     h.state_mut().set_settings_path(None);

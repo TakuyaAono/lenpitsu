@@ -1,8 +1,7 @@
-//! Starts the relay `lenpitsu-mcp.exe` as a child process and speaks MCP on standard input and output
-//! (connected the way Claude Desktop does). This test listens on this user's pipe in place of Lenpitsu. If
-//! Lenpitsu is running, the pipe name is taken, so the test fails (it does not report success without
-//! checking anything). To skip it without closing Lenpitsu, set `LENPITSU_SKIP_RELAY_TEST=1`.
-#![cfg(windows)]
+//! Starts the relay `lenpitsu-mcp` as a child process and speaks MCP on standard input and output (connected
+//! the way Claude Desktop does). This test listens on this user's pipe (a socket on Linux) in place of
+//! Lenpitsu. If Lenpitsu is running, the pipe name is taken, so the test fails (it does not report success
+//! without checking anything). To skip it without closing Lenpitsu, set `LENPITSU_SKIP_RELAY_TEST=1`.
 
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};

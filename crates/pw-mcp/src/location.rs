@@ -1,4 +1,5 @@
-//! Record of the location of Lenpitsu (`%LOCALAPPDATA%\PostWord\app-path.txt`).
+//! Record of the location of Lenpitsu (`%LOCALAPPDATA%\PostWord\app-path.txt`, and
+//! `~/.local/share/lenpitsu/app-path.txt` on Linux).
 //!
 //! The relay starts `lenpitsu.exe` in the same folder, but a relay installed as a Claude Desktop extension
 //! (.mcpb) is placed in the extension folder, without Lenpitsu next to it. So Lenpitsu writes its own
@@ -9,11 +10,13 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 /// Name of the Lenpitsu executable.
-pub const APP_EXE: &str = "lenpitsu.exe";
+pub const APP_EXE: &str = if cfg!(windows) { "lenpitsu.exe" } else { "lenpitsu" };
+/// Name of the relay executable.
+pub const RELAY_EXE: &str = if cfg!(windows) { "lenpitsu-mcp.exe" } else { "lenpitsu-mcp" };
 
 /// The default location of the record file.
 pub fn default_file() -> Option<PathBuf> {
-    std::env::var_os("LOCALAPPDATA").map(|l| PathBuf::from(l).join("PostWord").join("app-path.txt"))
+    pw_dirs::local_shared().map(|d| d.join("app-path.txt"))
 }
 
 /// Writes the location of Lenpitsu (only when it changed).

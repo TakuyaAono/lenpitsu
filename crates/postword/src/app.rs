@@ -65,6 +65,8 @@ pub struct App {
     ribbon: Ribbon,
     #[cfg(windows)]
     ime: Option<pw_canvas::ImeBridge>,
+    #[cfg(not(windows))]
+    ime: pw_canvas::ImeBridge,
     ime_status: ImeStatus,
     /// CapsLock is on.
     caps: bool,
@@ -229,10 +231,7 @@ impl App {
             None => (None, ImeStatus::None),
         };
         #[cfg(not(windows))]
-        let ime_status = {
-            let _ = hwnd;
-            ImeStatus::Unsupported
-        };
+        let (ime, ime_status) = (pw_canvas::ImeBridge::new(), ImeStatus::System);
         let saved_rev = doc.rev();
         let mut canvas = canvas;
         canvas.set_warn_mark(|ui, r| {
@@ -249,7 +248,6 @@ impl App {
             print_prefs: Default::default(),
             pick_printer: print_window::picker(),
             ribbon: Ribbon::new(),
-            #[cfg(windows)]
             ime,
             ime_status,
             caps: false,
@@ -302,7 +300,7 @@ impl App {
             autosaved_at: 0.0,
             autosave_failed: false,
             autosaving: None,
-            autosave_root: std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("autosave")),
+            autosave_root: pw_dirs::local().map(|d| d.join("autosave")),
             layout_cache: pw_export::LayoutCache::default(),
             reflow_only: false,
             told_same_look: false,
@@ -456,8 +454,7 @@ impl App {
         (&mut self.session, &mut self.ai)
     }
 
-    /// Starts listening for connections from AI (MCP clients) on the named pipe of this user.
-    #[cfg(windows)]
+    /// Starts listening for connections from AI (MCP clients), on the named pipe or socket of this user.
     pub fn start_mcp(&self) {
         self.ai.listen();
     }
@@ -577,12 +574,13 @@ impl App {
 
     /// The screen of one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
-        #[cfg(windows)]
         let now = self.now_ms();
         #[cfg(windows)]
         if let Some(ime) = &mut self.ime {
             ime.before(&mut self.canvas, &mut self.session, now);
         }
+        #[cfg(not(windows))]
+        self.ime.before(ui.ctx(), &mut self.canvas, &mut self.session, now);
         if self.ctx.is_none() {
             self.ctx = Some(ui.ctx().clone());
         }
@@ -811,6 +809,13 @@ impl App {
                 ctx.request_repaint();
             }
         }
+        #[cfg(not(windows))]
+        {
+            let ctx = ui.ctx();
+            if self.ime.after(ctx, &mut self.canvas, &mut self.session, ctx.text_edit_focused(), now) {
+                ctx.request_repaint();
+            }
+        }
         self.autosave();
         // Window title (prefixed with ● when there are unsaved changes)
         let t = t!("window-title", dirty = if self.is_dirty() { "● " } else { "" }, title = self.title.as_str());
@@ -848,13 +853,13 @@ impl App {
 
     /// If composing, commits the text into the document.
     fn commit_ime(&mut self) {
+        let now = self.now_ms();
         #[cfg(windows)]
-        {
-            let now = self.now_ms();
-            if let Some(ime) = &mut self.ime {
-                ime.commit_now(&mut self.canvas, &mut self.session, now);
-            }
+        if let Some(ime) = &mut self.ime {
+            ime.commit_now(&mut self.canvas, &mut self.session, now);
         }
+        #[cfg(not(windows))]
+        self.ime.commit_now(&mut self.canvas, &mut self.session, now);
     }
 
     /// Shortcuts (as listed in pw-core). Taken only when the text has the focus, or when no input box other
@@ -1417,8 +1422,9 @@ enum ImeStatus {
     TsfFailed(String),
     #[cfg_attr(not(windows), allow(dead_code))]
     None,
+    /// The standard one of the OS (IBus, Fcitx and so on on Linux).
     #[cfg_attr(windows, allow(dead_code))]
-    Unsupported,
+    System,
 }
 
 impl ImeStatus {
@@ -1427,7 +1433,7 @@ impl ImeStatus {
             Self::Tsf => t!("ime-tsf"),
             Self::TsfFailed(e) => t!("ime-tsf-failed", error = e.as_str()),
             Self::None => t!("ime-none"),
-            Self::Unsupported => t!("ime-unsupported"),
+            Self::System => t!("ime-system"),
         }
     }
 }

@@ -20,6 +20,9 @@ program = ["~/.local/bin/claude.exe", "claude.exe", "claude.cmd"]
 add = ["mcp", "add", "--scope", "user", "{name}", "--", "{relay}"]
 remove = ["mcp", "remove", "--scope", "user", "{name}"]
 
+[linux]
+program = ["~/.local/bin/claude", "claude"]
+
 [note]
 ja = "Claude Code を開き直すと使えます。"
 en = "Reopen Claude Code to use it."

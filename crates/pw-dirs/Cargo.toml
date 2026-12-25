@@ -1,0 +1,8 @@
+[package]
+name = "pw-dirs"
+version = "0.1.0"
+description = "Lenpitsu: where settings and working files are kept on each OS"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true

@@ -4,6 +4,11 @@ use serde_json::Value;
 
 const RELAY: &str = r"C:\Program Files\Lenpitsu\lenpitsu-mcp.exe";
 
+/// The settings folder of Claude Desktop.
+const CLAUDE: &str = if cfg!(target_os = "linux") { "home/.config/Claude" } else { "Roaming/Claude" };
+/// The executable of Antigravity CLI.
+const AGY: &str = if cfg!(target_os = "linux") { "home/.local/bin/agy" } else { "Local/agy/bin/agy.exe" };
+
 struct Tmp(PathBuf);
 
 impl Tmp {
@@ -25,7 +30,7 @@ impl Tmp {
     fn env(&self) -> impl Fn(&str) -> Option<String> + '_ {
         |k| {
             let sub = match k {
-                "USERPROFILE" => "home",
+                "USERPROFILE" | "HOME" => "home",
                 "APPDATA" => "Roaming",
                 "LOCALAPPDATA" => "Local",
                 _ => return None,
@@ -86,10 +91,10 @@ fn every_file_client_connects_and_disconnects() {
         assert!(register_in(&d, relay, &env).is_err());
         // Make it look installed
         if d.id == "claude-desktop" {
-            t.write("Roaming/Claude/Preferences", "{}");
+            t.write(&format!("{CLAUDE}/Preferences"), "{}");
         } else {
             let p = expand(&d.installed[0], &env).unwrap();
-            if p.extension().is_some_and(|e| e == "exe" || e == "json") {
+            if p.extension().is_some_and(|e| e == "exe" || e == "json") || p.ends_with("bin/agy") {
                 std::fs::create_dir_all(p.parent().unwrap()).unwrap();
                 std::fs::write(p, "").unwrap();
             } else {
@@ -113,7 +118,7 @@ fn antigravity_and_gemini_share_a_folder_but_are_told_apart() {
     let (agy, gemini) = (builtin("antigravity-cli"), builtin("gemini-cli"));
     let t = Tmp::new("agy");
     let env = t.env();
-    t.write("Local/agy/bin/agy.exe", "");
+    t.write(AGY, "");
     register_in(&agy, relay, &env).unwrap();
     let v: Value = serde_json::from_str(&read(&t.0.join("home/.gemini/config/mcp_config.json"))).unwrap();
     assert_eq!(v["mcpServers"][SERVER_NAME]["command"], RELAY);
@@ -147,7 +152,7 @@ fn plain_json_stays_plain_json() {
     let t = Tmp::new("plain");
     let env = t.env();
     let before = r#"{"preferences":{"a":1},"mcpServers":{"other":{"command":"x.exe"}}}"#;
-    let f = t.write("Roaming/Claude/claude_desktop_config.json", before);
+    let f = t.write(&format!("{CLAUDE}/claude_desktop_config.json"), before);
     let d = builtin("claude-desktop");
     register_in(&d, Path::new(RELAY), &env).unwrap();
     let s = read(&f);
@@ -157,7 +162,7 @@ fn plain_json_stays_plain_json() {
     assert_eq!(v["mcpServers"]["other"]["command"], "x.exe");
     assert_eq!(v["mcpServers"][SERVER_NAME]["command"], RELAY);
     assert!(s.find("preferences").unwrap() < s.find("mcpServers").unwrap());
-    assert_eq!(read(&t.0.join("Roaming/Claude/claude_desktop_config.json.lenpitsu-backup")), before);
+    assert_eq!(read(&t.0.join(CLAUDE).join("claude_desktop_config.json.lenpitsu-backup")), before);
     // Connecting twice still gives one entry
     register_in(&d, Path::new(RELAY), &env).unwrap();
     assert_eq!(read(&f).matches("\"lenpitsu\"").count(), 1);
@@ -199,6 +204,7 @@ fn broken_or_unexpected_config_is_not_overwritten() {
 }
 
 #[test]
+#[cfg(not(target_os = "linux"))] // Only Windows has two places
 fn claude_desktop_uses_every_place_in_use() {
     let t = Tmp::new("find");
     let env = t.env();
@@ -279,7 +285,7 @@ fn an_installed_extension_is_noticed() {
     let d = builtin("claude-desktop");
     let t = Tmp::new("extension");
     let env = t.env();
-    let root = "Local/Claude-Data/x";
+    let root = if cfg!(target_os = "linux") { CLAUDE } else { "Local/Claude-Data/x" };
     t.write(&format!("{root}/claude_desktop_config.json"), "{}");
     assert_eq!(status_in(&d, relay, &env), Status::NotRegistered);
     t.write(&format!("{root}/Claude Extensions/local.mcpb.lenpitsu-project.lenpitsu/manifest.json"), "{}");
@@ -321,4 +327,23 @@ fn reported_names_become_names_in_the_list() {
     ] {
         assert_eq!(name_in(&defs, reported), name);
     }
+}
+
+/// On Linux, `~` is `HOME`, and settings are looked for in `~/.config`.
+#[test]
+#[cfg(target_os = "linux")]
+fn linux_paths() {
+    let env = |k: &str| match k {
+        "HOME" => Some("/home/a".to_string()),
+        "XDG_CONFIG_HOME" => Some("/c".to_string()),
+        _ => None,
+    };
+    assert_eq!(expand("~/.cursor/mcp.json", &env).unwrap(), Path::new("/home/a/.cursor/mcp.json"));
+    assert_eq!(expand(&builtin("claude-desktop").config.paths[0], &env).unwrap(), Path::new("/c/Claude/claude_desktop_config.json"));
+    // Those registered with a command are looked for on PATH too
+    let t = Tmp::new("linux-cli");
+    let code = builtin("claude-code");
+    assert_eq!(code.program(&t.env()), None);
+    let exe = t.write("home/.local/bin/claude", "");
+    assert_eq!(code.program(&t.env()), Some(exe));
 }

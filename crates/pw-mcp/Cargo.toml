@@ -11,6 +11,7 @@ rust-version.workspace = true
 [dependencies]
 pw-model.workspace = true
 pw-i18n.workspace = true
+pw-dirs.workspace = true
 pw-core.workspace = true
 ja-diff.workspace = true
 rmcp = { workspace = true, features = ["client"] }

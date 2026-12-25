@@ -59,7 +59,17 @@ fn process_alive(pid: u32, written: u64) -> bool {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn process_alive(pid: u32, written: u64) -> bool {
+    let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) else { return false };
+    // The name (in parentheses) may contain spaces, so count from after the last parenthesis. The start time
+    // is counted in 1/100 seconds from the start of the OS
+    let ticks = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19)?.parse::<u64>().ok());
+    let boot = std::fs::read_to_string("/proc/stat").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse::<u64>().ok());
+    !ticks.zip(boot).is_some_and(|(t, b)| b + t / 100 > written + 1)
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn process_alive(_pid: u32, _written: u64) -> bool {
     false
 }
@@ -359,7 +369,7 @@ mod tests {
 
     /// Finds the autosave even if the number of the ended process is now used by another program (here, this
     /// test). Empty places are cleaned up.
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "linux"))]
     #[test]
     fn finds_files_of_a_reused_process_number() {
         let root = std::env::temp_dir().join(format!("pw-recover-reused-{}", std::process::id()));

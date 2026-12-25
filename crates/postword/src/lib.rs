@@ -5,6 +5,7 @@ pub mod ai;
 pub mod app;
 pub mod clients;
 pub mod fetch;
+mod folder;
 pub mod font_store;
 pub mod lang;
 pub mod print;

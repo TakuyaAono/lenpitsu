@@ -6,7 +6,7 @@
 //!
 //! Coordinates and sizes are in pt, with the origin at the top left of the page and y pointing down.
 
-mod pdf;
+pub mod pdf;
 mod raster;
 mod license;
 pub mod vector;

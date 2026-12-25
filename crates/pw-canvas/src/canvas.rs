@@ -1831,7 +1831,6 @@ impl Canvas {
     }
 
     /// The rectangle of the canvas (screen coordinates).
-    #[cfg(windows)]
     pub(crate) fn editor_rect(&self) -> Rect {
         if self.sheets.on {
             return self.genko_area().translate(self.origin.to_vec2());
@@ -1840,7 +1839,6 @@ impl Canvas {
         Rect::from_min_size(self.origin, vec2(2000.0, h))
     }
 
-    #[cfg(windows)]
     pub(crate) fn after_external_edit(&mut self, s: Selection) {
         self.after_edit(s);
     }

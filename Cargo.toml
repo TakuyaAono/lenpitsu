@@ -27,6 +27,7 @@ pw-ui = { path = "crates/pw-ui" }
 pw-canvas = { path = "crates/pw-canvas" }
 pw-export = { path = "crates/pw-export" }
 pw-i18n = { path = "crates/pw-i18n" }
+pw-dirs = { path = "crates/pw-dirs" }
 tsf-ime = { path = "crates/tsf-ime", version = "0.1.0" }
 
 # External crates (licenses are checked by deny.toml)
@@ -121,6 +122,8 @@ windows-core = "0.62.2"
 raw-window-handle = "0.6.2"
 # Open and save dialogs (the common dialogs of Windows. MIT)
 rfd = { version = "0.18.0", default-features = false }
+# D-Bus, used to ask for the print dialog on Linux (MIT; accesskit, the screen reader part, uses it too)
+zbus = { version = "5.19.0", default-features = false, features = ["async-io", "blocking-api"] }
 # pw-i18n: language files (Fluent. Apache-2.0 OR MIT) and language tags (MIT OR Apache-2.0)
 fluent-bundle = "0.16.0"
 unic-langid = "0.9.6"

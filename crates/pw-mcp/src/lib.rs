@@ -4,7 +4,8 @@
 //! - [`tools`] — what the tools do (can be tested apart from connections). The side that holds the documents
 //!   implements [`Host`]
 //! - [`server`] — the rmcp server. Passes calls to the UI thread through [`Bridge`]
-//! - [`pipe`] — name and access rights of the named pipe (Windows)
+//! - `pipe` — name and access rights of the named pipe (Windows)
+//! - `socket` — the Unix domain socket used in its place (Linux)
 //! - [`forward`] — server of the stdio relay. [`calllog`] — log of the tool calls of the relay (never records
 //!   document text)
 //! - [`start_pipe_server`] — starts listening on the named pipe in another thread
@@ -17,6 +18,8 @@ pub mod location;
 pub mod pipe;
 pub mod prompts;
 pub mod server;
+#[cfg(unix)]
+pub mod socket;
 pub mod tools;
 
 pub use server::{Bridge, Call, Client, DocServer, HTTP_IDLE, Wake};
@@ -32,9 +35,8 @@ pub enum ListenState {
     Failed(String),
 }
 
-/// Starts listening on the named pipe of this user ([`pipe::pipe_name`]) in another thread. Makes a server
-/// from `bridge` for each connection. The result (listening, or failed) is reported through `on_state`.
-#[cfg(windows)]
+/// Starts listening on the named pipe of this user (a socket on Linux) in another thread. Makes a server from
+/// `bridge` for each connection. The result (listening, or failed) is reported through `on_state`.
 pub fn start_pipe_server(
     bridge: &Bridge,
     on_state: impl Fn(ListenState) + Send + 'static,
@@ -44,7 +46,6 @@ pub fn start_pipe_server(
 
 /// [`start_pipe_server`] with a name that can be specified (`None` means the name for this user; tests use
 /// other names).
-#[cfg(windows)]
 pub fn start_pipe_server_named(
     bridge: &Bridge,
     name: Option<String>,
@@ -62,6 +63,7 @@ pub fn start_pipe_server_named(
                 Err(e) => return on_state(ListenState::Failed(e.to_string())),
             };
             rt.block_on(async move {
+                #[cfg(windows)]
                 let run = async {
                     let name = match name {
                         Some(n) => n,
@@ -103,10 +105,40 @@ pub fn start_pipe_server_named(
                     #[allow(unreachable_code)]
                     Ok::<(), std::io::Error>(())
                 };
+                #[cfg(unix)]
+                let run = async {
+                    let path = match name {
+                        Some(n) => n.into(),
+                        None => socket::socket_path()?,
+                    };
+                    let server = socket::Server::bind(&path)?;
+                    on_state(ListenState::Listening(path.display().to_string()));
+                    let mut failures = 0;
+                    loop {
+                        match server.accept().await {
+                            Ok(s) => {
+                                failures = 0;
+                                let svc = maker();
+                                tokio::spawn(async move {
+                                    let _ = svc.serve_io(s).await;
+                                });
+                            }
+                            Err(e) if failures >= 10 => return Err(e),
+                            // One failure does not end it
+                            Err(_) => {
+                                failures += 1;
+                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+                            }
+                        }
+                    }
+                    #[allow(unreachable_code)]
+                    Ok::<(), std::io::Error>(())
+                };
                 if let Err(e) = run.await {
-                    let msg = if e.raw_os_error() == Some(5) {
-                        // ERROR_ACCESS_DENIED: another Lenpitsu (or another process) holds a pipe of the same
-                        // name
+                    // On Windows, ERROR_ACCESS_DENIED: another Lenpitsu (or another process) has a pipe of
+                    // the same name
+                    let in_use = if cfg!(windows) { e.raw_os_error() == Some(5) } else { e.kind() == std::io::ErrorKind::AddrInUse };
+                    let msg = if in_use {
                         pw_i18n::tr("connect-pipe-in-use")
                     } else {
                         e.to_string()

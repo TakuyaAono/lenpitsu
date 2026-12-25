@@ -383,7 +383,7 @@ word-count-result = { $all } characters ({ $no_space } without spaces), { $parag
 ime-tsf = Text input: TSF
 ime-tsf-failed = Text input: cannot use TSF ({ $error })
 ime-none = Text input: none
-ime-unsupported = Text input: unsupported OS
+ime-system = Text input: the standard one of the OS
 
 ## Connecting AI
 
@@ -646,6 +646,7 @@ cmd-view-language = Display language
 group-view-language = Language
 language-title = Display language
 language-follow-system = Match Windows
+language-follow-system-os = Follow the system
 language-system-now = Currently { $name }
 language-intro = Choose the language for menus and buttons. The language of your document does not change.
 language-from-user = Added language file
@@ -1317,6 +1318,7 @@ print-sent = Sent to the printer ({ $count ->
 })
 print-stopped = Printing stopped
 print-no-printer = No printer was found. Add a printer in Windows Settings, or export as PDF.
+print-no-printer-system = No printer was found. Add a printer in the system settings, or export as PDF.
 print-pdf = Export as PDF…
 print-cut = This printer cannot print the outer { $mm } mm of the paper. Some of the text will be cut off.
 print-cut-smaller = Print smaller

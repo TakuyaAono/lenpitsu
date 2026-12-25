@@ -374,7 +374,7 @@ word-count-result = 字数 { $all }（空白を除くと { $no_space }）、段�
 ime-tsf = 日本語入力: TSF
 ime-tsf-failed = 日本語入力: TSF を使えない（{ $error }）
 ime-none = 日本語入力: なし
-ime-unsupported = 日本語入力: 未対応の OS
+ime-system = 日本語入力: OS の標準
 
 ## Connecting AI
 
@@ -602,6 +602,7 @@ cmd-view-language = 画面の言語
 group-view-language = 言語
 language-title = 画面の言語
 language-follow-system = Windows に合わせる
+language-follow-system-os = OS に合わせる
 language-system-now = いまは{ $name }
 language-intro = メニューやボタンに使う言語を選びます。文書の言語は変わりません。
 language-from-user = 追加した言語ファイル
@@ -1187,6 +1188,7 @@ print-next = 次の紙
 print-sent = 印刷に送りました（{ $count } ページ）
 print-stopped = 印刷を止めました
 print-no-printer = 使えるプリンターが見つかりません。Windows の設定でプリンターを足すか、PDF に書き出してください。
+print-no-printer-system = 使えるプリンターが見つかりません。OS の設定でプリンターを足すか、PDF に書き出してください。
 print-pdf = PDF に書き出す…
 print-cut = このプリンターでは、紙の端の { $mm } mm が刷れません。文字の一部が切れます。
 print-cut-smaller = 縮めて刷る

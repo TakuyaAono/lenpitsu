@@ -20,6 +20,7 @@ pw-model.workspace = true
 pw-page.workspace = true
 pw-core.workspace = true
 pw-i18n.workspace = true
+pw-dirs.workspace = true
 toml.workspace = true
 pw-ui.workspace = true
 pw-canvas.workspace = true
@@ -42,6 +43,8 @@ windows.workspace = true
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { workspace = true, features = ["wayland", "x11"] }
 rfd = { workspace = true, features = ["xdg-portal"] }
+# Asks for the print dialog (the XDG portal) over D-Bus
+zbus.workspace = true
 
 [build-dependencies]
 winresource.workspace = true

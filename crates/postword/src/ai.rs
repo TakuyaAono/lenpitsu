@@ -184,8 +184,7 @@ impl Ai {
         }
     }
 
-    /// Starts listening on the named pipe of this user.
-    #[cfg(windows)]
+    /// Starts listening on the named pipe of this user (a socket on Linux).
     pub fn listen(&self) {
         let st = self.listen.clone();
         let ctx = self.ctx.clone();

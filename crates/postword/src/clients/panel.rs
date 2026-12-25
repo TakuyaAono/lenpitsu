@@ -9,7 +9,7 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon, NoticeKind};
 
 use super::def::{self, Definition};
-use super::{EXTENSION_FILE, Status, extension_file, register, relay_path, show_in_folder, status, unregister};
+use super::{EXTENSION_FILE, Status, extension_file, register, relay_path, status, unregister};
 
 /// The registration change being run (client commands take seconds, so they run on another thread).
 struct Busy {
@@ -217,7 +217,7 @@ impl Panel {
                 }
             }
             Some((d, Act::OpenFolder)) => {
-                let opened = show_in_folder(self.file.as_deref().unwrap_or(Path::new(EXTENSION_FILE)));
+                let opened = crate::folder::show(self.file.as_deref().unwrap_or(Path::new(EXTENSION_FILE)));
                 self.folder_error = opened.err().map(|e| (d.id, e.to_string()));
             }
             None => {}

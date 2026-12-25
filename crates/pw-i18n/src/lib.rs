@@ -110,7 +110,7 @@ impl Catalog {
 
     /// The default location (`%APPDATA%\PostWord\locales`).
     pub fn default_user_dir() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("PostWord").join("locales"))
+        pw_dirs::config().map(|d| d.join("locales"))
     }
 
     fn add(&mut self, tag: &str, src: Source, text: String) {
@@ -357,7 +357,8 @@ macro_rules! t {
     };
 }
 
-/// The display language of Windows (the first in the order of preference). `None` if it cannot be obtained.
+/// The display language of the OS (the first in order of preference; outside Windows, decided by `LANGUAGE`,
+/// `LC_ALL`, `LC_MESSAGES` and `LANG`). `None` if it cannot be obtained.
 pub fn system_language() -> Option<String> {
     #[cfg(windows)]
     {
@@ -382,13 +383,13 @@ pub fn system_language() -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        None
+        posix_language(&|k| std::env::var(k).ok())
     }
 }
 
-/// Language of the OS locale (on Windows, the regional format of "Language & region"; a setting separate from
-/// the display language). Used as the language of new documents. `None` if it cannot be obtained. Not read
-/// yet on systems other than Windows (to be added here when supported).
+/// The language of the OS locale (on Windows, the regional format in "Time & language", a setting separate
+/// from the display language). Used for the language of new documents. `None` if it cannot be obtained.
+/// Outside Windows, decided by `LC_ALL`, `LC_CTYPE` and `LANG`.
 pub fn system_locale_language() -> Option<String> {
     #[cfg(windows)]
     {
@@ -403,8 +404,32 @@ pub fn system_locale_language() -> Option<String> {
     }
     #[cfg(not(windows))]
     {
-        None
+        language_of_locale(&posix_locale(&["LC_ALL", "LC_CTYPE", "LANG"], &|k| std::env::var(k).ok())?)
     }
+}
+
+/// Makes a language tag from the environment variables that decide the UI language.
+#[cfg(any(not(windows), test))]
+fn posix_language(env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    let locale = posix_locale(&["LC_ALL", "LC_MESSAGES", "LANG"], env)?;
+    // LANGUAGE is a list in order of preference, such as "ja:en". It is not used when the locale is C (a rule
+    // of gettext)
+    let first = env("LANGUAGE").and_then(|l| l.split(':').find_map(locale_tag));
+    Some(first.unwrap_or(locale))
+}
+
+/// Turns the locale in the first environment variable that is not empty into a language tag. `C` and `POSIX`
+/// are `None`.
+#[cfg(any(not(windows), test))]
+fn posix_locale(names: &[&str], env: &dyn Fn(&str) -> Option<String>) -> Option<String> {
+    locale_tag(&names.iter().find_map(|n| env(n).filter(|v| !v.is_empty()))?)
+}
+
+/// `ja_JP.UTF-8` → `ja-JP`.
+#[cfg(any(not(windows), test))]
+fn locale_tag(name: &str) -> Option<String> {
+    let base = name.split(['.', '@']).next()?;
+    if matches!(base, "C" | "POSIX") { None } else { normalize_tag(&base.replace('_', "-")) }
 }
 
 /// Makes a document language tag from a locale name. The region is dropped (`ja-JP` → `ja`). Chinese is

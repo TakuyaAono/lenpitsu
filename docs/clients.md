@@ -5,7 +5,7 @@ The "Connect" button in "Connecting AI" reads a **definition file** per client a
 A definition file is TOML that only says what to write, where, and in which settings file. It is not code that runs.
 
 - Embedded definitions: `crates/postword/clients/*.toml`
-- Definitions added by the user: `%APPDATA%\PostWord\clients\*.toml`. With the same file name as an embedded definition, the added one takes precedence (the same idea as language files). Read when "Connecting AI" in "Settings" opens
+- Definitions added by the user: `%APPDATA%\PostWord\clients\*.toml` (`~/.config/lenpitsu/clients/*.toml` on Linux). With the same file name as an embedded definition, the added one takes precedence (the same idea as language files). Read when "Connecting AI" in "Settings" opens
 
 ## Format
 
@@ -25,6 +25,10 @@ servers = ["mcpServers"]              # keys leading to the list of servers
 command = "{relay}"                   # replaced with the location of the relay
 args = []
 
+# [linux]                             # write only what differs on Linux (the same as above if omitted)
+# installed = ["~/.config/myapp"]     # instead of installed
+# paths = ["~/.config/myapp/mcp.json"]  # instead of config.paths
+
 [note]                                # guidance after connecting (per language tag; English if missing)
 ja = "My App を起動し直すと使えます。"
 en = "Restart My App to use it."
@@ -32,7 +36,7 @@ en = "Restart My App to use it."
 
 | Notation | Meaning |
 | --- | --- |
-| `~` | The user's folder (`%USERPROFILE%`) |
+| `~` | The user's folder (`%USERPROFILE%`; `$HOME` on Linux) |
 | `{VARIABLE}` | Environment variable. If missing, the candidate is not used |
 | `{VARIABLE\|substitute}` | Environment variable. If missing, the substitute place |
 | `*` | Part of a folder name (`Claude_*` and so on). Not usable in file names |

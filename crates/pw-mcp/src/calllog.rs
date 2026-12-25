@@ -1,8 +1,8 @@
 //! Log of the tool calls of the relay (`lenpitsu-mcp.exe`).
 //!
-//! Some MCP clients do not log tool calls from a chat (Claude Desktop does not record
-//! the traffic of its 2nd connection). So that calls can be checked whatever route they came by,
-//! the relay itself records when, from which client and which tool was called, and how it went.
+//! Some MCP clients do not log tool calls from a chat (Claude Desktop does not record the traffic of its 2nd
+//! connection). So that calls can be checked whatever route they came by, the relay itself records when, from
+//! which client and which tool was called, and how it went.
 //!
 //! Conditions:
 //!
@@ -13,9 +13,9 @@
 //! 3. The size is limited by rotation. When a file exceeds [`MAX_BYTES`], `relay.log` moves to `relay.1.log`
 //!    (and the previous `relay.1.log` to `relay.2.log`, and so on), and only [`KEEP`] old ones are kept
 //!
-//! The location is `%LOCALAPPDATA%\PostWord\logs\relay.log` (can be replaced with the environment variable
-//! `POSTWORD_LOG_DIR`, for tests). One line is one JSON record. Times are UTC (easy to compare with
-//! `mcp-server-*.log` of Claude Desktop).
+//! The location is `%LOCALAPPDATA%\PostWord\logs\relay.log`, and `~/.local/share/lenpitsu/logs/relay.log` on
+//! Linux (can be replaced with the environment variable `POSTWORD_LOG_DIR`, for tests). One line is one JSON
+//! record. Times are UTC (easy to compare with `mcp-server-*.log` of Claude Desktop).
 //!
 //! Several relays write to the same file (Claude Desktop starts two, and Claude Code one). Each line is
 //! written in a single append, so lines do not mix. If two relays rotate at the same time, an old file may
@@ -79,12 +79,13 @@ impl CallLog {
         }
     }
 
-    /// The default location: `POSTWORD_LOG_DIR`, or `%LOCALAPPDATA%\PostWord\logs` without it.
+    /// The default location: `POSTWORD_LOG_DIR`, or else `logs` in the place for working files
+    /// ([`pw_dirs::local`]).
     pub fn default_dir() -> Option<PathBuf> {
         if let Some(d) = std::env::var_os("POSTWORD_LOG_DIR").filter(|d| !d.is_empty()) {
             return Some(PathBuf::from(d));
         }
-        std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("PostWord").join("logs"))
+        pw_dirs::local().map(|d| d.join("logs"))
     }
 
     /// The log at the default location. `None` if the location is unknown (no log is written).

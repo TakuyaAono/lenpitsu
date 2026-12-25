@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use pdf_writer::types::{ActionType, AnnotationType, CidFontType, TextRenderingMode, FontFlags, SystemInfo, UnicodeCmap};
 use pdf_writer::{Content, Filter, Finish, Name, Pdf, Rect, Ref, Str, TextStr};
 
-use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, SLANT, glyph_advance};
+use crate::{Color, Document, EMBOLDEN, GlyphRun, HOLE, Item, Page, SLANT, glyph_advance};
 
 /// Glyphs used per font, and the characters they stand for.
 #[derive(Default)]
@@ -22,10 +22,37 @@ fn collect_run(uses: &mut [FontUse], run: &GlyphRun) {
     }
 }
 
+/// A page placed on one page of a PDF. Lengths are in pt, and `x` and `y` are from the top left (y points
+/// down).
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Placed {
+    /// Page number.
+    pub page: usize,
+    pub x: f32,
+    pub y: f32,
+    pub scale: f32,
+}
+
+/// One page of a PDF (one sheet of paper to print).
+#[derive(Debug, Clone, PartialEq)]
+pub struct Paper {
+    pub width: f32,
+    pub height: f32,
+    pub pages: Vec<Placed>,
+}
+
 /// Turns a document into PDF.
 pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
+    let pages: Vec<&Page> = doc.pages.iter().collect();
+    let whole = |(page, p): (usize, &&Page)| Paper { width: p.width, height: p.height, pages: vec![Placed { page, x: 0.0, y: 0.0, scale: 1.0 }] };
+    write_papers(doc, &pages, &pages.iter().enumerate().map(whole).collect::<Vec<_>>())
+}
+
+/// Makes a PDF with `pages` laid out on paper. Fonts and pictures are those of `doc` (the pages of `doc` are
+/// not used). Links are written only when a page is placed at its original size at the top left of the paper.
+pub fn write_papers(doc: &Document, pages: &[&Page], papers: &[Paper]) -> Result<Vec<u8>, String> {
     let mut uses: Vec<FontUse> = doc.fonts.iter().map(|_| FontUse::default()).collect();
-    for page in &doc.pages {
+    for page in pages {
         for item in &page.items {
             match item {
                 Item::Glyphs(r) => collect_run(&mut uses, r),
@@ -150,49 +177,61 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
 
     // Pages
     let mut page_ids = Vec::new();
-    for page in &doc.pages {
+    for paper in papers {
         let page_id = alloc.bump();
         let content_id = alloc.bump();
         page_ids.push(page_id);
-        let h = page.height;
         let mut content = Content::new();
         let mut links = Vec::new();
-        for item in &page.items {
-            match item {
-                Item::Glyphs(r) => write_run(&mut content, doc, &remappers, &uses, r, h),
-                Item::Cell(c) => write_run(&mut content, doc, &remappers, &uses, &c.run, h),
-                Item::Line { x1, y1, x2, y2, width, color } => {
-                    set_stroke(&mut content, *color);
-                    content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
-                }
-                Item::Image { x, y, w, h: ih, image, instead } => {
-                    match &images[*image] {
-                        Some((_, m)) => {
-                            let at = |u: f32, v: f32| (x + w * u, h - y - ih + ih * v);
-                            let (e, f) = at(m[4], m[5]);
-                            content.save_state();
-                            content.transform([m[0] * w, m[1] * ih, m[2] * w, m[3] * ih, e, f]);
-                            content.x_object(Name(format!("I{image}").as_bytes())).restore_state();
+        for at in &paper.pages {
+            let page = pages[at.page];
+            let h = page.height;
+            let whole = (at.x, at.y, at.scale, paper.height) == (0.0, 0.0, 1.0, h);
+            if !whole {
+                content.save_state();
+                content.transform([at.scale, 0.0, 0.0, at.scale, at.x, paper.height - at.y - h * at.scale]);
+            }
+            for item in &page.items {
+                match item {
+                    Item::Glyphs(r) => write_run(&mut content, doc, &remappers, &uses, r, h),
+                    Item::Cell(c) => write_run(&mut content, doc, &remappers, &uses, &c.run, h),
+                    Item::Line { x1, y1, x2, y2, width, color } => {
+                        set_stroke(&mut content, *color);
+                        content.set_line_width(*width).move_to(*x1, h - y1).line_to(*x2, h - y2).stroke();
+                    }
+                    Item::Image { x, y, w, h: ih, image, instead } => {
+                        match &images[*image] {
+                            Some((_, m)) => {
+                                let at = |u: f32, v: f32| (x + w * u, h - y - ih + ih * v);
+                                let (e, f) = at(m[4], m[5]);
+                                content.save_state();
+                                content.transform([m[0] * w, m[1] * ih, m[2] * w, m[3] * ih, e, f]);
+                                content.x_object(Name(format!("I{image}").as_bytes())).restore_state();
+                            }
+                            None => {
+                                set_stroke(&mut content, HOLE);
+                                content.save_state().set_line_width(0.75).set_dash_pattern([3.0, 2.0], 0.0);
+                                content.rect(*x, h - y - ih, *w, *ih).stroke().restore_state();
+                            }
                         }
-                        None => {
-                            set_stroke(&mut content, HOLE);
-                            content.save_state().set_line_width(0.75).set_dash_pattern([3.0, 2.0], 0.0);
-                            content.rect(*x, h - y - ih, *w, *ih).stroke().restore_state();
+                        instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, &uses, r, h));
+                    }
+                    Item::Link { x, y, w, h: lh, url } if whole => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
+                    Item::Link { .. } => {}
+                    Item::Rect { x, y, w, h: rh, stroke, fill } => {
+                        if let Some(f) = fill {
+                            content.set_fill_rgb(f32::from(f.0) / 255.0, f32::from(f.1) / 255.0, f32::from(f.2) / 255.0);
+                            content.rect(*x, h - y - rh, *w, *rh).fill_nonzero();
+                        }
+                        if let Some((c, lw)) = stroke {
+                            set_stroke(&mut content, *c);
+                            content.set_line_width(*lw).rect(*x, h - y - rh, *w, *rh).stroke();
                         }
                     }
-                    instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, &uses, r, h));
                 }
-                Item::Link { x, y, w, h: lh, url } => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
-                Item::Rect { x, y, w, h: rh, stroke, fill } => {
-                    if let Some(f) = fill {
-                        content.set_fill_rgb(f32::from(f.0) / 255.0, f32::from(f.1) / 255.0, f32::from(f.2) / 255.0);
-                        content.rect(*x, h - y - rh, *w, *rh).fill_nonzero();
-                    }
-                    if let Some((c, lw)) = stroke {
-                        set_stroke(&mut content, *c);
-                        content.set_line_width(*lw).rect(*x, h - y - rh, *w, *rh).stroke();
-                    }
-                }
+            }
+            if !whole {
+                content.restore_state();
             }
         }
         let data = miniz_compress(&content.finish().into_vec());
@@ -209,7 +248,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         if !annotations.is_empty() {
             p.annotations(annotations);
         }
-        p.media_box(Rect::new(0.0, 0.0, page.width, page.height)).parent(tree_id).contents(content_id);
+        p.media_box(Rect::new(0.0, 0.0, paper.width, paper.height)).parent(tree_id).contents(content_id);
         let mut res = p.resources();
         let mut fonts = res.fonts();
         for (i, r) in font_refs.iter().enumerate() {
@@ -219,7 +258,7 @@ pub fn write_pdf(doc: &Document) -> Result<Vec<u8>, String> {
         }
         fonts.finish();
         let mut objects = res.x_objects();
-        for item in &page.items {
+        for item in paper.pages.iter().flat_map(|p| &pages[p.page].items) {
             if let Item::Image { image, .. } = item
                 && let Some((r, _)) = &images[*image]
             {
@@ -409,4 +448,29 @@ fn subset_tag(i: usize) -> String {
 
 fn miniz_compress(data: &[u8]) -> Vec<u8> {
     miniz_oxide::deflate::compress_to_vec_zlib(data, 6)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pages_are_placed_on_papers() {
+        let page = |url: &str| Page {
+            width: 100.0,
+            height: 200.0,
+            items: vec![Item::Link { x: 1.0, y: 2.0, w: 3.0, h: 4.0, url: url.into() }],
+            ..Page::default()
+        };
+        let (a, b) = (page("https://a.example/"), page("https://b.example/"));
+        let doc = Document { pages: vec![a.clone()], ..Document::default() };
+        let whole = Paper { width: 100.0, height: 200.0, pages: vec![Placed { page: 0, x: 0.0, y: 0.0, scale: 1.0 }] };
+        assert_eq!(write_papers(&doc, &[&a], &[whole]).unwrap(), write_pdf(&doc).unwrap(), "そのまま置けば、いつもの PDF と同じ");
+
+        let two = Paper { width: 300.0, height: 220.0, pages: vec![Placed { page: 0, x: 10.0, y: 20.0, scale: 0.5 }, Placed { page: 1, x: 150.0, y: 20.0, scale: 0.5 }] };
+        let pdf = write_papers(&doc, &[&a, &b], &[two]).unwrap();
+        let text = String::from_utf8_lossy(&pdf);
+        assert!(text.contains("/MediaBox [0 0 300 220]") && text.contains("/Count 1"), "{text}");
+        assert!(!text.contains("a.example"), "縮めたページのリンクは書かない");
+    }
 }

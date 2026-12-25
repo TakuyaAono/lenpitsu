@@ -1,7 +1,10 @@
-//! Printing: choosing pages and laying them out on paper. Communication with the printer is in [`win`].
+//! Printing: choosing pages and laying them out on paper. Communication with the printer is in `win`
+//! (Windows) and `portal` (Linux).
 //!
 //! Lengths are in pt. The origin of the paper is the top left, and y points down.
 
+#[cfg(target_os = "linux")]
+pub mod portal;
 #[cfg(windows)]
 pub mod win;
 

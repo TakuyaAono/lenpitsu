@@ -446,7 +446,8 @@ impl App {
             Stage::Choose => self.print_choose(ctx, &mut p, true),
             Stage::NoPrinter => {
                 let (pdf, no) = (t!("print-pdf"), t!("print-cancel"));
-                match small(ctx, Icon::Warn, theme::WARN, &t!("print-no-printer"), &[(ButtonKind::Primary, &pdf), (ButtonKind::Normal, &no)]) {
+                let none = if cfg!(windows) { t!("print-no-printer") } else { t!("print-no-printer-system") };
+                match small(ctx, Icon::Warn, theme::WARN, &none, &[(ButtonKind::Primary, &pdf), (ButtonKind::Normal, &no)]) {
                     (Some(0), _) => {
                         self.run(pw_core::ids::EXPORT_PDF, ctx);
                         None
@@ -542,7 +543,7 @@ impl App {
         if active && (out.cancelled || out.button == Some(1)) { None } else { Some(Stage::Choose) }
     }
 
-    /// Shows the Windows print dialog and prepares the job for the chosen printer.
+    /// Shows the print dialog of the OS and prepares to print to suit the chosen printer.
     fn print_pick(&mut self, ctx: &egui::Context, p: &mut Print) -> Stage {
         // Print with what was just edited in the window
         let (Some(book), Some(pages)) = (p.book.clone(), p.pages()) else { return Stage::Choose };
@@ -664,6 +665,8 @@ impl App {
 pub(super) fn picker() -> Box<dyn FnMut(Ask) -> Picked> {
     #[cfg(windows)]
     return Box::new(crate::print::win::pick);
-    #[cfg(not(windows))]
+    #[cfg(target_os = "linux")]
+    return Box::new(crate::print::portal::pick);
+    #[cfg(not(any(windows, target_os = "linux")))]
     Box::new(|_| Picked::NoPrinter)
 }

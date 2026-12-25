@@ -1,6 +1,6 @@
-//! Connects a real MCP client (rmcp) over the named pipe and calls the tools.
-#![cfg(windows)]
+//! Connects with a real MCP client (rmcp) over a named pipe (a socket on Linux), and calls tools.
 
+#[cfg(windows)]
 use std::os::windows::io::AsRawHandle;
 use std::sync::Arc;
 use std::sync::mpsc;
@@ -11,6 +11,7 @@ use pw_mcp::{Bridge, DocEntry, Host, ListenState, LogEntry};
 use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Mode, Op, Session, Transaction};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
+#[cfg(windows)]
 use windows::Win32::Foundation::HANDLE;
 
 struct AppHost {
@@ -99,7 +100,11 @@ fn call(name: &str, args: serde_json::Value) -> CallToolRequestParams {
 
 #[test]
 fn client_reads_and_proposes_over_named_pipe() {
-    let name = format!(r"\\.\pipe\postword-test-{}", std::process::id());
+    let name = if cfg!(windows) {
+        format!(r"\\.\pipe\postword-test-{}", std::process::id())
+    } else {
+        std::env::temp_dir().join(format!("pw-mcp-test-{}.sock", std::process::id())).display().to_string()
+    };
     let mut bridge = Bridge::new(Arc::new(|| {}));
     let (st_tx, st_rx) = mpsc::channel();
     pw_mcp::start_pipe_server_named(&bridge, Some(name.clone()), move |s| {
@@ -130,10 +135,16 @@ fn client_reads_and_proposes_over_named_pipe() {
             .build()
             .unwrap();
         rt.block_on(async move {
+            #[cfg(windows)]
             let pipe = tokio::net::windows::named_pipe::ClientOptions::new()
                 .open(&name)
                 .unwrap();
+            #[cfg(windows)]
             assert!(pw_mcp::pipe::server_is_same_user(HANDLE(pipe.as_raw_handle())).unwrap());
+            #[cfg(unix)]
+            let pipe = tokio::net::UnixStream::connect(&name).await.unwrap();
+            #[cfg(unix)]
+            assert!(pw_mcp::socket::is_same_user(&pipe).unwrap());
             let c = ().serve(pipe).await.unwrap();
             let tools = c.list_all_tools().await.unwrap();
             let mut names: Vec<String> = tools.iter().map(|t| t.name.to_string()).collect();

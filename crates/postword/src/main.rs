@@ -89,7 +89,6 @@ fn main() -> eframe::Result {
             }
             // If documents ended without being saved last time, report them
             app.find_recoverable();
-            #[cfg(windows)]
             app.start_mcp();
             // Write down the location, so that a relay placed elsewhere, such as by the extension (.mcpb),
             // can start Lenpitsu

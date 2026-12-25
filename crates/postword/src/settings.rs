@@ -1,4 +1,5 @@
-//! Settings file `%APPDATA%\PostWord\settings.toml`. Holds the language and the widths of the side panels.
+//! Settings file `%APPDATA%\PostWord\settings.toml` (`~/.config/lenpitsu/settings.toml` on Linux). Holds the
+//! language and the widths of the side panels.
 //!
 //! If it cannot be read or is broken, the defaults are used (startup is not stopped). Unknown entries are
 //! kept when saving again.
@@ -54,10 +55,13 @@ pub struct PanelWidths {
     pub right: Option<f32>,
 }
 
+/// When the place for settings cannot be decided (no environment variable).
+pub(crate) const NO_PLACE: &str = if cfg!(windows) { "APPDATA is not set" } else { "HOME is not set" };
+
 impl Settings {
     /// The default location.
     pub fn path() -> Option<PathBuf> {
-        std::env::var_os("APPDATA").map(|a| PathBuf::from(a).join("PostWord").join("settings.toml"))
+        pw_dirs::config().map(|d| d.join("settings.toml"))
     }
 
     /// Reads from the default location.
@@ -79,7 +83,7 @@ impl Settings {
 
     /// Writes to the default location.
     pub fn save(&self) -> std::io::Result<()> {
-        let p = Self::path().ok_or_else(|| std::io::Error::other("APPDATA is not set"))?;
+        let p = Self::path().ok_or_else(|| std::io::Error::other(NO_PLACE))?;
         self.save_to(&p)
     }
 

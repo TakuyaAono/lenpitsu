@@ -188,6 +188,20 @@ fn locale_name_becomes_document_language() {
 }
 
 #[test]
+fn language_comes_from_the_posix_variables() {
+    let lang = |vars: &[(&str, &str)]| {
+        let env = |k: &str| vars.iter().find(|v| v.0 == k).map(|v| v.1.to_string());
+        posix_language(&env)
+    };
+    assert_eq!(lang(&[("LANG", "ja_JP.UTF-8")]).as_deref(), Some("ja-JP"));
+    assert_eq!(lang(&[("LANG", "ja_JP.UTF-8"), ("LC_ALL", ""), ("LC_MESSAGES", "en_US")]).as_deref(), Some("en-US"));
+    assert_eq!(lang(&[("LANG", "en_US.UTF-8"), ("LANGUAGE", "zh_CN:en")]).as_deref(), Some("zh-CN"));
+    assert_eq!(lang(&[("LANG", "de_DE@euro")]).as_deref(), Some("de-DE"));
+    assert_eq!(lang(&[("LANG", "C.UTF-8"), ("LANGUAGE", "ja")]), None);
+    assert_eq!(lang(&[]), None);
+}
+
+#[test]
 fn typed_tag_is_normalized() {
     assert_eq!(normalize_tag(" JA-jp ").as_deref(), Some("ja-JP"));
     assert_eq!(normalize_tag("zh-hant").as_deref(), Some("zh-Hant"));

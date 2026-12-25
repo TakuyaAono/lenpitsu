@@ -15,6 +15,9 @@ servers = ["mcpServers"]
 [config.entry]
 command = "{relay}"
 
+[linux]
+installed = ["~/.local/bin/agy", "~/.gemini/antigravity-cli", "~/.gemini/config"]
+
 [note]
 ja = "Antigravity CLI（agy）を起動し直すと使えます。"
 en = "Restart Antigravity CLI (agy) to use it."

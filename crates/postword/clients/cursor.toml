@@ -15,6 +15,9 @@ type = "stdio"
 command = "{relay}"
 args = []
 
+[linux]
+installed = ["~/.cursor"]
+
 [note]
 ja = "Cursor の設定の MCP の一覧で「lenpitsu」が有効になっていることを確かめてください。"
 en = "Check that “lenpitsu” is enabled in the MCP list in the Cursor settings."
