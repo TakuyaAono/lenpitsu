@@ -1681,8 +1681,144 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
-/// The windows and cards of "Ask AI to proofread". Claude Desktop is not opened, and the settings of this PC
-/// are neither read nor written.
+/// The windows and cards of "Ask AI to proofread". Does not open Claude Desktop, and neither reads nor writes
+/// the settings of this PC. Stands in for ChatGPT. Connects nowhere.
+#[derive(Clone, Default)]
+struct FakeAi(std::sync::Arc<std::sync::Mutex<FakeState>>);
+
+#[derive(Default)]
+struct FakeState {
+    account: Option<String>,
+    /// When they run out, it keeps the caller waiting without an answer.
+    answers: std::collections::VecDeque<Result<String, pw_ask::AskError>>,
+}
+
+impl pw_ask::Asker for FakeAi {
+    fn models(&self, _: &pw_ask::Cancel) -> Result<Vec<pw_ask::Model>, pw_ask::AskError> {
+        Ok(vec![pw_ask::Model { id: "one".into(), name: "GPT".into() }])
+    }
+
+    fn ask(&self, _: &pw_ask::Question, _: Option<&str>, cancel: &pw_ask::Cancel) -> Result<String, pw_ask::AskError> {
+        let next = self.0.lock().unwrap().answers.pop_front();
+        next.unwrap_or_else(|| {
+            cancel.sleep(std::time::Duration::from_secs(600));
+            Err(pw_ask::AskError::Cancelled)
+        })
+    }
+}
+
+impl pw_ask::SignIn for FakeAi {
+    fn account(&self) -> Option<String> {
+        self.0.lock().unwrap().account.clone()
+    }
+
+    fn sign_in(&self) -> Result<Box<dyn pw_ask::Waiting>, pw_ask::AskError> {
+        Ok(Box::new(self.clone()))
+    }
+
+    fn sign_out(&self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+impl pw_ask::Waiting for FakeAi {
+    fn url(&self) -> &str {
+        "https://example.test/"
+    }
+
+    fn finish(self: Box<Self>, _: &pw_ask::Page, cancel: &pw_ask::Cancel) -> Result<(), pw_ask::AskError> {
+        cancel.sleep(std::time::Duration::from_secs(600));
+        Err(pw_ask::AskError::Cancelled)
+    }
+}
+
+/// The scenes of ChatGPT in "Ask AI to proofread".
+fn chatgpt_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use postword::clients::{Panel, Status, def};
+    use pw_ask::AskError;
+    use pw_core::ids;
+    use pw_i18n::tr;
+    let none = || Ok(r#"{"fixes":[]}"#.to_string());
+    let start = |account: Option<&str>, answers: Vec<Result<String, AskError>>, size: Option<Vec2>| {
+        let ai = FakeAi::default();
+        *ai.0.lock().unwrap() = FakeState { account: account.map(Into::into), answers: answers.into() };
+        // A document long enough to be divided into 3 parts
+        let long = "春の海を見ながら、友人と長い話をした。".repeat(150);
+        let mut doc = sample_document();
+        let id = doc.blocks().iter().filter(|b| b.len() > 4).nth(1).unwrap().id.clone();
+        let op = doc.insert_text_op(&id, 0, &long, &[]);
+        doc.apply(pw_model::Transaction { ops: vec![op], ..pw_model::Transaction::user() }).unwrap();
+        let mut a = App::new(doc, None);
+        a.set_autosave_root(None);
+        a.set_clients(Panel::sample_from(|| def::load(None).0.into_iter().map(|d| (d.clone(), if d.id == "claude-desktop" { Status::Registered } else { Status::NotInstalled })).collect(), None).0);
+        a.set_chatgpt(std::sync::Arc::new(ai));
+        let mut h = harness(a, scale);
+        if let Some(s) = size {
+            h.set_size(s);
+        }
+        h.run_steps(3);
+        h
+    };
+    let settle = |h: &mut Harness<'static, App>| {
+        for _ in 0..8 {
+            std::thread::sleep(std::time::Duration::from_millis(15));
+            h.run_steps(2);
+        }
+    };
+    let click = |h: &mut Harness<'static, App>, text: &str| {
+        h.query_all_by_label(text).last().unwrap_or_else(|| panic!("{text}")).click_accesskit();
+        h.run_steps(5);
+    };
+    let pick = |h: &mut Harness<'static, App>| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(ids::PROOFREAD, &ctx);
+        h.run_steps(5);
+        click(h, "ChatGPT");
+    };
+    let me = Some("aono@example.test");
+    for (name, size) in [("", None), ("-small", Some(Vec2::new(640.0, 400.0)))] {
+        if size.is_some() && scale != 1.0 {
+            continue;
+        }
+        let shot = |h: &mut Harness<'static, App>, what: &str| save(h, dir, &format!("{lang}-gpt-{what}{name}{suffix}.png"));
+        let mut h = start(None, vec![], size);
+        pick(&mut h);
+        shot(&mut h, "pick");
+        click(&mut h, &tr("proof-continue-chatgpt"));
+        shot(&mut h, "guide");
+        click(&mut h, &tr("training-sign-in"));
+        settle(&mut h);
+        click(&mut h, &tr("tab-review"));
+        shot(&mut h, "login");
+        h.state_mut().open_settings(postword::SettingsTab::Proofread);
+        h.run_steps(4);
+        shot(&mut h, "settings-login");
+        let mut h = start(me, vec![none()], size);
+        h.state_mut().open_settings(postword::SettingsTab::Proofread);
+        settle(&mut h);
+        shot(&mut h, "settings");
+        for (what, answers) in [
+            ("running", vec![none()]),
+            ("done", vec![none(), none(), none(), none()]),
+            ("partial", vec![none(), Ok("?".into()), Ok("?".into()), none(), none()]),
+            ("limit", vec![none(), Err(AskError::Limit)]),
+            ("other", vec![none(), Err(AskError::Other("HTTP 500".into()))]),
+            ("answer", vec![Ok("?".into()), Ok("?".into())]),
+        ] {
+            let mut h = start(me, answers, size);
+            pick(&mut h);
+            click(&mut h, &tr("proof-start"));
+            settle(&mut h);
+            click(&mut h, &tr("tab-review"));
+            shot(&mut h, what);
+            if what == "running" {
+                click(&mut h, &tr("confirm-cancel"));
+                shot(&mut h, "stopped");
+            }
+        }
+    }
+}
+
 fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use postword::clients::{Panel, Status, def};
     use pw_core::ids;
@@ -1784,6 +1920,7 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("proofread") {
                 proofread_shots(&dir, lang, scale, suffix);
+                chatgpt_shots(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("footnote") {
                 footnote_shots(&dir, lang, scale, suffix);

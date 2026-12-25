@@ -1,5 +1,6 @@
-//! Fetches a file from the internet (HTTPS only. Uses WinHTTP of Windows, so certificates and proxies follow
-//! the Windows settings). Lenpitsu connects to the outside only when the user presses "Download" for a font.
+//! Fetches files from the internet (HTTPS only. Uses WinHTTP of Windows; certificates and proxies follow the
+//! settings of Windows). Lenpitsu connects to the outside only when the user presses "Get" for a font, and
+//! when asking ChatGPT to proofread (`pw-ask`).
 
 /// Why it could not be fetched.
 #[derive(Debug, Clone, PartialEq, Eq)]
