@@ -659,7 +659,7 @@ fn log_action_text(tool: &str) -> String {
         "read_range" => t!("log-did-read"),
         "search" => t!("log-did-search"),
         "get_layout_info" => t!("log-did-layout"),
-        "propose_edit" => t!("log-did-propose"),
+        "propose_edit" | "propose_corrections" => t!("log-did-propose"),
         "propose_title" => t!("log-did-title"),
         "get_proposal_status" => t!("log-did-status"),
         other => other.to_string(),
@@ -717,13 +717,13 @@ impl Host for AppHost<'_> {
         edits: Vec<Edit>,
         summary: &str,
         reason: &str,
+        hold: bool,
     ) -> Result<Submitted, String> {
         if doc_id != self.doc_id {
             return Err(format!("document {doc_id} is not open"));
         }
-        let policy = if self.policy == AiPolicy::Auto
-            && self.busy.is_some_and(|b| edits.iter().any(|e| e.target.as_ref() == Some(b)))
-        {
+        let busy = || self.busy.is_some_and(|b| edits.iter().any(|e| e.target.as_ref() == Some(b)));
+        let policy = if self.policy == AiPolicy::Auto && (hold || busy()) {
             AiPolicy::Approval
         } else {
             self.policy
@@ -859,6 +859,9 @@ fn proposal_card(
                     pw_canvas::keep_underlines(ui, &mut job);
                     ui.label(job);
                 }
+                if !e.edit.reason.is_empty() {
+                    ui.label(RichText::new(t!("panel-reason", reason = e.edit.reason.as_str())).size(12.0).color(theme::INK_SOFT));
+                }
                 if e.original_text.is_some() {
                     ui.label(RichText::new(t!("panel-amended")).size(11.0).color(theme::INK_SOFT));
                 }
@@ -975,10 +978,11 @@ pub fn cached_diff(old: &str, new: &str) -> std::rc::Rc<ja_diff::Diff> {
 fn about_job(p: &Proposal, e: &pw_core::ProposedEdit, width: f32) -> LayoutJob {
     let mut job = LayoutJob::default();
     job.wrap.max_width = width;
-    let by = if p.reason.is_empty() {
+    let reason = if e.edit.reason.is_empty() { &p.reason } else { &e.edit.reason };
+    let by = if reason.is_empty() {
         t!("compare-by", app = app_name(&p.client))
     } else {
-        t!("compare-by-reason", app = app_name(&p.client), reason = p.reason.as_str())
+        t!("compare-by-reason", app = app_name(&p.client), reason = reason.as_str())
     };
     let soft = TextFormat { font_id: FontId::proportional(13.0), color: theme::INK_SOFT, valign: egui::Align::BOTTOM, ..Default::default() };
     if !p.summary.is_empty() {

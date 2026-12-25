@@ -24,7 +24,7 @@ impl Host for H {
     fn document(&self, id: &str) -> Option<&Document> {
         (id == "doc-1").then(|| self.session.doc())
     }
-    fn propose(&mut self, _d: &str, c: &str, rev: u64, e: Vec<Edit>, s: &str, r: &str) -> Result<Submitted, String> {
+    fn propose(&mut self, _d: &str, c: &str, rev: u64, e: Vec<Edit>, s: &str, r: &str, _hold: bool) -> Result<Submitted, String> {
         self.queue
             .propose(&mut self.session, AiPolicy::Approval, DeleteGuard::default(), c, rev, e, s, r, 0)
             .map_err(|e| e.to_string())
@@ -82,6 +82,12 @@ fn relay_carries_mcp_over_stdio() {
             for t in &tools {
                 let read_only = t.annotations.as_ref().and_then(|a| a.read_only_hint);
                 assert_eq!(read_only, Some(!t.name.starts_with("propose_")), "{}", t.name);
+                // Only tools that do not change the text until approval declare themselves non-destructive
+                // (so that permission is not asked again and again)
+                if t.name.starts_with("propose_") {
+                    let destructive = t.annotations.as_ref().and_then(|a| a.destructive_hint);
+                    assert_eq!(destructive == Some(false), t.name == "propose_corrections", "{}", t.name);
+                }
             }
             let tools = tools.len();
             let prompts = c.list_all_prompts().await.unwrap().len();
@@ -118,7 +124,7 @@ fn relay_carries_mcp_over_stdio() {
         std::thread::sleep(Duration::from_millis(2));
     }
     let (text, exited, tools, prompts) = client.join().unwrap();
-    assert_eq!(tools, 8);
+    assert_eq!(tools, 9);
     assert_eq!(prompts, 4);
     assert_eq!(before_call, Some(("rmcp".to_string(), false)), "起動している連筆には、使う前につないでおく");
     // A relay running on this PC (Claude Desktop and so on) may connect, taking this for Lenpitsu

@@ -8,7 +8,7 @@
 
 use std::fmt::Write as _;
 
-use pw_core::proposal::PAGE_BREAK_TAG;
+use pw_core::proposal::{PAGE_BREAK_TAG, ProposeError, sort_out};
 use pw_core::{AiPolicy, Edit, EditKind, EditState, Proposal, ProposalStatus, Submitted};
 use pw_model::{Block, BlockId, BlockKind, Document, Mode, text};
 use schemars::JsonSchema;
@@ -110,8 +110,9 @@ impl Fail {
 pub trait Host {
     fn documents(&self) -> Vec<DocEntry>;
     fn document(&self, id: &str) -> Option<&Document>;
-    /// Takes a proposal according to the permission (pending in approval mode, applied at once with automatic
-    /// approval).
+    /// Takes a proposal according to the permission (waits for approval in approval mode, applied at once
+    /// with automatic approval). With `hold`, it waits for approval even with automatic approval.
+    #[allow(clippy::too_many_arguments)]
     fn propose(
         &mut self,
         doc_id: &str,
@@ -120,6 +121,7 @@ pub trait Host {
         edits: Vec<Edit>,
         summary: &str,
         reason: &str,
+        hold: bool,
     ) -> Result<Submitted, String>;
     fn proposal(&self, id: &str) -> Option<Proposal>;
     /// Records it in the activity log.
@@ -187,6 +189,9 @@ pub struct EditParam {
     /// A table cannot be split: a page break on a cell goes before the whole table.
     #[serde(default)]
     pub page_break: Option<bool>,
+    /// Reason for this change only (shown to the human next to it). Use it when one call carries several changes.
+    #[serde(default)]
+    pub reason: String,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -195,13 +200,37 @@ pub struct ProposeEditParams {
     pub doc_id: String,
     /// The document rev when you read it (returned by get_outline / read_range). Changes to blocks a human edited after that are refused.
     pub base_rev: u64,
-    /// The changes (one call makes one proposal).
+    /// The changes. Put all of them in one call: the human still accepts or rejects each one separately.
     pub edits: Vec<EditParam>,
     /// Short summary of the change (shown to the human). Write it in the language of the document or of the user.
     pub summary: String,
     /// Reason for the change (shown to the human).
     #[serde(default)]
     pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct CorrectionParam {
+    /// ID of the block to correct (the `[ID]` in read_range). One entry per block: put all the corrections of a block in its text.
+    pub target_id: String,
+    /// The whole corrected text of the block, written the way read_range returns it (without the [ID]). Keep its formulas, readings and footnotes.
+    pub text: String,
+    /// What was wrong and why (shown to the human next to this correction).
+    #[serde(default)]
+    pub reason: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct ProposeCorrectionsParams {
+    /// Document ID.
+    pub doc_id: String,
+    /// The document rev when you read it (returned by read_range).
+    pub base_rev: u64,
+    /// All the corrections for the document or the range you were asked to check.
+    pub corrections: Vec<CorrectionParam>,
+    /// Short summary (shown to the human). Write it in the language of the document or of the user.
+    #[serde(default)]
+    pub summary: String,
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
@@ -230,6 +259,7 @@ pub enum Request {
     Search(SearchParams),
     GetLayoutInfo(DocParams),
     ProposeEdit(ProposeEditParams),
+    ProposeCorrections(ProposeCorrectionsParams),
     ProposeTitle(ProposeTitleParams),
     GetProposalStatus(ProposalParams),
 }
@@ -243,6 +273,7 @@ impl Request {
             Request::Search(_) => "search",
             Request::GetLayoutInfo(_) => "get_layout_info",
             Request::ProposeEdit(_) => "propose_edit",
+            Request::ProposeCorrections(_) => "propose_corrections",
             Request::ProposeTitle(_) => "propose_title",
             Request::GetProposalStatus(_) => "get_proposal_status",
         }
@@ -261,6 +292,10 @@ impl Request {
             Request::Search(p) => p.doc_id.clone(),
             Request::ProposeEdit(p) => {
                 let ids: Vec<&str> = p.edits.iter().map(|e| e.target_id.as_str()).collect();
+                format!("{} {}", p.doc_id, ids.join(","))
+            }
+            Request::ProposeCorrections(p) => {
+                let ids: Vec<&str> = p.corrections.iter().map(|c| c.target_id.as_str()).collect();
                 format!("{} {}", p.doc_id, ids.join(","))
             }
             Request::ProposeTitle(p) => p.doc_id.clone(),
@@ -311,6 +346,7 @@ fn dispatch(
         Request::Search(p) => search(doc(host, &p.doc_id)?, p, nonce),
         Request::GetLayoutInfo(p) => Ok((layout_info(doc(host, &p.doc_id)?), LogResult::LayoutInfo)),
         Request::ProposeEdit(p) => propose(host, client, p, nonce),
+        Request::ProposeCorrections(p) => propose_corrections(host, client, p, nonce),
         Request::ProposeTitle(p) => propose_title(host, client, p, nonce),
         Request::GetProposalStatus(p) => {
             let pr = host.proposal(&p.proposal_id).ok_or_else(|| {
@@ -636,12 +672,16 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, Fail> {
             }
             if kind == EditKind::PageBreak {
                 let on = e.page_break.ok_or_else(|| Fail::bad(format!("edit {}: page_break needs page_break: true (add) or false (remove)", i + 1)))?;
-                return Ok(Edit::page_break(target, on));
+                return Ok(Edit { reason: e.reason.clone(), ..Edit::page_break(target, on) });
             }
             if e.page_break == Some(true) && kind != EditKind::InsertAfter {
                 return Err(Fail::bad(format!("edit {}: page_break: true works only with op page_break or insert_after", i + 1)));
             }
-            Ok(Edit { page_break: e.page_break == Some(true), ..Edit::block(target, kind, e.text.replace("\r\n", "\n")) })
+            Ok(Edit {
+                page_break: e.page_break == Some(true),
+                reason: e.reason.clone(),
+                ..Edit::block(target, kind, e.text.replace("\r\n", "\n"))
+            })
         })
         .collect()
 }
@@ -649,11 +689,19 @@ fn parse_edits(d: &Document, p: &ProposeEditParams) -> Result<Vec<Edit>, Fail> {
 fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams, nonce: &str) -> Result<(String, LogResult), Fail> {
     let d = doc(host, &p.doc_id)?;
     let edits = parse_edits(d, p)?;
-    // Summary of the diff attached to the result (from the text at the time of the proposal)
+    let lines = edit_lines(d, &edits);
+    let r = host
+        .propose(&p.doc_id, client, p.base_rev, edits, &p.summary, &p.reason, false)
+        .map_err(|e| Fail(FailReason::Refused, e))?;
+    Ok(submitted(&r, &lines, nonce))
+}
+
+/// The summary of the diff attached to the result (from the text at the time of the proposal).
+fn edit_lines(d: &Document, edits: &[Edit]) -> Vec<String> {
     let mut lines = Vec::new();
     for (i, e) in edits.iter().enumerate() {
         let Some(target) = &e.target else { continue };
-        let b = d.block(target).expect("checked in parse_edits");
+        let b = d.block(target).expect("調べてある");
         let line = match e.kind {
             EditKind::Delete => format!("edit {}: delete [{target}]", i + 1),
             EditKind::InsertAfter => format!(
@@ -703,10 +751,49 @@ fn propose(host: &mut dyn Host, client: &str, p: &ProposeEditParams, nonce: &str
         };
         lines.push(line);
     }
-    let r = host
-        .propose(&p.doc_id, client, p.base_rev, edits, &p.summary, &p.reason)
-        .map_err(|e| Fail(FailReason::Refused, e))?;
-    Ok(submitted(&r, &lines, nonce))
+    lines
+}
+
+/// Takes corrections together. Whatever the permission, the document does not change until a person accepts
+/// them. Even if some corrections cannot be taken, the rest are (refusing all would mean another call, and
+/// some clients ask for permission each time).
+fn propose_corrections(host: &mut dyn Host, client: &str, p: &ProposeCorrectionsParams, nonce: &str) -> Result<(String, LogResult), Fail> {
+    let d = doc(host, &p.doc_id)?;
+    if p.corrections.is_empty() {
+        return Err(Fail::bad("corrections is empty"));
+    }
+    // A different document was read. This is not a problem of single items
+    if p.base_rev > d.rev() {
+        return Err(Fail(FailReason::Refused, ProposeError::OtherDocument.to_string()));
+    }
+    let mut skipped = Vec::new();
+    let mut edits = Vec::new();
+    for c in &p.corrections {
+        let text = c.text.replace("\r\n", "\n");
+        match BlockId::new(c.target_id.clone()).and_then(|id| d.block(&id)) {
+            None => skipped.push(format!("[{}]: does not exist", c.target_id)),
+            Some(b) if b.source() == text => skipped.push(format!("[{}]: the text is the same as in the document", c.target_id)),
+            Some(b) => edits.push(Edit { reason: c.reason.clone(), ..Edit::block(b.id.clone(), EditKind::Replace, text) }),
+        }
+    }
+    let mut good = Vec::new();
+    let ids: Vec<BlockId> = edits.iter().filter_map(|e| e.target.clone()).collect();
+    for (r, id) in sort_out(d, p.base_rev, edits).into_iter().zip(ids) {
+        match r {
+            Ok(e) => good.push(e),
+            Err(e) => skipped.push(format!("[{id}]: {e}")),
+        }
+    }
+    if good.is_empty() {
+        return Err(Fail(FailReason::Refused, format!("no correction could be proposed\n{}", skipped.join("\n"))));
+    }
+    let lines = edit_lines(d, &good);
+    let r = host.propose(&p.doc_id, client, p.base_rev, good, &p.summary, "", true).map_err(|e| Fail(FailReason::Refused, e))?;
+    let (mut s, result) = submitted(&r, &lines, nonce);
+    if !skipped.is_empty() {
+        let _ = write!(s, "\nnot proposed ({}):\n{}", skipped.len(), skipped.join("\n"));
+    }
+    Ok((s, result))
 }
 
 fn propose_title(host: &mut dyn Host, client: &str, p: &ProposeTitleParams, nonce: &str) -> Result<(String, LogResult), Fail> {
@@ -716,7 +803,7 @@ fn propose_title(host: &mut dyn Host, client: &str, p: &ProposeTitleParams, nonc
     let rev = d.rev();
     let line = format!("title: \"{}\" → \"{title}\"", d.meta.title);
     let r = host
-        .propose(&p.doc_id, client, rev, vec![Edit::title(title)], "", &p.reason)
+        .propose(&p.doc_id, client, rev, vec![Edit::title(title)], "", &p.reason, false)
         .map_err(|e| Fail(FailReason::Refused, e))?;
     Ok(submitted(&r, &[line], nonce))
 }
@@ -855,11 +942,12 @@ pub(crate) mod tests {
             edits: Vec<Edit>,
             summary: &str,
             reason: &str,
+            hold: bool,
         ) -> Result<Submitted, String> {
             self.queue
                 .propose(
                     &mut self.session,
-                    self.policy,
+                    if hold && self.policy == AiPolicy::Auto { AiPolicy::Approval } else { self.policy },
                     DeleteGuard::default(),
                     client,
                     base_rev,
@@ -904,7 +992,7 @@ pub(crate) mod tests {
         h.policy = AiPolicy::Auto;
         let id = h.id(3);
         let go = |h: &mut TestHost, op: &str, text: &str, page_break| {
-            let edits = vec![EditParam { target_id: id.clone(), op: op.into(), text: text.into(), page_break }];
+            let edits = vec![EditParam { target_id: id.clone(), op: op.into(), text: text.into(), page_break, reason: String::new() }];
             let base_rev = h.session.doc().rev();
             run(h, "c#1", &Request::ProposeEdit(ProposeEditParams { doc_id: "doc-1".into(), base_rev, edits, summary: "s".into(), reason: String::new() }), "n")
         };
@@ -934,7 +1022,7 @@ pub(crate) mod tests {
         d.apply(Transaction { ops: vec![Op::InsertBlock { after: None, block: b }], ..Transaction::user() }).unwrap();
         let s = run(&mut h, "c", &Request::ReadRange(ReadRangeParams { doc_id: "doc-1".into(), from_id: None, to_id: None, max_chars: None }), "N").unwrap();
         assert!(s.contains(&format!("[{id}] <picture, width 45.5%, description follows> 窓の絵")) && !s.contains("ひみつ"), "{s}");
-        let edits = vec![EditParam { op: "delete".into(), target_id: id.to_string(), text: String::new(), page_break: None }];
+        let edits = vec![EditParam { op: "delete".into(), target_id: id.to_string(), text: String::new(), page_break: None, reason: String::new() }];
         let p = ProposeEditParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), edits, summary: String::new(), reason: String::new() };
         let e = run(&mut h, "c", &Request::ProposeEdit(p), "N").unwrap_err();
         assert!(e.contains("is a picture"), "{e}");
@@ -976,7 +1064,7 @@ pub(crate) mod tests {
         let p = ProposeEditParams {
             doc_id: "doc-1".into(),
             base_rev: 1,
-            edits: vec![EditParam { target_id: h.id(1), op: "replace".into(), text: "今日は雨です。".into(), page_break: None }],
+            edits: vec![EditParam { target_id: h.id(1), op: "replace".into(), text: "今日は雨です。".into(), page_break: None, reason: String::new() }],
             summary: String::new(),
             reason: String::new(),
         };
@@ -1110,6 +1198,31 @@ pub(crate) mod tests {
         assert!(r.contains(&format!("next_id: {}", h.id(10))), "{r}");
     }
 
+    /// Corrections can be given in one call, and even if some cannot be taken, the rest go in. Even in a
+    /// document with automatic approval, the text does not change until approval.
+    #[test]
+    fn corrections_wait_for_the_human_and_survive_a_bad_one() {
+        let mut h = sample();
+        h.policy = AiPolicy::Auto;
+        let before = h.session.doc().rev();
+        let fix = |target_id: String, text: &str| CorrectionParam { target_id, text: text.into(), reason: format!("理由 {text}") };
+        let same = h.session.doc().blocks()[2].source();
+        let corrections = vec![fix(h.id(1), "一"), fix(h.id(1), "二"), fix("p_none".into(), "三"), fix(h.id(2), &same), fix(h.id(0), "四")];
+        let p = ProposeCorrectionsParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), corrections, summary: "校正".into() };
+        let s = run(&mut h, "c", &Request::ProposeCorrections(p.clone()), "N").unwrap();
+        assert!(s.contains("status: pending") && s.contains("not proposed (3)"), "{s}");
+        assert_eq!(h.session.doc().rev(), before);
+        let edits = &h.proposal("pr_1").unwrap().edits;
+        let got: Vec<_> = edits.iter().map(|e| (e.edit.text.as_str(), e.edit.reason.as_str())).collect();
+        assert_eq!(got, [("一", "理由 一"), ("四", "理由 四")]);
+        // Refused when not one can be taken, or when a different document was read
+        let none = ProposeCorrectionsParams { corrections: vec![fix("p_none".into(), "三")], ..p.clone() };
+        assert!(run(&mut h, "c", &Request::ProposeCorrections(none), "N").unwrap_err().contains("p_none"));
+        assert!(run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { base_rev: 9999, ..p.clone() }), "N").is_err());
+        h.policy = AiPolicy::ReadOnly;
+        assert!(run(&mut h, "c", &Request::ProposeCorrections(p), "N").unwrap_err().contains("read only"));
+    }
+
     /// Finds words with a number in between, and words in the text of notes too.
     #[test]
     fn search_across_footnotes() {
@@ -1180,7 +1293,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: target.clone(),
                     op: "replace".into(),
-                    text: "今日は雨です。".into(), page_break: None }],
+                    text: "今日は雨です。".into(), page_break: None, reason: String::new() }],
                 summary: "天気".into(),
                 reason: String::new(),
             }),
@@ -1221,7 +1334,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: target,
                     op: "insert_after".into(),
-                    text: "## 追記\n本文".into(), page_break: None }],
+                    text: "## 追記\n本文".into(), page_break: None, reason: String::new() }],
                 summary: String::new(),
                 reason: String::new(),
             }),
@@ -1244,7 +1357,7 @@ pub(crate) mod tests {
                 edits: vec![EditParam {
                     target_id: id,
                     op: op.into(),
-                    text: "x".into(), page_break: None }],
+                    text: "x".into(), page_break: None, reason: String::new() }],
                 summary: String::new(),
                 reason: String::new(),
             })

@@ -50,6 +50,7 @@ mod host {
             e: Vec<Edit>,
             s: &str,
             r: &str,
+            _hold: bool,
         ) -> Result<Submitted, String> {
             self.queue
                 .propose(

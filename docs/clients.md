@@ -65,6 +65,15 @@ To install it:
 
 The same steps are shown under "Install as an extension" in the Claude Desktop row of "Connecting AI" in "Settings" (`lenpitsu.mcpb` is looked for in the same folder as the running `lenpitsu.exe`).
 
+### The permission windows of Claude Desktop
+
+Claude Desktop decides whether to ask for permission each time a tool is used. Lenpitsu cannot change that, and does not rewrite the settings of Claude Desktop. Lenpitsu does the following 2 things on its side.
+
+- Corrections are given together in one call of `propose_corrections`. Each correction is approved on the screen of Lenpitsu
+- Tool annotations state the facts. Tools that only read have `readOnlyHint: true`. `propose_corrections` only adds to the list and does not change the text, so it has `destructiveHint: false`. `propose_edit` and `propose_title` rewrite the text or title at once in documents with automatic approval, so they have `destructiveHint: true`
+
+According to the official help, users decide permissions in "Connectors" → Lenpitsu → "Tool permissions" under "Permissions", choosing "Always allow", "Always ask" or "Blocked" for each tool (<https://support.claude.com/en/articles/13345190-get-started-with-claude-cowork>, checked 2026-12-26). The help does not say whether this is the same for extensions (.mcpb), and users have reported being asked every time even with "Always allow" (<https://github.com/anthropics/claude-code/issues/106284>). Until this is checked, it is not put in the guidance on screen.
+
 **To reinstall**, first remove the old extension, quit Claude Desktop (from the task tray too), and then install. Installing over the old one can leave the display name and so on as they were.
 
 **Do not tell people that a double-click installs it**. The Store version of Claude Desktop (MSIX; checked with 19.39161.4 on 2026-12-21) does not register the `.mcpb` association with Windows, so a double-click shows "Select an app".

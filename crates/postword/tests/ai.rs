@@ -134,6 +134,35 @@ fn proposal_is_shown_and_accepted_in_panel() {
     assert_eq!(h.state().ai().queue.pending_count(), 0);
 }
 
+/// Corrections that arrive together wait for approval even in a document with automatic approval, are listed
+/// one by one with their reasons, and can be chosen one by one.
+#[test]
+fn corrections_in_one_call_are_accepted_one_by_one() {
+    let mut h = harness();
+    h.state_mut().ai_mut().policy = pw_core::AiPolicy::Auto;
+    let ids: Vec<String> = h.state().session().doc().blocks().iter().filter(|b| b.len() > 4).take(2).map(|b| b.id.to_string()).collect();
+    let before = h.state().session().doc().plain_text();
+    let t = client(&h, |c| async move {
+        let rev = rev_of(&text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap()));
+        let fixes = serde_json::json!([{"target_id": ids[0], "text": "直し一", "reason": "誤字"}, {"target_id": ids[1], "text": "直し二", "reason": "脱字"}]);
+        let r = c.call_tool(call("propose_corrections", serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "corrections": fixes}))).await.unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("status: pending"), "{out}");
+    assert_eq!(h.state().session().doc().plain_text(), before);
+    for reason in ["誤字", "脱字"] {
+        h.get_by_label_contains(reason);
+    }
+    // Accept only the first one in the list
+    h.query_all_by_label("承認").next().unwrap().click();
+    h.run_steps(2);
+    let after = h.state().session().doc().plain_text();
+    assert!(after.contains("直し一") && !after.contains("直し二"), "{after}");
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+}
+
 #[test]
 fn rejection_comment_reaches_client() {
     let mut h = harness();

@@ -35,6 +35,7 @@ impl Host for H {
         _: Vec<Edit>,
         _: &str,
         _: &str,
+        _hold: bool,
     ) -> Result<Submitted, String> {
         Err("使わない".into())
     }
