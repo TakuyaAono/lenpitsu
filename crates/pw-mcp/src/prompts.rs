@@ -70,10 +70,10 @@ pub fn proofread(a: &ScopeArgs) -> String {
     format!(
         "Proofread {} open in Lenpitsu.\n\n\
 Steps: look at the structure with get_outline, then read a little at a time with read_range.\n\
-Fix: typos, missing or extra characters, input-method conversion errors, wrong particles, inconsistent spellings of the same word, and clear grammar errors.\n\
-Do not change: the style, wording preferences or the content. Respect the author's way of writing numbers, Latin letters and indents as long as it is consistent within the document.\n\
+{}\n\
 Put the changes for one coherent range (such as a section) in one proposal, and say briefly in reason where each error is and what kind it is.\n\n{COMMON}",
-        target(&a.doc_id, &a.range)
+        target(&a.doc_id, &a.range),
+        pw_core::proofread::RULES
     )
 }
 

@@ -130,6 +130,14 @@ impl Source {
         (out, parts)
     }
 
+    /// The range in `text` that corresponds to a range of the original characters (graphemes).
+    pub fn from_block(&self, r: &Range<usize>) -> Range<usize> {
+        let all = text::grapheme_len(&self.text);
+        let start = self.spans.get(r.start).map_or(all, |s| s.start);
+        let end = r.end.checked_sub(1).and_then(|i| self.spans.get(i)).map_or(start, |s| s.end);
+        start..end.max(start)
+    }
+
     /// The range of original characters that a range in `text` touches.
     pub fn to_block(&self, r: &Range<usize>) -> Range<usize> {
         let hit = |s: &Range<usize>| s.start < r.end && r.start < s.end;

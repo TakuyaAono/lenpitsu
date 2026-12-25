@@ -11,3 +11,5 @@ rust-version.workspace = true
 pw-model.workspace = true
 pw-i18n.workspace = true
 suushiki.workspace = true
+serde.workspace = true
+serde_json.workspace = true

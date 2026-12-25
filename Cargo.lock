@@ -4012,6 +4012,8 @@ version = "0.1.0"
 dependencies = [
  "pw-i18n",
  "pw-model",
+ "serde",
+ "serde_json",
  "suushiki",
 ]
 

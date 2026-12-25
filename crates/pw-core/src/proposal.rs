@@ -985,7 +985,7 @@ fn parse_marks(line: &str) -> (BlockKind, &str) {
 }
 
 /// Whether all the math and footnotes written there can be read.
-fn check_formulas(text: &str) -> Result<(), ProposeError> {
+pub(crate) fn check_formulas(text: &str) -> Result<(), ProposeError> {
     // A footnote with a line break inside is refused too, as unreadable
     if pw_model::has_bad_footnote(text) || text.split('\n').any(pw_model::has_bad_footnote) {
         return Err(ProposeError::BadFootnote);
