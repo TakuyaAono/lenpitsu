@@ -175,8 +175,9 @@ fn the_link_has_a_request_and_no_text() {
         let p = t.prompts();
         assert_eq!(p.len(), 3);
         assert!(p[0].contains("doc-1") && p[0].contains("Lenpitsu"), "{}", p[0]);
-        // Some AI apps ask for permission at every call, so ask for a single call
-        assert!(p.iter().all(|p| p.contains("propose_corrections") && p.contains("propose_edit")));
+        // The steps and the points to look at are long, so they are read from the answer of a tool
+        assert!(p.iter().all(|p| p.contains("list_documents") && p.contains("proofreading_steps")));
+        assert!(t.h.state().ai().readability);
         for p in &p[1..] {
             let (a, z) = (p.find(doc.blocks()[long[1]].id.as_str()).unwrap(), p.find(doc.blocks()[long[2]].id.as_str()).unwrap());
             assert!(a < z, "{p}");

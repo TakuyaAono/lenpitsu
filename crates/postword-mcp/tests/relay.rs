@@ -19,7 +19,7 @@ struct H {
 
 impl Host for H {
     fn documents(&self) -> Vec<DocEntry> {
-        vec![DocEntry { id: "doc-1".into(), title: "中継の確認".into(), title_from_file: false, path: None, mode: Mode::Yokogaki, policy: AiPolicy::Approval, request: None }]
+        vec![DocEntry { id: "doc-1".into(), title: "中継の確認".into(), title_from_file: false, path: None, mode: Mode::Yokogaki, policy: AiPolicy::Approval, request: None, readability: false }]
     }
     fn document(&self, id: &str) -> Option<&Document> {
         (id == "doc-1").then(|| self.session.doc())

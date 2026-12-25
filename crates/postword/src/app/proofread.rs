@@ -364,10 +364,9 @@ impl App {
             ([one], false) => t!("proofread-range", title = title, doc = doc, first = one.to_string(), last = one.to_string()),
             _ => t!("proofread-whole", title = title, doc = doc),
         };
-        prompt += &if self.proof.prefs.readability { t!("proofread-rules-style") } else { t!("proofread-rules") };
-        // Some AI apps ask for permission at every call, so ask for a single call. For documents with
-        // automatic approval, use the tool that puts changes into the text at once
-        prompt += &if self.ai.policy == AiPolicy::Auto { t!("proofread-once-auto") } else { t!("proofread-once") };
+        // The points to look at and the steps do not fit in the link, so they are read from the answer of a
+        // tool (`pw_core::proofread::guide`)
+        prompt += &t!("proofread-steps");
         // The message to the AI does not fit in the link, so Claude reads it with a tool
         if self.request().is_some() {
             prompt += &t!("proofread-wish");

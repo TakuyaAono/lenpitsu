@@ -479,6 +479,7 @@ impl App {
         let title = self.title.clone();
         let busy = self.busy_block(now);
         self.ai.request = self.request().cloned();
+        self.ai.readability = self.proof.prefs.readability;
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // If fonts or characters are being replaced, it is shown after that closes
         let arrived = std::mem::take(&mut self.ai.arrived);
@@ -1055,7 +1056,7 @@ impl App {
             | ids::KEEP_VERSION
             | ids::ABOUT => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
-                enabled: self.ai.queue.pending_count() > 0,
+                enabled: !self.ai.pending_edits().is_empty(),
                 checked: false,
                 why: None,
             },

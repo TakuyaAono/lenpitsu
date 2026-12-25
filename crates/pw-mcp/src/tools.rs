@@ -35,6 +35,8 @@ pub struct DocEntry {
     /// The request for proofreading that the author wrote in "Proofreading options" of Lenpitsu (not the
     /// contents of the file).
     pub request: Option<String>,
+    /// "Also improve readability" is chosen in "Proofreading options".
+    pub readability: bool,
 }
 
 /// One line of the operation log.
@@ -123,6 +125,19 @@ pub trait Host {
         reason: &str,
         hold: bool,
     ) -> Result<Submitted, String>;
+    /// Attaches points for the author to check to `proposal` (without one, makes a proposal with only them).
+    /// Returns the ID of the proposal.
+    fn ask_author(
+        &mut self,
+        _doc_id: &str,
+        _client: &str,
+        _proposal: Option<&str>,
+        _base_rev: u64,
+        _summary: &str,
+        _questions: Vec<(Option<BlockId>, String)>,
+    ) -> Result<String, String> {
+        Err("questions are not supported".into())
+    }
     fn proposal(&self, id: &str) -> Option<Proposal>;
     /// Records it in the activity log.
     fn record(&mut self, _entry: LogEntry) {}
@@ -221,13 +236,26 @@ pub struct CorrectionParam {
 }
 
 #[derive(Clone, Debug, Deserialize, JsonSchema)]
+pub struct QuestionParam {
+    /// ID of the block where the problem is (if two blocks contradict each other, one of them).
+    #[serde(default)]
+    pub target_id: Option<String>,
+    /// What contradicts what, quoting the words, and what the author has to decide. Write it in the language of the document.
+    pub text: String,
+}
+
+#[derive(Clone, Debug, Deserialize, JsonSchema)]
 pub struct ProposeCorrectionsParams {
     /// Document ID.
     pub doc_id: String,
     /// The document rev when you read it (returned by read_range).
     pub base_rev: u64,
-    /// All the corrections for the document or the range you were asked to check.
+    /// All the corrections for the document or the range you were asked to check. May be empty if you only have questions.
+    #[serde(default)]
     pub corrections: Vec<CorrectionParam>,
+    /// Problems that only the author can settle: contradictions between sentences where nothing in the document shows which side is right, or facts that look wrong. If the document shows which side is right, propose a correction instead and give the evidence in its reason. One entry for each. They are shown to the author next to the corrections. The author does not see what you write only in the chat.
+    #[serde(default)]
+    pub questions: Vec<QuestionParam>,
     /// Short summary (shown to the human). Write it in the language of the document or of the user.
     #[serde(default)]
     pub summary: String,
@@ -385,6 +413,11 @@ fn list_documents(host: &dyn Host, nonce: &str) -> String {
         // outside the enclosure
         if let Some(r) = &d.request {
             let _ = writeln!(s, "  author_request (how the author wants this document proofread): {}", r.split_whitespace().collect::<Vec<_>>().join(" "));
+        }
+        // Gives the steps so that proofreading looks at the same things however it is asked for (with the
+        // button of Lenpitsu, or written by hand in a chat)
+        if d.policy != AiPolicy::ReadOnly {
+            let _ = writeln!(s, "  proofreading_steps (follow all of them when you are asked to proofread this document):\n{}", pw_core::proofread::guide(d.readability, d.policy == AiPolicy::Auto));
         }
         let _ = writeln!(
             names,
@@ -759,8 +792,8 @@ fn edit_lines(d: &Document, edits: &[Edit]) -> Vec<String> {
 /// some clients ask for permission each time).
 fn propose_corrections(host: &mut dyn Host, client: &str, p: &ProposeCorrectionsParams, nonce: &str) -> Result<(String, LogResult), Fail> {
     let d = doc(host, &p.doc_id)?;
-    if p.corrections.is_empty() {
-        return Err(Fail::bad("corrections is empty"));
+    if p.corrections.is_empty() && p.questions.is_empty() {
+        return Err(Fail::bad("corrections and questions are empty"));
     }
     // A different document was read. This is not a problem of single items
     if p.base_rev > d.rev() {
@@ -784,12 +817,27 @@ fn propose_corrections(host: &mut dyn Host, client: &str, p: &ProposeCorrections
             Err(e) => skipped.push(format!("[{id}]: {e}")),
         }
     }
-    if good.is_empty() {
+    let questions: Vec<(Option<BlockId>, String)> =
+        p.questions.iter().map(|q| (q.target_id.clone().and_then(BlockId::new), q.text.clone())).collect();
+    if good.is_empty() && questions.is_empty() {
         return Err(Fail(FailReason::Refused, format!("no correction could be proposed\n{}", skipped.join("\n"))));
     }
+    let asked = questions.len();
     let lines = edit_lines(d, &good);
-    let r = host.propose(&p.doc_id, client, p.base_rev, good, &p.summary, "", true).map_err(|e| Fail(FailReason::Refused, e))?;
+    let refused = |e| Fail(FailReason::Refused, e);
+    let r = if good.is_empty() {
+        Submitted::Pending(host.ask_author(&p.doc_id, client, None, p.base_rev, &p.summary, questions).map_err(refused)?)
+    } else {
+        let r = host.propose(&p.doc_id, client, p.base_rev, good, &p.summary, "", true).map_err(refused)?;
+        if asked > 0 {
+            host.ask_author(&p.doc_id, client, Some(r.id()), p.base_rev, &p.summary, questions).map_err(refused)?;
+        }
+        r
+    };
     let (mut s, result) = submitted(&r, &lines, nonce);
+    if asked > 0 {
+        let _ = write!(s, "\nquestions shown to the author: {asked}");
+    }
     if !skipped.is_empty() {
         let _ = write!(s, "\nnot proposed ({}):\n{}", skipped.len(), skipped.join("\n"));
     }
@@ -850,6 +898,9 @@ fn proposal_status(p: &Proposal, nonce: &str) -> String {
             s.push_str("  a human edited it before accepting (the text that went in is below)\n");
             let _ = writeln!(texts, "edit {}: {}", i + 1, e.edit.text.replace('\n', " / "));
         }
+    }
+    for (i, n) in p.notes.iter().enumerate() {
+        let _ = writeln!(s, "question {}: {}", i + 1, if n.done { "the human has checked it" } else { "waiting for the human" });
     }
     if let Some(c) = &p.comment {
         let _ = writeln!(s, "human comment: {c}");
@@ -928,7 +979,7 @@ pub(crate) mod tests {
                 path: None,
                 mode: Mode::Yokogaki,
                 policy: self.policy,
-                request: Some("です・ます\nにそろえる".into()),
+                request: Some("です・ます\nにそろえる".into()), readability: false,
             }]
         }
         fn document(&self, id: &str) -> Option<&Document> {
@@ -957,6 +1008,9 @@ pub(crate) mod tests {
                     0,
                 )
                 .map_err(|e| e.to_string())
+        }
+        fn ask_author(&mut self, _d: &str, c: &str, p: Option<&str>, rev: u64, s: &str, q: Vec<(Option<BlockId>, String)>) -> Result<String, String> {
+            self.queue.add_notes(self.session.doc(), self.policy, c, p, rev, s, q).map_err(|e| e.to_string())
         }
         fn proposal(&self, id: &str) -> Option<Proposal> {
             self.queue.get(id).cloned()
@@ -1198,6 +1252,49 @@ pub(crate) mod tests {
         assert!(r.contains(&format!("next_id: {}", h.id(10))), "{r}");
     }
 
+    /// Contradictions and so on are attached to the same proposal as the corrections. Without corrections,
+    /// they arrive alone.
+    #[test]
+    fn questions_reach_the_author() {
+        let mut h = sample();
+        let ask = |id: Option<String>, text: &str| QuestionParam { target_id: id, text: text.into() };
+        let rev = h.session.doc().rev();
+        let fix = CorrectionParam { target_id: h.id(1), text: "一".into(), reason: String::new() };
+        let questions = vec![ask(Some(h.id(2)), "六月と冬"), ask(Some("p_none".into()), "数が違う"), ask(None, "  ")];
+        let p = ProposeCorrectionsParams { doc_id: "doc-1".into(), base_rev: rev, corrections: vec![fix], questions, summary: "校正".into() };
+        run(&mut h, "c", &Request::ProposeCorrections(p.clone()), "N").unwrap();
+        let got = h.proposal("pr_1").unwrap();
+        let notes: Vec<_> = got.notes.iter().map(|n| (n.target.is_some(), n.text.as_str())).collect();
+        assert_eq!((got.edits.len(), notes), (1, vec![(true, "六月と冬"), (false, "数が違う")]));
+        run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { corrections: vec![], ..p.clone() }), "N").unwrap();
+        assert!(h.proposal("pr_2").unwrap().edits.is_empty());
+        assert_eq!(h.queue.pending_count(), 2);
+        h.queue.check_note("pr_2", 0);
+        h.queue.check_note("pr_2", 1);
+        assert_eq!(h.queue.pending_count(), 1);
+        let s = run(&mut h, "c", &Request::GetProposalStatus(ProposalParams { proposal_id: "pr_2".into() }), "N").unwrap();
+        assert!(s.contains("question 2: the human has checked it"), "{s}");
+        // Even after accepting, it is counted while points not checked remain
+        h.queue.accept(&mut h.session, "pr_1", None, 0).unwrap();
+        assert_eq!(h.queue.pending_count(), 1);
+        h.policy = AiPolicy::ReadOnly;
+        assert!(run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { corrections: vec![], ..p }), "N").is_err());
+    }
+
+    /// The proofreading steps are attached only to documents that can be written.
+    #[test]
+    fn steps_for_proofreading() {
+        let mut h = sample();
+        let list = |h: &mut TestHost| run(h, "c", &Request::ListDocuments, "N").unwrap();
+        let s = list(&mut h);
+        assert!(s.contains("proofreading_steps") && s.contains("honorific") && s.contains("propose_corrections"));
+        assert!(s.find("proofreading_steps").unwrap() < s.find("document content").unwrap(), "文書の中身の囲みの外に置く");
+        h.policy = AiPolicy::Auto;
+        assert!(list(&mut h).contains("one single call of propose_edit"));
+        h.policy = AiPolicy::ReadOnly;
+        assert!(!list(&mut h).contains("proofreading_steps"));
+    }
+
     /// Corrections can be given in one call, and even if some cannot be taken, the rest go in. Even in a
     /// document with automatic approval, the text does not change until approval.
     #[test]
@@ -1208,7 +1305,7 @@ pub(crate) mod tests {
         let fix = |target_id: String, text: &str| CorrectionParam { target_id, text: text.into(), reason: format!("理由 {text}") };
         let same = h.session.doc().blocks()[2].source();
         let corrections = vec![fix(h.id(1), "一"), fix(h.id(1), "二"), fix("p_none".into(), "三"), fix(h.id(2), &same), fix(h.id(0), "四")];
-        let p = ProposeCorrectionsParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), corrections, summary: "校正".into() };
+        let p = ProposeCorrectionsParams { doc_id: "doc-1".into(), base_rev: h.session.doc().rev(), corrections, questions: vec![], summary: "校正".into() };
         let s = run(&mut h, "c", &Request::ProposeCorrections(p.clone()), "N").unwrap();
         assert!(s.contains("status: pending") && s.contains("not proposed (3)"), "{s}");
         assert_eq!(h.session.doc().rev(), before);

@@ -69,7 +69,7 @@ The same steps are shown under "Install as an extension" in the Claude Desktop r
 
 Claude Desktop decides whether to ask for permission each time a tool is used. Lenpitsu cannot change that, and does not rewrite the settings of Claude Desktop. Lenpitsu does the following 2 things on its side.
 
-- Corrections are given together in one call of `propose_corrections`. Each correction is approved on the screen of Lenpitsu
+- Corrections are given together in one call of `propose_corrections`. Each correction is approved on the screen of Lenpitsu. So that nothing is overlooked when they are given together, the points to look at and the steps are given in `proofreading_steps` in the answer of `list_documents`
 - Tool annotations state the facts. Tools that only read have `readOnlyHint: true`. `propose_corrections` only adds to the list and does not change the text, so it has `destructiveHint: false`. `propose_edit` and `propose_title` rewrite the text or title at once in documents with automatic approval, so they have `destructiveHint: true`
 
 According to the official help, users decide permissions in "Connectors" → Lenpitsu → "Tool permissions" under "Permissions", choosing "Always allow", "Always ask" or "Blocked" for each tool (<https://support.claude.com/en/articles/13345190-get-started-with-claude-cowork>, checked 2026-12-26). The help does not say whether this is the same for extensions (.mcpb), and users have reported being asked every time even with "Always allow" (<https://github.com/anthropics/claude-code/issues/106284>). Until this is checked, it is not put in the guidance on screen.

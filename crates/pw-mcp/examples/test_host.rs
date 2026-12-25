@@ -36,7 +36,7 @@ mod host {
                 path: None,
                 mode: Mode::Yokogaki,
                 policy: AiPolicy::Approval,
-                request: None,
+                request: None, readability: false,
             }]
         }
         fn document(&self, id: &str) -> Option<&Document> {

@@ -11,6 +11,6 @@ pub mod proposal;
 
 pub use command::{COMMANDS, CommandId, CommandInfo, Key, SearchHit, Shortcut, ids};
 pub use proposal::{
-    AiPolicy, DeleteGuard, Edit, EditKind, EditState, Proposal, ProposalQueue, ProposalStatus,
+    AiPolicy, DeleteGuard, Edit, EditKind, EditState, Note, Proposal, ProposalQueue, ProposalStatus,
     ProposeError, ProposedEdit, Submitted,
 };

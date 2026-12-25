@@ -39,6 +39,8 @@ pub enum PanelAction {
     /// Revert accepted changes (`None` means every change by the AI).
     Revert(Option<String>),
     RejectAll,
+    /// A point for the author to check was checked.
+    CheckNote(String, usize),
     /// Go to the target of the change.
     Jump(BlockId),
 }
@@ -56,6 +58,8 @@ pub struct Ai {
     pub comment: String,
     /// What the author wrote in "Proofreading options" (told to the connected AI app).
     pub request: Option<String>,
+    /// "Also improve readability" is chosen.
+    pub readability: bool,
     /// A new proposal arrived (signal to open the panel).
     pub arrived: bool,
     /// The change being edited (proposal ID, number, the text being edited).
@@ -97,6 +101,7 @@ impl Ai {
             listen: Arc::default(),
             comment: String::new(),
             request: None,
+            readability: false,
             arrived: false,
             editing: None,
             comparing: None,
@@ -264,6 +269,7 @@ impl Ai {
             title,
             path,
             request: self.request.as_deref(),
+            readability: self.readability,
             log: &mut self.log,
             now_ms,
             busy,
@@ -327,6 +333,10 @@ impl Ai {
                         .accept(session, &id, Some(i), now_ms)
                         .map_err(|e| e.to_string())?;
                 }
+                Ok(())
+            }
+            PanelAction::CheckNote(id, i) => {
+                self.queue.check_note(id, *i);
                 Ok(())
             }
             PanelAction::RejectAll => {
@@ -462,7 +472,8 @@ impl Ai {
         {
             top(ui);
         }
-        let pending = self.queue.pending_count();
+        // When only points to check remain, the accept and reject buttons are not needed
+        let pending = self.pending_edits().len();
         let (rest, all) = (t!("panel-accept-all-but-delete"), t!("panel-reject-all"));
         // Height of the rejection reason and the buttons at the bottom. Two rows if the buttons do not fit in
         // one
@@ -676,6 +687,7 @@ struct AppHost<'a> {
     title: &'a str,
     path: Option<&'a std::path::Path>,
     request: Option<&'a str>,
+    readability: bool,
     log: &'a mut Vec<LogLine>,
     now_ms: u64,
     busy: Option<&'a BlockId>,
@@ -702,6 +714,7 @@ impl Host for AppHost<'_> {
             mode: self.session.doc().mode,
             policy: self.policy,
             request: self.request.map(str::to_string),
+            readability: self.readability,
         }]
     }
 
@@ -731,6 +744,19 @@ impl Host for AppHost<'_> {
         self.queue
             .propose(self.session, policy, self.guard, client, base_rev, edits, summary, reason, self.now_ms)
             .map_err(|e| e.to_string())
+    }
+
+    fn ask_author(
+        &mut self,
+        doc_id: &str,
+        client: &str,
+        proposal: Option<&str>,
+        base_rev: u64,
+        summary: &str,
+        questions: Vec<(Option<BlockId>, String)>,
+    ) -> Result<String, String> {
+        let doc = self.document(doc_id).ok_or("document is not open")?.clone();
+        self.queue.add_notes(&doc, self.policy, client, proposal, base_rev, summary, questions).map_err(|e| e.to_string())
     }
 
     fn proposal(&self, id: &str) -> Option<Proposal> {
@@ -817,7 +843,10 @@ fn proposal_card(
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
             ui.horizontal(|ui| {
-                ui.label(RichText::new(st).size(11.0).color(color).strong());
+                // A proposal with only points to check is neither accepted nor rejected
+                if !p.edits.is_empty() {
+                    ui.label(RichText::new(st).size(11.0).color(color).strong());
+                }
                 ui.label(RichText::new(app_name(&p.client)).size(11.0).color(theme::INK_SOFT));
             });
             if !p.summary.is_empty() {
@@ -825,6 +854,28 @@ fn proposal_card(
             }
             if !p.reason.is_empty() {
                 ui.label(RichText::new(t!("panel-reason", reason = p.reason.as_str())).size(12.0).color(theme::INK_SOFT));
+            }
+            for (i, n) in p.notes.iter().enumerate() {
+                ui.separator();
+                let head = RichText::new(t!("panel-question")).size(12.0).strong();
+                match &n.target {
+                    Some(target) => {
+                        if ui.add(egui::Button::new(head).frame(false)).on_hover_text(t!("panel-jump")).clicked() {
+                            out = Some(PanelAction::Jump(target.clone()));
+                        }
+                    }
+                    None => drop(ui.label(head)),
+                }
+                ui.label(RichText::new(&n.text).size(12.0).color(if n.done { theme::INK_SOFT } else { theme::INK }));
+                if n.done {
+                    ui.label(RichText::new(t!("panel-question-done")).size(11.0).color(theme::INK_SOFT));
+                } else {
+                    button_row(ui, |ui| {
+                        if button(ui, ButtonKind::Normal, &t!("panel-question-check")).clicked() {
+                            out = Some(PanelAction::CheckNote(p.id.clone(), i));
+                        }
+                    });
+                }
             }
             for (i, e) in p.edits.iter().enumerate() {
                 ui.separator();

@@ -347,7 +347,7 @@ impl DocServer {
     }
 
     #[tool(
-        description = "Propose corrections to existing text (proofreading or polishing). This tool never changes the document: it only adds the corrections to a list, and each one goes in only if the human accepts it, whatever the AI permission is. Read everything you were asked to check first, then call this once with all the corrections, one entry per block. Corrections that cannot be proposed are listed in the result and the others are kept, so do not send the others again.",
+        description = "Propose corrections to existing text (proofreading or polishing). This tool never changes the document: it only adds the corrections to a list, and each one goes in only if the human accepts it, whatever the AI permission is. Read everything you were asked to check first and go through it paragraph by paragraph so that nothing is missed, then call this once with all the corrections, one entry per block. Put problems that only the author can settle, such as contradictions with no evidence in the document, in questions; the author does not see what you write only in the chat. Corrections that cannot be proposed are listed in the result and the others are kept, so do not send the others again.",
         // It only adds to the list and does not change the text (it waits for approval even in a document
         // with automatic approval), so it is not destructive
         annotations(read_only_hint = false, destructive_hint = false, idempotent_hint = false, open_world_hint = false)

@@ -163,6 +163,31 @@ fn corrections_in_one_call_are_accepted_one_by_one() {
     assert_eq!(h.state().ai().queue.pending_count(), 1);
 }
 
+/// Points only the author can decide appear in the list together with the corrections. They stay until marked
+/// as checked.
+#[test]
+fn questions_are_shown_until_checked() {
+    let mut h = harness();
+    let id = h.state().session().doc().blocks()[1].id.to_string();
+    let t = client(&h, |c| async move {
+        let rev = rev_of(&text_of(&c.call_tool(call("read_range", serde_json::json!({"doc_id": "doc-1"}))).await.unwrap()));
+        let q = serde_json::json!([{"target_id": id, "text": "「初夏」と「冬」が合いません"}]);
+        let r = c.call_tool(call("propose_corrections", serde_json::json!({"doc_id": "doc-1", "base_rev": rev, "questions": q}))).await.unwrap();
+        c.cancel().await.unwrap();
+        text_of(&r)
+    });
+    let out = pump(&mut h, t);
+    assert!(out.contains("questions shown to the author: 1"), "{out}");
+    h.run_steps(3);
+    h.get_by_label("「初夏」と「冬」が合いません");
+    assert!(h.query_by_label("承認").is_none() && h.query_by_label("承認待ち").is_none());
+    assert_eq!(h.state().ai().queue.pending_count(), 1);
+    h.get_by_label("確かめた").click();
+    h.run_steps(3);
+    h.get_by_label("確かめました");
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+}
+
 #[test]
 fn rejection_comment_reaches_client() {
     let mut h = harness();

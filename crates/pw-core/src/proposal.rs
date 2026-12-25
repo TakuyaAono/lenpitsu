@@ -159,6 +159,21 @@ pub struct ProposedEdit {
     pub original_text: Option<String>,
 }
 
+/// A point for the author to check (a contradiction or the like that the AI cannot decide). It does not
+/// change the text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Note {
+    pub target: Option<BlockId>,
+    pub text: String,
+    /// A person has checked it.
+    pub done: bool,
+}
+
+/// Upper limits on the characters of one point to check, and on their number at a time (so that the list does
+/// not overflow).
+const NOTE_MAX_CHARS: usize = 500;
+const NOTES_MAX: usize = 100;
+
 /// A proposal set (one tool call).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Proposal {
@@ -170,6 +185,8 @@ pub struct Proposal {
     /// Revision of the document when the AI read it.
     pub base_rev: u64,
     pub edits: Vec<ProposedEdit>,
+    /// In a proposal with only points to check, `edits` is empty.
+    pub notes: Vec<Note>,
     /// Comment by the person when rejecting.
     pub comment: Option<String>,
 }
@@ -201,10 +218,14 @@ impl ProposalStatus {
 }
 
 impl Proposal {
+    pub fn has_open_notes(&self) -> bool {
+        self.notes.iter().any(|n| !n.done)
+    }
+
     pub fn status(&self) -> ProposalStatus {
         let all = |s: &EditState| self.edits.iter().all(|e| &e.state == s);
         let any = |s: &EditState| self.edits.iter().any(|e| &e.state == s);
-        if any(&EditState::Pending) {
+        if any(&EditState::Pending) || self.edits.is_empty() && self.has_open_notes() {
             ProposalStatus::Pending
         } else if all(&EditState::Accepted) {
             ProposalStatus::Accepted
@@ -417,12 +438,59 @@ impl ProposalQueue {
         self.items.iter().find(|p| p.id == id)
     }
 
-    /// Number of undecided proposals (with a pending change).
+    /// Number of proposals not settled yet (with pending changes or points not checked).
     pub fn pending_count(&self) -> usize {
         self.items
             .iter()
-            .filter(|p| p.status() == ProposalStatus::Pending)
+                        .filter(|p| p.status() == ProposalStatus::Pending || p.has_open_notes())
             .count()
+    }
+
+    /// Attaches points to check to the proposal `id`. Without `id`, makes a proposal with only them.
+    #[allow(clippy::too_many_arguments)]
+    pub fn add_notes(
+        &mut self,
+        doc: &Document,
+        policy: AiPolicy,
+        client: &str,
+        id: Option<&str>,
+        base_rev: u64,
+        summary: &str,
+        notes: Vec<(Option<BlockId>, String)>,
+    ) -> Result<String, ProposeError> {
+        if policy == AiPolicy::ReadOnly {
+            return Err(ProposeError::ReadOnly);
+        }
+        if base_rev > doc.rev() {
+            return Err(ProposeError::OtherDocument);
+        }
+        let clean = |(target, s): (Option<BlockId>, String)| {
+            let s: String = s.trim().chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+            let g = text::graphemes(&s);
+            let text = if g.len() > NOTE_MAX_CHARS { format!("{}…", g[..NOTE_MAX_CHARS].concat()) } else { s };
+            // Even if the paragraph is not found, pass on what is written
+            (!text.is_empty()).then(|| Note { target: target.filter(|t| doc.block(t).is_some()), text, done: false })
+        };
+        let notes: Vec<Note> = notes.into_iter().filter_map(clean).take(NOTES_MAX).collect();
+        if notes.is_empty() {
+            return Err(ProposeError::NoEdits);
+        }
+        if let Some(p) = id.and_then(|id| self.items.iter_mut().find(|p| p.id == id)) {
+            p.notes.extend(notes);
+            return Ok(p.id.clone());
+        }
+        self.next += 1;
+        let id = format!("pr_{}", self.next);
+        let (client, summary) = (client.to_string(), summary.to_string());
+        self.items.push(Proposal { id: id.clone(), client, summary, reason: String::new(), base_rev, edits: Vec::new(), notes, comment: None });
+        Ok(id)
+    }
+
+    /// A person has checked it.
+    pub fn check_note(&mut self, id: &str, which: usize) {
+        if let Some(n) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.notes.get_mut(which)) {
+            n.done = true;
+        }
     }
 
     /// Checks and registers a proposal. Refuses it if the target is missing, protected, or changed after it
@@ -464,6 +532,7 @@ impl ProposalQueue {
             reason: reason.to_string(),
             base_rev,
             edits: items,
+            notes: Vec::new(),
             comment: None,
         });
         Ok(id)

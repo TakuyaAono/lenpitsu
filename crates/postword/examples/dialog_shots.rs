@@ -1724,6 +1724,24 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.get_by_role_and_label(egui::accesskit::Role::Button, &tr("cmd-review-proofread_options")).click();
         h.run_steps(5);
         shot(&mut h, "options");
+        // Corrections, and points for the author to check
+        let mut h = start(Status::Registered, true, size);
+        let (session, ai) = h.state_mut().session_and_ai();
+        let (rev, id) = (session.doc().rev(), session.doc().blocks().iter().find(|b| b.len() > 4 && b.kind() == pw_model::BlockKind::Paragraph).unwrap().id.clone());
+        let (summary, fixed, reason, one, two) = match lang {
+            "ja" => ("校正", "これから寒さが厳しくなりますので、お気をつけ下さい。", "誤字（下しさい）", "「初夏の候」と「冬の訪れ」で、季節が合いません。どちらかに決めてください。", "お見舞いの品を「同封」と「来週中に発送」の両方で書いています。"),
+            "en" => ("Proofreading", "Please take care, as it will be getting colder.", "Typo", "“Early summer” and “the coming of winter” do not match. Please choose one.", "The gift is said to be “enclosed” and also “sent next week”."),
+            _ => ("校对", "今后天气会更冷，请多保重。", "错别字", "“初夏”和“冬天将至”季节不一致，请选择其一。", "礼物一处写“随信附上”，另一处写“下周寄出”。"),
+        };
+        let edit = Edit { reason: reason.into(), ..Edit::block(id.clone(), EditKind::Replace, fixed) };
+        let r = ai.queue.propose(session, ai.policy, DeleteGuard::default(), "Claude Desktop#1", rev, vec![edit], summary, "", 0).unwrap();
+        let notes = vec![(Some(id), one.to_string()), (None, two.to_string())];
+        ai.queue.add_notes(session.doc(), ai.policy, "Claude Desktop#1", Some(r.id()), rev, summary, notes).unwrap();
+        ai.queue.check_note(r.id(), 1);
+        ai.arrived = true;
+        h.run_steps(4);
+        click(&mut h, "tab-review");
+        shot(&mut h, "questions");
         let mut h = start(Status::NotRegistered, true, size);
         run(&mut h, ids::PROOFREAD);
         shot(&mut h, "unlinked");
