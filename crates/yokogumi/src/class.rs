@@ -92,7 +92,8 @@ pub struct Rules {
     /// Width of a pair of inseparable characters (em). The glyphs are placed at its center. 0 keeps the
     /// glyphs as they are.
     pub pair_width: f32,
-    /// Makes a `’` between Latin letters part of an English word.
+    /// Makes every `’` between Latin letters or spaces part of an English word. If false, only those for
+    /// which [`apostrophes`] is true.
     pub latin_apostrophe: bool,
     /// No space around a `/` between Chinese characters, and it is not put at the start or end of a line.
     pub lone_slash: bool,
@@ -118,7 +119,7 @@ impl Default for Rules {
             small_kana: "ぁぃぅぇぉっゃゅょゎゕゖァィゥェォッャュョヮヵヶㇰㇱㇲㇳㇴㇵㇶㇷㇸㇹㇺㇻㇼㇽㇾㇿー".into(),
             no_start: "ヽヾゝゞ々〻‐゠–〜～".into(),
             no_end: String::new(),
-            inseparable: "―…‥".into(),
+            inseparable: "―—…‥".into(),
             exclam_space: false,
             middle_any_width: false,
             narrow_keeps_rules: false,
@@ -191,12 +192,13 @@ impl Rules {
         let first = |i: usize| text.get(i).and_then(|g| g.1.chars().next());
         let plain: Vec<Class> = (0..text.len()).map(|i| self.classify(first(i).unwrap_or(' '))).collect();
         let class = |i: Option<usize>| i.and_then(|i| plain.get(i).copied());
+        let in_words = apostrophes(text.iter().map(|g| g.1));
         (0..text.len())
             .map(|i| {
                 let c = first(i).unwrap_or(' ');
                 let mut k = Kind { class: plain[i], no_start: self.no_start.contains(c), no_end: self.no_end.contains(c) };
                 let (before, after) = (class(i.checked_sub(1)), class(Some(i + 1)));
-                if self.latin_apostrophe && c == '’' && (before, after) == (Some(Class::Latin), Some(Class::Latin)) {
+                if in_words.contains(&i) || (self.latin_apostrophe && c == '’' && (before, after) == (Some(Class::Latin), Some(Class::Latin))) {
                     k = Kind { class: Class::Latin, no_start: false, no_end: false };
                 } else if self.lone_slash && c == '/' && [before, after].iter().all(|x| x.is_some_and(Class::is_cjk_letter)) {
                     k = Kind { class: Class::NoStart, no_start: true, no_end: true };
@@ -208,6 +210,32 @@ impl Rules {
             })
             .collect()
     }
+}
+
+/// The indexes of each `’` that is part of an English word (don’t, students’, ’n’), not a closing quotation
+/// mark. `text` is one character per item.
+pub fn apostrophes<'a>(text: impl IntoIterator<Item = &'a str>) -> Vec<usize> {
+    let chars: Vec<char> = text.into_iter().map(|g| g.chars().next().unwrap_or(' ')).collect();
+    let word = |c: Option<&char>| c.is_some_and(|c| c.is_alphanumeric() && !is_cjk_range(*c as u32));
+    // There is a ‘ before it that is not closed yet
+    let mut open = false;
+    let mut out = Vec::new();
+    for (i, c) in chars.iter().enumerate() {
+        if *c == '‘' {
+            open = true;
+        }
+        if *c != '’' {
+            continue;
+        }
+        let (before, after) = (i.checked_sub(1).and_then(|p| chars.get(p)), chars.get(i + 1));
+        let edge = before.is_none_or(|c| c.is_whitespace() || c.is_ascii_punctuation());
+        if word(before) && word(after) || !open && (word(before) || edge && word(after)) {
+            out.push(i);
+        } else {
+            open = false;
+        }
+    }
+    out
 }
 
 /// Whether it is in the range of full-width or Japanese characters. Whatever is not in it is treated as

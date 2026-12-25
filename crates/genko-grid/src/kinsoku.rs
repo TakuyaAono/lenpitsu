@@ -30,7 +30,7 @@ pub const DEFAULT_SMALL_KANA: &str =
 /// Not allowed at the end of a line (opening brackets).
 pub const DEFAULT_LINE_END: &str = "「『（【〔〈《［｛〘〖‘“([{";
 /// Inseparable symbols (two of the same in a row form one pair).
-pub const DEFAULT_INSEPARABLE: &str = "―…‥";
+pub const DEFAULT_INSEPARABLE: &str = "―—…‥";
 
 /// Kinsoku settings. Every set holds strings of one grapheme cluster each.
 #[derive(Debug, Clone, PartialEq, Eq)]

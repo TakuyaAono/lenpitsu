@@ -11,6 +11,7 @@ use genko_grid::KinsokuRules;
 use pw_model::Document;
 use serde::Deserialize;
 use yokogumi::Rules;
+pub use yokogumi::apostrophes;
 
 /// The definitions. The first (Japanese) is also used for languages without a definition.
 const SOURCES: [&str; 3] = [include_str!("../typeset/ja.toml"), include_str!("../typeset/zh-Hans.toml"), include_str!("../typeset/en.toml")];

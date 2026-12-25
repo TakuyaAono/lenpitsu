@@ -6,7 +6,8 @@
 - Added what the rules of Chinese need: punctuation without space between, kinsoku for half-width punctuation, the width of two-character dashes (moved together in fonts that leave a gap between the lines), tightening of opening brackets at the start of a line, ’ in English words, kinsoku for `/`, not stretching the indent at the start of a line, and centered Latin ruby
 - The language of the document is now passed to the font when choosing glyph shapes (`Rules::language`)
 - In fonts that leave a gap between the lines of a two-character dash, the two are moved together with the Japanese rules too (the width does not change)
-- In fonts where ’ has a full-width glyph, the space around ’ in English words is tightened
+- In fonts where ’ has a full-width glyph, the space around ’ in English words (don’t, students’, ’n’) is tightened. With the Japanese rules too, it is laid out as part of the English word (`apostrophes`)
+- 3 or more dashes in a row are joined into one line too
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
 
 ## 0.3.1 (unreleased)

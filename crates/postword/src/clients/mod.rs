@@ -45,7 +45,7 @@ pub enum Status {
 /// Turns the name an AI app gives into the name in the list. If it is not in the list, the name it gives as
 /// is. If it gives none, says so.
 pub fn display_name(reported: &str) -> String {
-    if reported == pw_mcp::UNNAMED {
+    if reported == pw_mcp::UNNAMED || reported.trim().is_empty() {
         return pw_i18n::t!("ai-app-unnamed");
     }
     static DEFS: std::sync::OnceLock<Vec<Definition>> = std::sync::OnceLock::new();

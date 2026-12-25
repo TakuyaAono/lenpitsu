@@ -32,7 +32,7 @@ use skrifa::raw::TableProvider;
 use skrifa::{FontRef, MetadataProvider, instance::{LocationRef, Size}};
 use unicode_segmentation::UnicodeSegmentation;
 
-pub use class::{Class, OBJECT, Rules};
+pub use class::{Class, OBJECT, Rules, apostrophes};
 use class::Kind;
 pub use table::{CellBox, Table, TableCell};
 
@@ -484,6 +484,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
     let rubies: &[Ruby] = if ruby { &para.ruby } else { &[] };
     let mut units = Vec::new();
     let mut i = 0;
+    // The range of consecutive identical dashes
+    let mut dashes = 0..0;
     while i < graphemes.len() {
         let (start, g) = graphemes[i];
         let c = g.chars().next().unwrap_or(' ');
@@ -627,11 +629,23 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
         if let Some(g) = glyphs.last_mut().filter(|_| tab) {
             g.advance = size * 2.0;
         }
-        if end_i == i + 2 && matches!(c, '—' | '―') {
-            join_pair(&fonts.fonts[font], &mut glyphs, size, rules.pair_width > 0.0);
+        let dash = matches!(c, '—' | '―');
+        if dash && i >= dashes.end {
+            let more = graphemes[i..].iter().take_while(|&&(at, n)| n == g && style_at(para, at).0 == span).count();
+            dashes = i..i + more;
+        }
+        let long = dash && dashes.len() > 2;
+        if dash && dashes.len() > 1 {
+            let pad = long || class != Class::Inseparable || rules.pair_width == 0.0;
+            join_dashes(&fonts.fonts[font], &mut glyphs, size, i - dashes.start, dashes.len(), pad);
         }
         let adv = glyphs_width(&glyphs);
-        units.push(Unit { shift, tag, ..simple_unit(start..end, kind, s, font, adv, size, glyphs, rules) });
+        let mut unit = Unit { shift, tag, ..simple_unit(start..end, kind, s, font, adv, size, glyphs, rules) };
+        if long {
+            // Centering every 2 characters in a fixed width leaves a gap between the pairs
+            (unit.width, unit.glyph_shift) = (adv, 0.0);
+        }
+        units.push(unit);
         i = end_i;
     }
     units
@@ -644,33 +658,50 @@ fn ink(font: &Font, g: &ShapedGlyph, size: f32) -> Option<(f32, f32)> {
     Some((g.x + r.x_min * size / font.upem, g.x + r.x_max * size / font.upem))
 }
 
-/// In fonts that leave a gap between the lines of a two-character dash (SimSun, Yu Mincho and so on), moves
-/// them together until they overlap a little. With `shrink`, the width shrinks by that amount. Otherwise they
-/// are centered without changing the width.
-fn join_pair(font: &Font, glyphs: &mut [ShapedGlyph], size: f32, shrink: bool) {
-    let [a, b] = glyphs else { return };
-    let (Some(first), Some(second)) = (ink(font, a, size), ink(font, b, size)) else { return };
-    let over = second.0 - first.1 + size * 0.02;
-    if over > 0.0 {
-        a.advance -= over;
-        b.x -= over;
-        if !shrink {
-            a.x += over / 2.0;
-            b.x += over / 2.0;
-            b.advance += over;
+/// In fonts that leave a gap between the lines of consecutive dashes (SimSun, Yu Mincho and so on), moves
+/// them together until they overlap a little. `glyphs` start at number `at` of the `count` characters in a
+/// row. With `pad`, half of the space is added at each end of the run (with 2 characters, they are centered
+/// without changing the width).
+fn join_dashes(font: &Font, glyphs: &mut [ShapedGlyph], size: f32, at: usize, count: usize, pad: bool) {
+    let mut moved = 0.0;
+    for (i, g) in glyphs.iter_mut().enumerate() {
+        g.x += moved;
+        let Some((left, right)) = ink(font, g, size) else { return };
+        let over = g.advance - (right - left) + size * 0.02;
+        if over <= 0.0 || g.text.graphemes(true).nth(1).is_some() {
+            return;
+        }
+        let (first, last) = (at + i == 0, at + i + 1 == count);
+        if pad && first {
+            g.x += over / 2.0;
+            g.advance += over / 2.0;
+            moved += over / 2.0;
+        }
+        if !last {
+            g.advance -= over;
+            moved -= over;
+        } else if pad {
+            g.advance += over / 2.0;
         }
     }
 }
 
-/// In fonts where ’ in an English word has a full-width glyph (SimSun, Noto Serif SC and so on), tightens the
-/// space around it.
+/// Whether a run of the same dash is split between two units.
+fn one_dash(a: &Unit, b: &Unit) -> bool {
+    let (Some(x), Some(y)) = (a.glyphs.last(), b.glyphs.first()) else { return false };
+    x.text == y.text && x.text.starts_with(['—', '―'])
+}
+
+/// In fonts where the glyph of ’ in an English word has a gap (SimSun, Noto Serif SC, BIZ UDPMincho and so
+/// on), tightens the space around it.
 fn narrow_apostrophes(font: &Font, glyphs: &mut [ShapedGlyph], size: f32) {
     let side = size * 0.06;
     let mut cut = 0.0;
     for g in glyphs {
         g.x -= cut;
-        if g.text == "’" && g.advance > size * 0.9
+        if g.text == "’"
             && let Some((left, right)) = ink(font, g, size)
+            && g.advance - (right - g.x) > size * 0.2
         {
             let width = right - left + side * 2.0;
             let start = g.x;
@@ -845,7 +876,8 @@ fn glue_between(a: &Unit, b: &Unit, rules: &Rules) -> Glue {
     if a.last == Class::Space || b.first == Class::Space {
         return Glue::default();
     }
-    let mut g = Glue { inter_char: true, ..Glue::default() };
+    // The space between consecutive dashes is not spread by justification either (the line would break)
+    let mut g = Glue { inter_char: !one_dash(a, b), ..Glue::default() };
     // Space of punctuation
     let after = a.aki_after;
     let before = b.aki_before;
@@ -1736,8 +1768,8 @@ mod tests {
         assert!(japanese[0].stops[2].x / EM > 2.1, "日本語の組み方は変えていない");
     }
 
-    /// Whether Japanese layout (where lines break and where characters are) is the same as before the rules
-    /// became values (0.3.1).
+    /// Checks that the Japanese layout (line breaks and character positions) has not changed unnoticed. The
+    /// only changes since 0.3.1 are ’ in English words and 「——」.
     #[test]
     fn japanese_layout_is_unchanged() {
         let text = "「吾輩は猫である。」名前はまだ無い……、という（『本』・〈章〉）——と――を：；で分け、don’t や A·B の‘引用’“符”、50％／￥100、〜や～も！？\u{3000}\u{3000}和/或は Lenpitsu の word で、ちょっとキャッシュ⸺だ。々ゝ※→①は？！！";
@@ -1750,7 +1782,7 @@ mod tests {
                 }
             }
         }
-        assert_eq!(h, 16_542_498_038_448_164_212);
+        assert_eq!(h, 14_368_103_641_294_958_830);
     }
 
     #[test]

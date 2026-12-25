@@ -227,7 +227,7 @@ impl Canvas {
 
     /// The part of the space added after a character (negative to tighten) that depends on the glyphs:
     /// consecutive dashes are moved together until the lines join, and ’ in an English word is tightened
-    /// after it when the font has only a full-width glyph. The same as the page layout (`yokogumi`).
+    /// after it when the glyph of the font has a gap. The same as the page layout (`yokogumi`).
     pub(super) fn tighten(&mut self, key: &LayoutKey, gaps: &mut BTreeMap<usize, f32>) {
         if !key.text.contains(['—', '―', '’']) {
             return;
@@ -235,14 +235,10 @@ impl Canvas {
         let size = block_style(key.kind).size * self.zoom;
         let base = self.family(key.kind);
         let all = text::graphemes(&key.text);
-        let letter = |g: Option<&&str>| g.is_some_and(|g| g.bytes().all(|b| b.is_ascii_alphanumeric()));
+        let in_words = pw_export::typeset::apostrophes(all.iter().copied());
         for (i, g) in all.iter().enumerate() {
             let dash = matches!(*g, "—" | "―") && all.get(i + 1) == Some(g);
-            let quote_in_word = *g == "’"
-                && self.typeset.latin_apostrophe()
-                && letter(i.checked_sub(1).and_then(|p| all.get(p)))
-                && letter(all.get(i + 1));
-            if !dash && !quote_in_word {
+            if !dash && !in_words.contains(&i) {
                 continue;
             }
             let font = key.marks.iter().find_map(|m| match &m.kind {
@@ -251,7 +247,7 @@ impl Canvas {
             });
             let l = self.small_layout(g, font.as_deref().unwrap_or(&base), size, INK);
             let Some((left, right, advance)) = glyph_ink(&l) else { continue };
-            let cut = if dash { left + advance - right + size * 0.02 } else if advance > size * 0.9 { advance - right - size * 0.06 } else { 0.0 };
+            let cut = if dash { left + advance - right + size * 0.02 } else if advance - right > size * 0.2 { advance - right - size * 0.06 } else { 0.0 };
             if cut > 0.0 {
                 *gaps.entry(i).or_default() -= cut;
             }
@@ -562,32 +558,41 @@ mod tests {
             assert!(ok, "SimSun がない。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
             return;
         }
-        let mut d = pw_model::Document::new();
-        d.meta.language = "zh-Hans".into();
-        let mut c = Canvas::new(&d);
-        c.follow_language(&d);
-        c.set_fonts(CanvasFonts { body: Some("SimSun".into()), ..CanvasFonts::default() });
-        let mut xs = |t: &str| {
-            let key = LayoutKey { text: t.into(), marks: vec![], kind: pw_model::BlockKind::Paragraph, width: 4000, zoom: 100 };
-            let (l, ..) = c.build_layout(&key, 400.0);
-            let line = l.lines().next().unwrap();
-            let mut out = Vec::new();
-            for i in line.items() {
-                let PositionedLayoutItem::GlyphRun(r) = i else { continue };
-                out.extend(r.positioned_glyphs().map(|g| (g.x, r.run().font_size())));
+        for language in ["ja", "en", "zh-Hans"] {
+            let mut d = pw_model::Document::new();
+            d.meta.language = language.into();
+            let mut c = Canvas::new(&d);
+            c.follow_language(&d);
+            c.set_fonts(CanvasFonts { body: Some("SimSun".into()), ..CanvasFonts::default() });
+            let mut xs = |t: &str| {
+                let key = LayoutKey { text: t.into(), marks: vec![], kind: pw_model::BlockKind::Paragraph, width: 4000, zoom: 100 };
+                let (l, ..) = c.build_layout(&key, 400.0);
+                let line = l.lines().next().unwrap();
+                let mut out = Vec::new();
+                for i in line.items() {
+                    let PositionedLayoutItem::GlyphRun(r) = i else { continue };
+                    out.extend(r.positioned_glyphs().map(|g| (g.x, r.run().font_size())));
+                }
+                out
+            };
+            let x = xs("走——了");
+            let size = x[0].1;
+            let step = (x[2].0 - x[1].0) / size;
+            assert!((0.8..0.99).contains(&step), "{step}");
+            assert!(((x[3].0 - x[2].0) / size - 1.0).abs() < 0.01, "2 つ目の後ろは詰めない");
+            let x = xs("don’t");
+            assert!((x[4].0 - x[3].0) / size < 0.6, "{x:?}");
+            for (text, at) in [("rock ’n’ roll", 5), ("rock ’n’ roll", 7), ("students’ books", 8), ("the students’", 12), ("students’の本", 8)] {
+                let x = xs(text);
+                let next = x.get(at + 1).map_or(0.0, |n| n.0 - x[at].0);
+                assert!(next / size < 0.6, "{language} {text}: {x:?}");
             }
-            out
-        };
-        let x = xs("走——了");
-        let size = x[0].1;
-        let step = (x[2].0 - x[1].0) / size;
-        assert!((0.8..0.99).contains(&step), "{step}");
-        assert!(((x[3].0 - x[2].0) / size - 1.0).abs() < 0.01, "2 つ目の後ろは詰めない");
-        let x = xs("don’t");
-        assert!((x[4].0 - x[3].0) / size < 0.6, "{x:?}");
-        // Left as it is if not between Latin letters
-        let x = xs("走’了");
-        assert!((x[2].0 - x[1].0) / size > 0.9, "{x:?}");
+            // A closing quotation mark is left as it is
+            for (text, at) in [("走’了", 1), ("‘yes’ と", 4), ("‘don’t’ と", 6)] {
+                let x = xs(text);
+                assert!((x[at + 1].0 - x[at].0) / size > 0.9, "{language} {text}: {x:?}");
+            }
+        }
     }
 
     /// Bold text looks bold even with a font that has no bold face (BIZ UDMincho of Windows has weight 500).

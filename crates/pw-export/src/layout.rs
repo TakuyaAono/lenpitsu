@@ -26,8 +26,8 @@ use crate::typeset::Typeset;
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.4.0+quote+dash",
-        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash",
+        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2",
+        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2",
     }
 }
 

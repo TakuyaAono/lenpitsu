@@ -81,6 +81,34 @@ fn dashes_of_a_pair_touch() {
     assert!(gaps.iter().all(|g| (-0.3..0.0).contains(g)), "{gaps:?}");
 }
 
+/// 3 or more dashes in a row are joined into one line, even when the space between characters is spread to
+/// justify the line.
+#[test]
+fn long_dashes_are_one_line() {
+    use skrifa::MetadataProvider;
+    for path in ["C:/Windows/Fonts/simsun.ttc", "C:/Windows/Fonts/yumin.ttf"] {
+        let Ok(data) = std::fs::read(path) else { return may_skip(path) };
+        let mut fonts = FontSet::default();
+        fonts.add(Font::new(Arc::new(data.clone()), 0).unwrap());
+        let face = skrifa::FontRef::from_index(&data, 0).unwrap();
+        let m = face.glyph_metrics(skrifa::instance::Size::new(10.0), skrifa::instance::LocationRef::default());
+        for (dash, inseparable, pair_width) in [("―", "―…‥", 0.0), ("—", "—…", 0.0), ("—", "—…", 2.0), ("—", "", 0.0)] {
+            for n in 2..=7 {
+                let rules = Arc::new(yokogumi::Rules { inseparable: inseparable.into(), pair_width, ..Default::default() });
+                let text = format!("走走{}了了了了了了了了了了了了了了了", dash.repeat(n));
+                for l in &layout_paragraph(&fonts, &plain(&text), 104.0, &Options { rules, ..Options::default() }) {
+                    let g: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).filter(|g| g.text == dash).collect();
+                    let ink: Vec<_> = g.iter().map(|g| m.bounds(u32::from(g.id).into()).map(|b| (g.x + b.x_min, g.x + b.x_max)).unwrap()).collect();
+                    for w in ink.windows(2) {
+                        let gap = w[1].0 - w[0].1;
+                        assert!((-0.6..=0.01).contains(&gap), "{path} {dash} {n} {pair_width}: {gap}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// ’ in an English word has no gap around it, even in a font with only a full-width glyph (SimSun).
 #[test]
 fn apostrophes_in_words_are_narrow() {
@@ -89,8 +117,15 @@ fn apostrophes_in_words_are_narrow() {
     let Ok(data) = std::fs::read(path) else { return may_skip(path) };
     let mut fonts = FontSet::default();
     fonts.add(Font::new(Arc::new(data.clone()), 0).unwrap());
-    let rules = Arc::new(yokogumi::Rules { latin_apostrophe: true, ..Default::default() });
-    let l = &layout_paragraph(&fonts, &plain("don’t"), 500.0, &Options { rules, ..Options::default() })[0];
+    let width = |text: &str| layout_paragraph(&fonts, &plain(text), 500.0, &Options::default())[0].width;
+    for (text, letters) in [("students’ books", 14.0), ("rock ’n’ roll", 11.0), ("the students’", 12.0)] {
+        let w = width(text);
+        assert!(w < letters * 5.0 + 8.0, "{text}: {w}");
+    }
+    // Quotation marks are as before (half an em for each mark, the space before it at the start of a line,
+    // and 3 Latin letters)
+    assert!((width("‘yes’") - 30.0).abs() < 0.01, "{}", width("‘yes’"));
+    let l = &layout_paragraph(&fonts, &plain("don’t"), 500.0, &Options::default())[0];
     let face = skrifa::FontRef::from_index(&data, 0).unwrap();
     let m = face.glyph_metrics(skrifa::instance::Size::new(10.0), skrifa::instance::LocationRef::default());
     let g: Vec<_> = l.runs.iter().flat_map(|r| &r.glyphs).collect();
