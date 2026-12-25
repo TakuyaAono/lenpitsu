@@ -1,6 +1,7 @@
 [package]
 name = "pw-mcp"
-version = "0.1.0"
+# This becomes the version given to AI apps (serverInfo), so it is the same number as Lenpitsu
+version.workspace = true
 description = "Lenpitsu: built-in MCP server and tool definitions"
 publish = false
 edition.workspace = true

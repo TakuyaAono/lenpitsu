@@ -74,6 +74,8 @@ fn relay_carries_mcp_over_stdio() {
             let out = child.stdout.take().unwrap();
             let inp = child.stdin.take().unwrap();
             let c = ().serve((out, inp)).await.unwrap();
+            // The version given is the same number as Lenpitsu
+            assert_eq!(c.peer_info().unwrap().server_info.as_ref().unwrap().version, env!("CARGO_PKG_VERSION"));
             // The relay answers the lists of tools and prompts
             let tools = c.list_all_tools().await.unwrap();
             // Read-only tools are marked as such (without the mark, some clients ask for approval on every
@@ -106,7 +108,7 @@ fn relay_carries_mcp_over_stdio() {
         assert!(Instant::now() < deadline, "時間切れ");
         if listed_rx.try_recv().is_ok() {
             // The relay connects before a tool is used (to show it on the screen of Lenpitsu)
-            let name = |b: &Bridge| b.clients(Instant::now()).first().map(|c| (c.name.clone(), c.used.is_some()));
+            let name = |b: &Bridge| b.clients(Instant::now()).iter().find(|c| c.name == "rmcp").map(|c| (c.name.clone(), c.used.is_some()));
             while name(&bridge).is_none() && Instant::now() < deadline {
                 std::thread::sleep(Duration::from_millis(5));
             }
@@ -120,9 +122,11 @@ fn relay_carries_mcp_over_stdio() {
     assert_eq!(tools, 8);
     assert_eq!(prompts, 4);
     assert_eq!(before_call, Some(("rmcp".to_string(), false)), "起動している連筆には、使う前につないでおく");
-    assert_eq!(bridge.connections(), 1, "道具を呼んだときも、同じ接続を使う");
+    // A relay running on this PC (Claude Desktop and so on) may connect, taking this for Lenpitsu
+    let others = bridge.clients(Instant::now()).iter().filter(|c| c.name != "rmcp").count() as u64;
+    assert_eq!(bridge.connections() - others, 1, "道具を呼んだときも、同じ接続を使う");
     let gone = Instant::now() + Duration::from_secs(5);
-    while !bridge.clients(Instant::now()).is_empty() {
+    while bridge.clients(Instant::now()).iter().any(|c| c.name == "rmcp") {
         assert!(Instant::now() < gone, "中継が終わっても、つながったまま");
         std::thread::sleep(Duration::from_millis(5));
     }
