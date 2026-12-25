@@ -47,7 +47,7 @@ pub(super) struct Order {
 /// The card at the top of the right panel.
 pub(super) enum Card {
     /// The proofreading that Lenpitsu asks for directly.
-    Run(Run),
+    Run(Box<Run>),
     /// The setting is read only, so corrections cannot be received.
     ReadOnly(Order),
     /// Opened Claude Desktop. Waiting for it to be sent (the link opened).
@@ -638,7 +638,7 @@ impl App {
                     self.start_proofreading(order);
                 }
                 (CardAct::Open, Some(Card::Sent(url) | Card::NotOpened(url))) => self.open_claude(url),
-                (act, Some(Card::Run(run))) => self.run_act(ui.ctx(), act, run),
+                (act, Some(Card::Run(run))) => self.run_act(ui.ctx(), act, *run),
                 _ => {}
             }
             if self.proof.card.is_none() {
@@ -667,7 +667,7 @@ impl App {
             CardAct::OtherAi => self.pick_ai(run.left(), false),
             CardAct::Allow | CardAct::Close => return,
         }
-        self.proof.card = Some(Card::Run(run));
+        self.proof.card = Some(Card::Run(Box::new(run)));
     }
 
     /// Changes and keeps the choices.

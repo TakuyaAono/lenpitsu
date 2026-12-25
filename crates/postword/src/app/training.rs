@@ -52,7 +52,7 @@ pub(super) struct Guide {
 
 enum Next {
     /// Connects to this app.
-    Connect(Definition),
+    Connect(Box<Definition>),
     /// Logs in to ChatGPT.
     SignIn,
 }
@@ -63,7 +63,7 @@ impl Guide {
     }
 
     pub(super) fn before(side: Training, d: Definition) -> Self {
-        Self { side, next: Some(Next::Connect(d)) }
+        Self { side, next: Some(Next::Connect(Box::new(d))) }
     }
 
     pub(super) fn before_sign_in() -> Self {
@@ -141,7 +141,7 @@ impl App {
             });
         });
         match (out.button, g.next.take()) {
-            (Some(0), Some(Next::Connect(d))) => self.clients.connect(ctx, d),
+            (Some(0), Some(Next::Connect(d))) => self.clients.connect(ctx, *d),
             (Some(0), Some(Next::SignIn)) => self.sign_in_after_guide(),
             (None, next) if !out.cancelled => self.guide = Some(Guide { next, ..g }),
             _ => {}

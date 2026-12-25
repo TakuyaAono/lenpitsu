@@ -257,7 +257,7 @@ impl App {
             cancel: Cancel::new(),
         };
         if ai == Helper::ChatGpt && chars >= LONG_CHARS {
-            return self.show_card(Card::Run(run));
+            return self.show_card(Card::Run(Box::new(run)));
         }
         self.resume_proofreading(run);
     }
@@ -273,7 +273,7 @@ impl App {
         } else {
             self.ask_next(&mut run);
         }
-        self.show_card(Card::Run(run));
+        self.show_card(Card::Run(Box::new(run)));
     }
 
     fn needs_sign_in(&mut self, ai: Helper) -> bool {
