@@ -267,6 +267,7 @@ impl App {
             width: 720.0,
             body: Some(e.height),
             note: &note,
+            left_button: None,
             buttons: &[
                 FooterButton { kind: ButtonKind::Primary, text: &ok, enabled: true },
                 FooterButton { kind: ButtonKind::Normal, text: &cancel, enabled: true },

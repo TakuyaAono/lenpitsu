@@ -43,6 +43,7 @@ impl App {
         self.canvas.set_spots(Vec::new(), None);
         if on {
             self.close_find(false);
+            self.show_history(false);
             // The space on the right is shared with "AI proposals"; only one of them is shown
             self.show_proposals = false;
             self.font_notice = None;

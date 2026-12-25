@@ -390,6 +390,7 @@ impl App {
             width: 816.0,
             body: Some(443.0),
             note: &note,
+            left_button: None,
             buttons: &[
                 FooterButton { kind: ButtonKind::Primary, text: &ok, enabled: language_ok },
                 FooterButton { kind: ButtonKind::Normal, text: &cancel, enabled: true },

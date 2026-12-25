@@ -172,7 +172,7 @@ mod tests {
     use pw_core::command::COMMANDS;
 
     /// Commands waiting for a drawing.
-    const WAITING: &[&str] = &[];
+    const WAITING: &[&str] = &["file.keep_version"];
 
     #[test]
     fn every_command_has_an_icon() {

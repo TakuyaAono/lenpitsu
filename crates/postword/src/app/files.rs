@@ -300,6 +300,7 @@ impl App {
         self.told_same_look = false;
         self.font_panel = None;
         self.find.next_document();
+        self.forget_versions();
         self.session = Session::new(doc);
         self.check_missing_fonts();
         // Permissions are per document. Do not carry over those of the previous document
@@ -518,6 +519,7 @@ impl App {
             body: None,
             width: 500.0,
             note: "",
+            left_button: None,
             buttons: &buttons,
             focus_button: Some(0),
         };
@@ -736,7 +738,7 @@ impl App {
         pw_export::save_with(self.session.doc_for_ops(), &opts, &mut self.layout_cache)
     }
 
-    fn save_options(&self, reflow_only: bool, draft: bool, untitled: String) -> pw_export::SaveOptions {
+    pub(super) fn save_options(&self, reflow_only: bool, draft: bool, untitled: String) -> pw_export::SaveOptions {
         pw_export::SaveOptions {
             app_version: env!("LENPITSU_VERSION").into(),
             ai_policy: (self.ai.policy != AiPolicy::default()).then(|| policy_name(self.ai.policy).to_string()),
@@ -748,7 +750,7 @@ impl App {
     }
 
     /// The document to export. If the title is empty and there is a file name, put that in the title.
-    fn titled_doc(&mut self) -> &mut Document {
+    pub(super) fn titled_doc(&mut self) -> &mut Document {
         let named = self.is_named();
         let doc = self.session.doc_for_ops();
         if doc.meta.title.is_empty() && named {
@@ -944,6 +946,7 @@ impl App {
             body: None,
             width: 500.0,
             note: "",
+            left_button: None,
             buttons: &buttons,
             focus_button: Some(if dirty { 0 } else { 1 }),
         };

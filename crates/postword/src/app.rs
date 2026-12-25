@@ -35,6 +35,8 @@ mod picture;
 mod popup;
 mod ruby;
 mod footnote;
+mod history;
+mod history_compare;
 mod settings_window;
 mod about;
 mod status;
@@ -141,6 +143,8 @@ pub struct App {
     /// The list of clients in "Connecting AI".
     clients: crate::clients::Panel,
     ai: crate::ai::Ai,
+    /// The "Version history" panel, and the window for comparing versions.
+    versions: history::Versions,
     /// Document revision when the staleness of proposals was last checked.
     ai_seen_rev: u64,
     /// Where to save (None if not saved yet).
@@ -291,6 +295,7 @@ impl App {
             pasted_table: None,
             clients: crate::clients::Panel::default(),
             ai: crate::ai::Ai::new(),
+            versions: history::Versions::new(pw_dirs::local().map(|d| d.join("history"))),
             ai_seen_rev: 0,
             path: None,
             saved_rev: 0,
@@ -467,7 +472,7 @@ impl App {
         let busy = self.busy_block(now);
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // If fonts or characters are being replaced, it is shown after that closes
-        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() {
+        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
@@ -545,7 +550,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some() || self.versions.compare.is_some() || self.is_going_back()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -554,9 +559,9 @@ impl App {
         self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some()
     }
 
-    /// Whether one of the lists on the right (AI proposals, fonts in use, Find) is shown.
+    /// Whether one of the right panels (AI proposals, fonts in use, find, version history) is shown.
     fn right_shown(&self) -> bool {
-        self.show_proposals || self.fonts_shown() || self.find_shown()
+        self.show_proposals || self.fonts_shown() || self.find_shown() || self.history_shown()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -591,6 +596,7 @@ impl App {
         self.watch_paste_key(ui.ctx());
         self.picture_drop(ui.ctx());
         self.ai_frame(ui.ctx());
+        self.history_frame();
 
         let mut clicked: Option<CommandId> = None;
         // Compute the command states together before drawing the ribbon
@@ -703,6 +709,8 @@ impl App {
                     self.find_panel_body(ui);
                 } else if self.fonts_shown() {
                     self.font_panel_body(ui);
+                } else if self.history_shown() {
+                    self.history_panel_body(ui);
                 } else {
                     action = self.ai.panel(ui);
                 }
@@ -778,7 +786,7 @@ impl App {
             self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
-            if !matches!(c, ids::COMMAND_SEARCH | ids::FIND | ids::REPLACE) && !self.popup_open() {
+            if !matches!(c, ids::COMMAND_SEARCH | ids::FIND | ids::REPLACE | ids::KEEP_VERSION) && !self.popup_open() {
                 self.canvas.focus();
             }
         }
@@ -790,6 +798,7 @@ impl App {
         self.suggestion_card(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
         self.compare_window(ui.ctx());
+        self.history_compare_window(ui.ctx());
         self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
         self.font_embed_window(ui.ctx());
@@ -994,6 +1003,7 @@ impl App {
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
             ids::USED_FONTS => on(self.fonts_shown()),
+            ids::HISTORY => on(self.history_shown()),
             ids::FIND => on(self.find_shown() && !self.find.replacing()),
             ids::REPLACE => on(self.find.replacing()),
             ids::FONTS => on(false),
@@ -1007,6 +1017,7 @@ impl App {
             | ids::EXPORT_EPUB_FIXED
             | ids::EXPORT_EPUB_REFLOW
             | ids::PRINT
+            | ids::KEEP_VERSION
             | ids::ABOUT => on(false),
             ids::ACCEPT | ids::REJECT | ids::PREV_PROPOSAL | ids::NEXT_PROPOSAL => CmdState {
                 enabled: self.ai.queue.pending_count() > 0,
@@ -1248,7 +1259,16 @@ impl App {
                 let on = !self.show_proposals;
                 self.show_fonts(false);
                 self.close_find(false);
+                self.show_history(false);
                 self.show_proposals = on;
+                return;
+            }
+            ids::HISTORY => {
+                self.show_history(!self.history_shown());
+                return;
+            }
+            ids::KEEP_VERSION => {
+                self.open_keep_version();
                 return;
             }
             ids::NEW

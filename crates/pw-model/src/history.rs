@@ -101,6 +101,12 @@ impl Session {
         &self.doc
     }
 
+    /// Replaces the whole document and starts a new undo record. Transaction numbers continue from before (so
+    /// as not to be mixed up with information attached to earlier transactions).
+    pub fn replace(&mut self, doc: Document) {
+        *self = Self { limit: self.limit, next_seq: self.next_seq, ..Self::new(doc) };
+    }
+
     /// Borrows the document for making Ops (`*_op`, `new_block`). Applying Ops directly would break the
     /// history, so always change it with `commit`.
     pub fn doc_for_ops(&mut self) -> &mut Document {

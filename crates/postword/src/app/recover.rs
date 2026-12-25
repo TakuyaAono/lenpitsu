@@ -243,6 +243,7 @@ impl App {
             body: None,
             width: 640.0,
             note: &note,
+            left_button: None,
             buttons: &[FooterButton { kind: ButtonKind::Normal, text: &later, enabled: true }],
             focus_button: None,
         };

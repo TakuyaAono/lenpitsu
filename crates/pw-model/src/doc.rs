@@ -222,6 +222,19 @@ impl Document {
         self.rev
     }
 
+    /// Makes this the document that takes the place of `old` (when going back to an earlier version). The
+    /// revision number continues from `old`, and every paragraph counts as changed. The paragraph protection
+    /// of `old` is kept.
+    pub fn in_place_of(mut self, old: &Document) -> Self {
+        self.rev = old.rev + 1;
+        self.changed = self.blocks.iter().map(|b| (b.id.clone(), self.rev)).collect();
+        let protected: HashSet<&BlockId> = old.blocks.iter().filter(|b| b.attrs.protected).map(|b| &b.id).collect();
+        for b in &mut self.blocks {
+            b.attrs.protected = protected.contains(&b.id);
+        }
+        self
+    }
+
     /// The revision in which the contents of a block (characters, marks, attributes) last changed. If
     /// unchanged since it was created or read, the revision in which it was created (0 for those read). Used
     /// to judge whether an AI proposal is stale (changed after the revision that was read).

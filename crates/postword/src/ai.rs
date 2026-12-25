@@ -271,6 +271,14 @@ impl Ai {
         n > 0 && after != before
     }
 
+    /// When going back to an earlier version. Pending proposals can no longer be used.
+    pub fn went_back(&mut self) {
+        self.queue.expire_all();
+        self.editing = None;
+        self.comparing = None;
+        self.comment.clear();
+    }
+
     /// Call this when the document changed (marks proposals whose target a person edited as stale).
     pub fn refresh(&mut self, doc: &Document) {
         self.queue.refresh(doc);
@@ -520,6 +528,7 @@ impl Ai {
             width,
             body: Some(about_h + columns_h),
             note: &note,
+            left_button: None,
             buttons: &[
                 FooterButton { kind: ButtonKind::Primary, text: &accept, enabled: true },
                 FooterButton { kind: ButtonKind::Normal, text: &reject, enabled: true },
@@ -965,49 +974,66 @@ fn about_job(p: &Proposal, e: &pw_core::ProposedEdit, width: f32) -> LayoutJob {
     job
 }
 
+/// Character formats of the side-by-side window.
+pub struct CompareFormats {
+    pub plain: TextFormat,
+    pub delete: TextFormat,
+    pub insert: TextFormat,
+}
+
+impl Default for CompareFormats {
+    fn default() -> Self {
+        let plain = TextFormat {
+            font_id: FontId::new(16.0, pw_ui::fonts::serif_family()),
+            color: theme::INK,
+            line_height: Some(31.0),
+            valign: egui::Align::Center,
+            ..Default::default()
+        };
+        let delete = TextFormat {
+            color: theme::DELETE_RED,
+            background: theme::DELETE_MARK,
+            strikethrough: egui::Stroke::new(1.0, theme::DELETE_RED),
+            ..plain.clone()
+        };
+        let insert = TextFormat {
+            color: theme::INSERT_GREEN,
+            background: theme::INSERT_MARK,
+            underline: egui::Stroke::new(1.0, theme::INSERT_GREEN),
+            ..plain.clone()
+        };
+        Self { plain, delete, insert }
+    }
+}
+
+/// Lays out `text` with only the ranges `marks` (in characters) in the format `mark`.
+pub fn marked_job(text: &str, marks: &[std::ops::Range<usize>], plain: &TextFormat, mark: &TextFormat, width: f32) -> LayoutJob {
+    let g = text::graphemes(text);
+    let mut job = LayoutJob::default();
+    job.wrap.max_width = width;
+    let mut pos = 0;
+    for r in marks.iter().filter(|r| !r.is_empty()) {
+        job.append(&g[pos..r.start].concat(), 0.0, plain.clone());
+        job.append(&g[r.clone()].concat(), 0.0, mark.clone());
+        pos = r.end;
+    }
+    job.append(&g[pos..].concat(), 0.0, plain.clone());
+    job
+}
+
 /// Left (current text) and right (AI proposal) of the side-by-side window. Only the changed parts get color
 /// and lines; the text is shown in full, not shortened.
 fn compare_jobs(base: pw_model::BlockKind, old: &str, new: &str, width: f32) -> (LayoutJob, LayoutJob) {
-    let plain = TextFormat {
-        font_id: FontId::new(16.0, pw_ui::fonts::serif_family()),
-        color: theme::INK,
-        line_height: Some(31.0),
-        valign: egui::Align::Center,
-        ..Default::default()
-    };
-    let del = TextFormat {
-        color: theme::DELETE_RED,
-        background: theme::DELETE_MARK,
-        strikethrough: egui::Stroke::new(1.0, theme::DELETE_RED),
-        ..plain.clone()
-    };
-    let ins = TextFormat {
-        color: theme::INSERT_GREEN,
-        background: theme::INSERT_MARK,
-        underline: egui::Stroke::new(1.0, theme::INSERT_GREEN),
-        ..plain.clone()
-    };
+    let f = CompareFormats::default();
     let (_, first, lines) = split_replace(base, new);
     let (old, first) = (&*shown(old), &*shown(first));
     let d = cached_diff(old, first);
-    let build = |text: &str, marks: Vec<std::ops::Range<usize>>, mark: &TextFormat| {
-        let g = text::graphemes(text);
-        let mut job = LayoutJob::default();
-        job.wrap.max_width = width;
-        let mut pos = 0;
-        for r in marks.into_iter().filter(|r| !r.is_empty()) {
-            job.append(&g[pos..r.start].concat(), 0.0, plain.clone());
-            job.append(&g[r.clone()].concat(), 0.0, mark.clone());
-            pos = r.end;
-        }
-        job.append(&g[pos..].concat(), 0.0, plain.clone());
-        job
-    };
-    let left = build(old, d.hunks.iter().map(|h| h.old.clone()).collect(), &del);
-    let mut right = build(first, d.hunks.iter().map(|h| h.new.clone()).collect(), &ins);
+    let (a, b): (Vec<_>, Vec<_>) = d.hunks.iter().map(|h| (h.old.clone(), h.new.clone())).unzip();
+    let left = marked_job(old, &a, &f.plain, &f.delete, width);
+    let mut right = marked_job(first, &b, &f.plain, &f.insert, width);
     for l in lines {
-        right.append("\n", 0.0, plain.clone());
-        right.append(&shown(l), 0.0, ins.clone());
+        right.append("\n", 0.0, f.plain.clone());
+        right.append(&shown(l), 0.0, f.insert.clone());
     }
     (left, right)
 }

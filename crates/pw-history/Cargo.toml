@@ -1,0 +1,14 @@
+[package]
+name = "pw-history"
+version = "0.1.0"
+description = "Lenpitsu: kept versions of a document, stored as a bare git repository on this PC"
+publish = false
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+gix-hash.workspace = true
+gix-object.workspace = true
+gix-odb.workspace = true
+zip.workspace = true

@@ -136,6 +136,7 @@ pub fn default_tabs() -> Vec<Tab> {
                     "group-file-document",
                     vec![l(ids::NEW), l(ids::OPEN), l(ids::SAVE), s(ids::SAVE_AS)],
                 ),
+                g("group-file-history", vec![l(ids::HISTORY)]),
                 g(
                     "group-file-export",
                     vec![

@@ -264,6 +264,7 @@ impl App {
             width: 720.0,
             body: None,
             note: &note,
+            left_button: None,
             buttons: &buttons,
             focus_button: None,
         };

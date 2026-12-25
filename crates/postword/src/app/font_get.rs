@@ -226,6 +226,7 @@ impl App {
             width: 816.0,
             body: Some(height + self.font_get.failed.len() as f32 * 20.0 + own.len() as f32 * 40.0 + if self.font_get.file_error.is_some() { 50.0 } else { 0.0 }),
             note: &note,
+            left_button: None,
             buttons: &[FooterButton { kind: ButtonKind::Normal, text: &close, enabled: true }],
             focus_button: Some(0),
         };

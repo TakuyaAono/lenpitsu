@@ -44,6 +44,8 @@ pub struct Dialog<'a> {
     pub body: Option<f32>,
     /// A note placed at the bottom left.
     pub note: &'a str,
+    /// A button at the bottom left, before the supplement (one to be kept away from the main action).
+    pub left_button: Option<FooterButton<'a>>,
     /// Bottom buttons, in the order main, others, cancel.
     pub buttons: &'a [FooterButton<'a>],
     /// Number of the button chosen initially. `None` when something in the body is chosen instead.
@@ -55,6 +57,8 @@ pub struct DialogOutput<R> {
     pub inner: R,
     /// Number of the bottom button that was pressed.
     pub button: Option<usize>,
+    /// The button at the left end was pressed.
+    pub left: bool,
     /// An attempt to close it with Esc or "Close".
     pub cancelled: bool,
 }
@@ -81,6 +85,7 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
     }
 
     let mut button_hit = None;
+    let mut left_hit = false;
     let mut closed = false;
     let screen = ctx.content_rect();
     let shell = egui::Frame::new()
@@ -92,7 +97,8 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
         theme::apply_dialog(ui.style_mut());
         let buttons: f32 = d.buttons.iter().map(|b| button_width(ui, b.kind, b.text) + 8.0).sum::<f32>() - 8.0;
         let m = theme::DIALOG_MARGIN;
-        let width = d.width.max(buttons + m * 2.0).min(screen.width() - 32.0);
+        let left_w = d.left_button.map_or(0.0, |b| button_width(ui, b.kind, b.text) + 8.0);
+        let width = d.width.max(buttons + left_w + m * 2.0).min(screen.width() - 32.0);
         ui.set_width(width);
         ui.spacing_mut().item_spacing.y = 0.0;
         if let Header::Bar | Header::Closable(_) = d.header {
@@ -136,7 +142,10 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
                 ui.horizontal(|ui| {
                     ui.spacing_mut().item_spacing.x = 8.0;
                     // The note on the left, the buttons on the right. The Tab order starts from the left
-                    let note_w = (width - m * 2.0 - buttons - 8.0).max(0.0);
+                    if let Some(b) = d.left_button {
+                        left_hit = button_enabled(ui, b.enabled, b.kind, b.text).clicked();
+                    }
+                    let note_w = (width - m * 2.0 - buttons - left_w - 8.0).max(0.0);
                     ui.allocate_ui_with_layout(vec2(note_w, 32.0), egui::Layout::left_to_right(egui::Align::Center), |ui| {
                         ui.set_min_size(vec2(note_w, 32.0));
                         if !d.note.is_empty() {
@@ -175,5 +184,5 @@ pub fn show<R>(ctx: &Context, d: &Dialog<'_>, add: impl FnOnce(&mut Ui, bool) ->
     {
         button_hit = d.focus_button.filter(|i| d.buttons.get(*i).is_some_and(|b| b.enabled));
     }
-    DialogOutput { inner: modal.inner, button: button_hit, cancelled: closed }
+    DialogOutput { inner: modal.inner, button: button_hit, left: left_hit, cancelled: closed }
 }

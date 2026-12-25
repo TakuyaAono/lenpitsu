@@ -73,7 +73,7 @@ fn extension(i: &ImageData) -> String {
 }
 
 /// Digest of the contents (for checking whether the text changed).
-pub(crate) fn digest(i: &ImageData) -> &str {
+pub fn digest(i: &ImageData) -> &str {
     i.digest(|b| Sha256::digest(b).iter().map(|x| format!("{x:02x}")).collect())
 }
 

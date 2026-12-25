@@ -357,6 +357,7 @@ fn small(ctx: &egui::Context, icon: Icon, color: Color32, text: &str, buttons: &
         body: None,
         width: 460.0,
         note: "",
+        left_button: None,
         buttons: &buttons,
         focus_button: Some(0),
     };
@@ -514,6 +515,7 @@ impl App {
             width: 880.0,
             body: Some(484.0),
             note: &note,
+            left_button: None,
             buttons: &[
                 FooterButton { kind: ButtonKind::Primary, text: &go, enabled: active && sheets.is_some() },
                 FooterButton { kind: ButtonKind::Normal, text: &cancel, enabled: active },
@@ -609,6 +611,7 @@ impl App {
             body: None,
             width: 460.0,
             note: "",
+            left_button: None,
             buttons: &[FooterButton { kind: ButtonKind::Normal, text: &stop, enabled: !stopping }],
             focus_button: None,
         };

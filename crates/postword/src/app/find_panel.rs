@@ -155,6 +155,7 @@ impl App {
     pub(super) fn open_find(&mut self, replace: bool) {
         if !self.find.open {
             self.show_fonts(false);
+            self.show_history(false);
             self.show_proposals = false;
             let doc = self.session.doc();
             let sel = self.canvas.selection().clone();

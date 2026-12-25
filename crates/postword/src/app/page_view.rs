@@ -1140,6 +1140,7 @@ impl App {
             Some(PageAction::ShowProposals) => {
                 self.close_find(false);
                 self.show_fonts(false);
+                self.show_history(false);
                 self.show_proposals = true;
             }
             Some(PageAction::DocSettings) => self.open_doc_settings(super::doc_settings::Tab::Form),

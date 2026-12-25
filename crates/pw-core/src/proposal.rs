@@ -610,6 +610,16 @@ impl ProposalQueue {
         }
     }
 
+    /// Marks all pending changes as stale (when the whole document was replaced).
+    pub fn expire_all(&mut self) {
+        for e in self.items.iter_mut().flat_map(|p| &mut p.edits) {
+            if e.state == EditState::Pending {
+                e.state = EditState::Stale;
+            }
+        }
+        self.marks.clear();
+    }
+
     /// Call after the document changed. Marks pending changes whose target changed or disappeared as stale.
     /// True if a state changed.
     pub fn refresh(&mut self, doc: &Document) -> bool {

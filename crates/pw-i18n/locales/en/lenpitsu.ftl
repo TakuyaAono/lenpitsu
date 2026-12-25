@@ -1365,3 +1365,93 @@ about-software-rust = Rust standard library
 about-software-back = Back to the list
 about-software-source = Source
 about-software-standard = This package has no license file, so the standard text of its license is shown.
+
+## Version history
+cmd-file-history = Version history
+    .tip = Keep the current text as a version, compare it with an earlier one, or go back.
+    .aliases = history|version|versions|snapshot|restore|revert
+cmd-file-keep_version = Keep this version
+    .tip = Keep the current text as a version.
+    .aliases = Save version|Create snapshot
+group-file-history = Versions
+history-title = Version history
+history-note-field = Note (optional)
+history-keep = Keep this version
+history-kept = Version kept
+history-already = This text is already kept as a version.
+history-place = Versions stay on this PC. They are not saved in the EPUB.
+history-empty = No versions yet. Keep one before a big change so you can compare or go back later.
+history-save-first = Save the document first to keep versions.
+history-today = Today
+history-yesterday = Yesterday
+history-chars = { $count ->
+    [one] { $count } char
+   *[other] { $count } chars
+}
+history-before-back = Before going back
+history-compare = Compare
+history-back = Go back to this version
+history-same = Same as the current document.
+history-pending = { $count ->
+    [one] Going back makes { $count } pending proposal unusable.
+   *[other] Going back makes { $count } pending proposals unusable.
+}
+history-back-done = Went back to the version from { $when }. The text before that is kept as a version too
+history-back-done-plain = Went back to the version from { $when }
+history-back-failed = Did not go back, because the current text could not be kept. Check the free space on this PC.
+history-keep-failed = Cannot keep this version. Check the free space on this PC and try again.
+history-unreadable = Cannot read the version history. You can keep writing.
+history-retry = Try again
+history-open-folder = Open folder
+history-one-unreadable = Cannot read this version. The others still work.
+history-compare-title = Compare versions
+history-version-of = Version from { $when }
+history-current = Current document
+history-change-at = Change { $n } of { $total }
+history-prev-change = Previous change
+history-next-change = Next change
+history-same-paragraphs = { $count ->
+    [one] { $count } unchanged paragraph
+   *[other] { $count } unchanged paragraphs
+}
+history-settings-changed = Document settings also changed: { $list }
+history-setting = { $name } { $old } → { $new }
+history-comparing = Comparing…
+history-keeps-current = The current document is kept as a version first
+history-date = { $month ->
+    [1] January
+    [2] February
+    [3] March
+    [4] April
+    [5] May
+    [6] June
+    [7] July
+    [8] August
+    [9] September
+    [10] October
+    [11] November
+   *[12] December
+} { $day }
+history-date-year = { history-date }, { $year }
+history-time = { $hour12 }:{ $minute } { $half ->
+    [am] AM
+   *[pm] PM
+}
+# $kind: today, yesterday or date. Used in the middle of a sentence
+history-when = { $kind ->
+    [today] today, { $time }
+    [yesterday] yesterday, { $time }
+   *[date] { $day }, { $time }
+}
+history-reading = Reading…
+history-going-back = Going back…
+history-no-text-change = The text is the same
+history-picture = [{ $text }]
+history-table-row = Table: { $cells }
+history-cell-separator = { " | " }
+history-on = on
+history-off = off
+history-none = none
+history-title-as-file = same as the file name
+history-millimeters = { $size } mm
+history-embedded = Included fonts

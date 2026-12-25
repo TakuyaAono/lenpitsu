@@ -109,6 +109,11 @@ pub(super) struct Saving {
     pub shown: bool,
 }
 
+/// Character count (footnote numbers are not counted).
+pub(super) fn count_chars(doc: &pw_model::Document) -> usize {
+    doc.blocks().iter().map(|b| b.len() - b.footnotes().len()).sum()
+}
+
 impl App {
     /// The bar at the bottom. Returns the command that was pressed.
     pub(super) fn status_bar(&mut self, ui: &mut Ui) -> Option<CommandId> {
@@ -198,7 +203,7 @@ impl App {
     fn status_left(&self) -> Vec<(Option<u8>, Item)> {
         let doc = self.session.doc();
         let writing = self.page_view.is_none();
-        let chars: usize = doc.blocks().iter().map(|b| b.len() - b.footnotes().len()).sum();
+        let chars = count_chars(doc);
         let sheets = self.canvas.sheet_counts(doc).filter(|_| writing);
         let selected = sheets.map_or(0, |_| pw_canvas::edit::selected_len(doc, self.canvas.selection()));
         let count = if selected > 0 { t!("status-selected", selected = selected, count = chars) } else { t!("status-chars", count = chars) };

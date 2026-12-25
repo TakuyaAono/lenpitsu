@@ -546,6 +546,118 @@ fn footnote_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// The version history panel, and the window for comparing versions.
+fn history_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::command::ids;
+    let (old, new, notes): (&[&str], &[&str], [&str; 3]) = match lang {
+        "ja" => (
+            &["# 夏の図書室だより", "　夏休みのあいだも、図書館は開いています。暑い日は涼しい部屋で、好きな本をゆっくり読んでください。", "## 夏休みの貸し出し", "　夏休みの前には、一人五冊まで本を借りられます。図鑑と冒険の本から先になくなります。", "## 返す日", "　おすすめの本は、来週の号でお知らせします。", "　返す日は八月三十一日の五時までです。"],
+            &["# 夏の図書室だより", "　夏休みのあいだも、図書館は開いています。暑い日は涼しい部屋で、好きな本をゆっくり読んでください。", "## 夏休みの貸し出し", "　夏休みの前には、一人十冊まで本を借りられます。図鑑と冒険の本から先になくなります。詩集は最後まで残っていました。<footnote>図鑑は五冊まで。</footnote>", "## 返す日", "　返す日は八月三十一日の夕方までです。返却箱は正面玄関の横にあります。"],
+            ["はじめの下書き", "先生に見せる前", "おすすめの本を足す前"],
+        ),
+        "en" => (
+            &["# Summer library news", "The library stays open all summer. On hot days, come and read in a cool room.", "## Borrowing", "Before the holidays you can borrow up to five books each. Field guides and adventure stories go first.", "## Due date", "Next week we will list the books we recommend.", "Please return your books by five o'clock on August 31."],
+            &["# Summer library news", "The library stays open all summer. On hot days, come and read in a cool room.", "## Borrowing", "Before the holidays you can borrow up to ten books each. Field guides and adventure stories go first. Poetry was the last to go.<footnote>Up to five field guides.</footnote>", "## Due date", "Please return your books by the evening of August 31. The return box is next to the front door."],
+            ["First draft", "Before showing it to my teacher", "Before adding the recommended books"],
+        ),
+        _ => (
+            &["# 夏季图书室通讯", "暑假期间图书馆照常开放。天热的时候，欢迎到凉快的房间里慢慢读书。", "## 暑假借书", "放假之前，每人最多可以借五本书。图鉴和冒险故事总是最先借完。", "## 还书日期", "推荐的书将在下周的通讯中公布。", "请在八月三十一日五点之前还书。"],
+            &["# 夏季图书室通讯", "暑假期间图书馆照常开放。天热的时候，欢迎到凉快的房间里慢慢读书。", "## 暑假借书", "放假之前，每人最多可以借十本书。图鉴和冒险故事总是最先借完。诗集一直留到最后。<footnote>图鉴最多五本。</footnote>", "## 还书日期", "请在八月三十一日傍晚之前还书。还书箱在正门旁边。"],
+            ["初稿", "给老师看之前", "添加推荐书之前"],
+        ),
+    };
+    let tmp = std::env::temp_dir().join(format!("pw-history-shots-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&tmp);
+    std::fs::create_dir_all(&tmp).unwrap();
+    let make = |lines: &[&str]| {
+        let mut m = pw_model::Document::with_id_gen(pw_model::IdGen::fixed(1));
+        let blocks = lines.iter().enumerate().map(|(i, l)| {
+            let level = l.chars().take_while(|c| *c == '#').count();
+            let kind = if level > 0 { pw_model::BlockKind::Heading(level as u8) } else { pw_model::BlockKind::Paragraph };
+            let (t, marks) = pw_model::read_source(l[level..].trim_start_matches(' '));
+            // Gives paragraphs the same names in both versions (after one disappears, the rest shift)
+            let id = if lines.len() == 6 && i == 5 { 6 } else { i };
+            let _ = m.new_id(kind);
+            pw_model::Block::new(pw_model::BlockId::new(format!("p{id}")).unwrap(), pw_model::BlockAttrs::new(kind), &t).with_marks(marks)
+        });
+        pw_model::Document::from_blocks(blocks.collect(), pw_model::IdGen::fixed(2)).unwrap()
+    };
+    let hour = 3_600_000u64;
+    let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_millis() as u64;
+    let settle = |h: &mut Harness<'_, App>| {
+        h.run_steps(2);
+        h.state_mut().finish_history();
+        h.run_steps(4);
+    };
+    for (name, size) in [("", None), ("-small", Some((640.0, 400.0)))] {
+        let mut app = App::new(make(old), None);
+        app.set_autosave_root(None);
+        app.set_document_language(lang);
+        let root = tmp.join(format!("history{name}"));
+        app.set_history_root(Some(root.clone()));
+        assert!(app.save_as(&tmp.join("news.epub"), true));
+        let mut h = harness(app, scale);
+        if let Some((x, y)) = size {
+            h.set_size(Vec2::new(x, y));
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().ribbon_mut().set_active_tab("file");
+        h.run_steps(3);
+        h.state_mut().run(ids::HISTORY, &ctx);
+        settle(&mut h);
+        save(&mut h, dir, &format!("{lang}-history-empty{name}{suffix}.png"));
+        let refs = std::path::PathBuf::from(&root);
+        let shift = |ago: u64| {
+            // Makes the newest version look as if it was kept `ago` earlier
+            let refs = std::fs::read_dir(&refs).unwrap().next().unwrap().unwrap().path().join("refs").join("versions");
+            let last = std::fs::read_dir(&refs).unwrap().map(|f| f.unwrap().path()).max().unwrap();
+            let hash = last.file_name().unwrap().to_string_lossy()[13..].to_string();
+            std::fs::rename(&last, refs.join(format!("{:013}{hash}", now - ago))).unwrap();
+        };
+        let keep = |h: &mut Harness<'_, App>, note: &str, ago: u64| {
+            h.state_mut().run(ids::KEEP_VERSION, &ctx);
+            h.run_steps(2);
+            h.event(egui::Event::Text(note.into()));
+            h.run_steps(2);
+            h.key_press(egui::Key::Enter);
+            settle(h);
+            shift(ago);
+        };
+        let write = |h: &mut Harness<'_, App>, doc: &pw_model::Document| {
+            let (s, _) = h.state_mut().session_and_ai();
+            let doc = doc.clone().in_place_of(s.doc());
+            let meta = s.doc().meta.clone();
+            s.replace(doc);
+            s.doc_for_ops().meta = meta;
+        };
+        for (i, (n, ago)) in [(notes[0], 6 * 24 * hour), (notes[2], 24 * hour), ("", hour * 3 / 2), (notes[1], hour / 2)].into_iter().enumerate() {
+            let mut lines = old.to_vec();
+            lines.truncate(4 + i);
+            write(&mut h, &make(&lines));
+            keep(&mut h, n, ago);
+        }
+        write(&mut h, &make(new));
+        h.state_mut().set_document_author("Aono");
+        // The time was shifted, so read again
+        for _ in 0..2 {
+            h.state_mut().run(ids::HISTORY, &ctx);
+        }
+        settle(&mut h);
+        h.get_all_by_role(egui::Role::ListBoxOption).next().unwrap().click_accesskit();
+        settle(&mut h);
+        save(&mut h, dir, &format!("{lang}-history{name}{suffix}.png"));
+        h.key_press(egui::Key::Enter);
+        settle(&mut h);
+        save(&mut h, dir, &format!("{lang}-history-compare{name}{suffix}.png"));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        h.get_by_label(&pw_i18n::tr("history-back")).click_accesskit();
+        settle(&mut h);
+        save(&mut h, dir, &format!("{lang}-history-back{name}{suffix}.png"));
+    }
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
 /// A sample picture (sky, mountains and sun).
 fn landscape(w: u32, h: u32) -> Vec<u8> {
     let color = |x: u32, y: u32| -> [u8; 4] {
@@ -1606,6 +1718,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("footnote") {
                 footnote_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("history") {
+                history_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("picture") {
                 picture_shots(&dir, lang, scale, suffix);
             }
@@ -1641,7 +1756,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

@@ -204,8 +204,16 @@ pub fn button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
 
 /// A button for narrow places (no minimum width).
 pub fn small_button(ui: &mut Ui, text: &str) -> Response {
-    let width = small_button_width(ui, text);
-    button_of(ui, width, true, ButtonKind::Normal, text)
+    small_button_enabled(ui, true, text)
+}
+
+pub fn small_button_enabled(ui: &mut Ui, enabled: bool, text: &str) -> Response {
+    let mut width = small_button_width(ui, text);
+    if ui.layout().main_wrap() {
+        // If it is too narrow even with wrapping, tightens the space on the left and right
+        width = width.min(ui.available_width().max(width - 16.0));
+    }
+    button_of(ui, width, enabled, ButtonKind::Normal, text)
 }
 
 /// Width of [`small_button`].
@@ -290,8 +298,13 @@ fn button_of(ui: &mut Ui, width: f32, enabled: bool, kind: ButtonKind, text: &st
 
 /// A full-width button.
 pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
+    wide_button_enabled(ui, true, ButtonKind::Normal, text)
+}
+
+/// [`wide_button`] with a choice of kind and whether it can be pressed.
+pub fn wide_button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) -> Response {
     let width = ui.available_width();
-    button_of(ui, width, true, ButtonKind::Normal, text)
+    button_of(ui, width, enabled, kind, text)
 }
 
 /// Draws a button. Also used for drawing the samples (list of parts) in a given state.
