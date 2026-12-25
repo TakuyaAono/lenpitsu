@@ -92,6 +92,64 @@ fn number(h: &Harness<'_, App>, block: usize, at: usize) -> Pos2 {
     egui::pos2(r.center().x, r.top() + r.height() * 0.4)
 }
 
+/// Changes a paragraph from outside, like an AI change.
+fn change(h: &mut Harness<'_, App>, f: impl Fn(&Document) -> pw_model::Op) {
+    let (s, _) = h.state_mut().session_and_ai();
+    let op = f(s.doc());
+    s.commit(pw_model::Transaction { ops: vec![op], ..pw_model::Transaction::user() }, pw_model::Coalesce::Never, 0).unwrap();
+    h.run_steps(3);
+}
+
+/// Unfinished text does not disappear even if the paragraph changes while writing.
+#[test]
+fn a_draft_survives_changes_to_its_paragraph() {
+    let id = |d: &Document, i: usize| d.blocks()[i].id.clone();
+    let start = || {
+        let mut h = harness(&[(BlockKind::Paragraph, "吾輩は猫である。"), (BlockKind::Paragraph, "名前は無い。")], Mode::Yokogaki);
+        select(&mut h, 0, 4, 4);
+        open(&mut h);
+        typed(&mut h, "書きかけ");
+        h
+    };
+    let place = tr("footnote-place-changed");
+    // Characters are inserted before it: the place only shifts
+    let mut h = start();
+    change(&mut h, |d| d.insert_text_op(&id(d, 0), 0, "実は", &[]));
+    assert!(h.state().footnote_open() && h.query_by_label(&place).is_none());
+    key(&mut h, Key::Enter);
+    assert_eq!(source(&h, 0), "実は吾輩は猫<footnote>書きかけ</footnote>である。");
+    // The part around the place was deleted: gives a notice
+    let mut h = start();
+    change(&mut h, |d| d.delete_text_op(&id(d, 0), 2..6).unwrap());
+    assert!(h.state().footnote_open() && h.query_by_label(&place).is_some());
+    key(&mut h, Key::Enter);
+    assert_eq!(source(&h, 0), "吾輩<footnote>書きかけ</footnote>る。");
+    // The whole paragraph is gone
+    let mut h = start();
+    change(&mut h, |d| pw_model::Op::DeleteBlock { after: None, block: d.blocks()[0].clone() });
+    assert!(h.state().footnote_open());
+    key(&mut h, Key::Enter);
+    assert!(source(&h, 0).contains("<footnote>書きかけ</footnote>"));
+    // Closes if nothing has been written
+    let mut h = plain("吾輩は猫である。");
+    select(&mut h, 0, 4, 4);
+    open(&mut h);
+    change(&mut h, |d| d.insert_text_op(&id(d, 0), 0, "実は", &[]));
+    assert!(!h.state().footnote_open());
+
+    // A footnote being edited: the same one is edited even if it shifts. If it is gone, it is added as a new
+    // one
+    for (cut, want) in [(0..2, "は猫<footnote>注。</footnote>である。"), (3..5, "吾輩は<footnote>注。</footnote>である。")] {
+        let mut h = plain("吾輩は猫<footnote>注</footnote>である。");
+        select(&mut h, 0, 5, 5);
+        open(&mut h);
+        typed(&mut h, "。");
+        change(&mut h, |d| d.delete_text_op(&id(d, 0), cut.clone()).unwrap());
+        key(&mut h, Key::Enter);
+        assert_eq!(source(&h, 0), want);
+    }
+}
+
 #[test]
 fn a_note_is_added_edited_and_removed() {
     let mut h = plain("吾輩は猫である。");
@@ -270,4 +328,18 @@ fn notes_on_the_squares() {
     // The lines of footnotes cannot be typed in
     typed(&mut h, "と");
     assert_eq!(h.state().session().doc().blocks().len(), 1);
+}
+
+/// When the pointer is on a number, a long note is shown at a width of 320 and up to 3 lines.
+#[test]
+fn a_long_note_wraps_in_its_tip() {
+    let long = "人に付けられた呼び名のこと。".repeat(20);
+    let mut h = plain(&format!("名前<footnote>{long}</footnote>はまだ無い。"));
+    let p = number(&h, 0, 2);
+    h.hover_at(p);
+    for _ in 0..90 {
+        h.run_steps(1);
+    }
+    let tip = h.get_all_by_label_contains("人に付けられた呼び名のこと。人に").map(|n| n.rect()).filter(|r| r.height() < 90.0 && r.top() > p.y).max_by(|a, b| a.width().total_cmp(&b.width())).unwrap();
+    assert!(tip.width() <= 321.0 && tip.height() > 40.0, "{tip:?}");
 }

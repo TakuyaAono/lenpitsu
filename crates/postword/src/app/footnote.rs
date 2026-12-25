@@ -5,7 +5,7 @@ use egui::text_edit::TextEditState;
 use egui::{Id, Key, Modifiers, Rect, vec2};
 use pw_canvas::edit;
 use pw_i18n::t;
-use pw_model::{Position, Selection};
+use pw_model::{Position, Selection, text};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind};
 
@@ -103,9 +103,12 @@ impl App {
 
     pub(super) fn footnote_window(&mut self, ctx: &egui::Context, view: Rect) {
         let Some(mut w) = self.footnote.take() else { return };
-        // Closes if the paragraph changes while it is open, for example by an AI change
+        // Closes if the paragraph changes while it is open, for example by an AI change. If there is
+        // unfinished text, corrects the place and stays open
         let same = self.session.doc().block(&w.at.block).is_some_and(|b| b.text() == w.block && b.footnote_at(w.at.offset).filter(|_| w.old.is_some()) == w.old.as_deref());
-        if !same {
+        if !same && w.typed() {
+            self.move_footnote(&mut w);
+        } else if !same {
             self.close_footnote();
             self.canvas.focus();
             return;
@@ -190,6 +193,11 @@ impl App {
                 stay = true;
             }
         }
+        let done = match done {
+            // If a footnote cannot go there, stays open so that the text written is not lost
+            Some(Done::Set) if self.session.doc().block(&w.at.block).is_none() => None,
+            d => d,
+        };
         let Some(done) = done else {
             self.footnote = Some(w);
             return;
@@ -213,6 +221,48 @@ impl App {
         }
         self.canvas.focus();
         ctx.request_repaint();
+    }
+
+    /// Looks for where to add, or the place of the number to edit, after the paragraph changed. If the number
+    /// to edit is gone, it becomes a window for adding a new one.
+    fn move_footnote(&mut self, w: &mut FootnoteWindow) {
+        let doc = self.session.doc();
+        let (at, sure) = match doc.block(&w.at.block).filter(|b| b.picture().is_none() && b.display_math().is_none()) {
+            Some(b) => {
+                let (old, new) = (text::graphemes(&w.block), text::graphemes(b.text()));
+                let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+                let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
+                let at = w.at.offset;
+                let (at, sure) = if at < head || at == head && w.old.is_none() {
+                    (at, true)
+                } else if at >= old.len() - tail {
+                    (at + new.len() - old.len(), true)
+                } else {
+                    (new.len() - tail, false)
+                };
+                (Position::new(b.id.clone(), at), sure)
+            }
+            None => (self.canvas.selection().focus.clone(), false),
+        };
+        let note = doc.block(&at.block).and_then(|b| b.footnote_at(at.offset)).filter(|_| w.old.is_some()).map(String::from);
+        let place = match &note {
+            Some(_) => Some(at),
+            // Not added in the middle of furigana or tate-chu-yoko
+            None => edit::footnote_place(doc, &Selection::caret(at)).map(|(p, had)| Position::new(p.block, p.offset + usize::from(had))),
+        };
+        let Some(at) = place else { return };
+        let Some(b) = doc.block(&at.block) else { return };
+        let tell = !sure || note != w.old;
+        w.block = b.text().to_string();
+        w.old = note;
+        w.before = Selection::caret(at.clone());
+        w.at = at;
+        let shown = self.shown_footnote(w);
+        self.canvas.set_selection(self.session.doc(), shown);
+        self.canvas.hold_caret(w.old.is_none());
+        if tell {
+            self.warn(t!("footnote-place-changed"));
+        }
     }
 
     /// The selection while the window is open.

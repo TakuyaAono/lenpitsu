@@ -1185,6 +1185,7 @@ footnote-placeholder = Write the footnote
 footnote-ok = Done
 footnote-remove = Remove footnote
 footnote-removed = Footnote removed. Press Ctrl+Z to undo
+footnote-place-changed = The paragraph changed while you were writing. Check where the footnote will go.
 footnote-need-text = Place the cursor in text.
 footnote-in-proposal = (footnote: { $text })
 footnote-a11y = Footnote { $n }: { $text }

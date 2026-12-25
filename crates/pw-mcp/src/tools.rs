@@ -526,7 +526,7 @@ fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<(String, LogRes
     'outer: for b in d.blocks() {
         let source = b.source();
         let t = source.as_str();
-        let ranges: Vec<(usize, usize)> = match &re {
+        let find = |t: &str| -> Vec<(usize, usize)> { match &re {
             Some(re) => re
                 .find_iter(t)
                 .filter(|m| !m.is_empty())
@@ -536,7 +536,20 @@ fn search(d: &Document, p: &SearchParams, nonce: &str) -> Result<(String, LogRes
                 .match_indices(p.query.as_str())
                 .map(|(i, m)| (i, i + m.len()))
                 .collect(),
-        };
+        } };
+        let mut ranges = find(t);
+        if !b.footnotes().is_empty() {
+            // Words with a footnote in between are found too
+            let (plain, parts) = pw_model::Source::of(b).without_notes(b);
+            let to = |at: usize| parts.iter().rev().find(|p| p.0 <= at).map_or(0, |p| p.1 + at - p.0);
+            for (s, e) in find(&plain) {
+                let r = (to(s), to(e - 1) + 1);
+                if !ranges.iter().any(|x| x.0 < r.1 && r.0 < x.1) {
+                    ranges.push(r);
+                }
+            }
+            ranges.sort_unstable();
+        }
         for (s, e) in ranges {
             if hits == SEARCH_MAX_HITS {
                 more = true;
@@ -1083,6 +1096,21 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert!(r.contains(&format!("next_id: {}", h.id(10))), "{r}");
+    }
+
+    /// Finds words with a number in between, and words in the text of notes too.
+    #[test]
+    fn search_across_footnotes() {
+        let (t, m) = pw_model::read_source("図書<footnote>本の館</footnote>館は図書館の<footnote>館</footnote>前");
+        let b = pw_model::Block::new(BlockId::new("a").unwrap(), pw_model::BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m);
+        let d = Document::from_blocks(vec![b], pw_model::IdGen::fixed(1)).unwrap();
+        for (query, regex, want) in [("図書館", false, 2), ("書.は", true, 1), ("本の館", false, 1), ("館の前", false, 1), ("館", false, 4)] {
+            let Ok((s, r)) = search(&d, &SearchParams { doc_id: String::new(), query: query.into(), regex }, "n") else { panic!("{query}") };
+            assert!(matches!(r, LogResult::Search { hits, .. } if hits == want), "{query}: {s}");
+            if query == "図書館" {
+                assert!(s.contains("⟦図書<footnote>本の館</footnote>館⟧は図書館"), "{s}");
+            }
+        }
     }
 
     #[test]

@@ -1077,6 +1077,7 @@ footnote-placeholder = 脚注の文を書く
 footnote-ok = 決定
 footnote-remove = 脚注を消す
 footnote-removed = 脚注を消しました。Ctrl+Z で戻せます
+footnote-place-changed = 書いている間に段落が変わりました。脚注を付ける所を確かめてください。
 footnote-need-text = 文字の所にカーソルを置いてください。
 footnote-in-proposal = （脚注: { $text }）
 footnote-a11y = 脚注 { $n }: { $text }

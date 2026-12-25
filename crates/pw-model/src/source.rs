@@ -112,6 +112,24 @@ impl Source {
         s
     }
 
+    /// The characters without footnotes, and the start of each run (in the characters without them and in
+    /// `text`, both in bytes). `b` is the original block. Used to find words with a number in between.
+    pub fn without_notes(&self, b: &Block) -> (String, Vec<(usize, usize)>) {
+        let (mut out, mut parts) = (String::new(), Vec::new());
+        let mut from = 0;
+        let ends = b.footnotes().into_iter().map(|(i, _)| (self.spans[i].start, self.spans[i].end)).chain([(usize::MAX, usize::MAX)]);
+        for (start, end) in ends {
+            let byte = |i| text::byte_offset(&self.text, i).unwrap_or(self.text.len());
+            let (a, z) = (byte(from), if start == usize::MAX { self.text.len() } else { byte(start) });
+            if a < z {
+                parts.push((out.len(), a));
+                out.push_str(&self.text[a..z]);
+            }
+            from = end;
+        }
+        (out, parts)
+    }
+
     /// The range of original characters that a range in `text` touches.
     pub fn to_block(&self, r: &Range<usize>) -> Range<usize> {
         let hit = |s: &Range<usize>| s.start < r.end && r.start < s.end;

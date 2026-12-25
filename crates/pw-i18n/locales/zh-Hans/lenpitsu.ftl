@@ -1076,6 +1076,7 @@ footnote-placeholder = 输入脚注内容
 footnote-ok = 确定
 footnote-remove = 删除脚注
 footnote-removed = 脚注已删除。按 Ctrl+Z 可恢复
+footnote-place-changed = 编写期间段落已更改。请确认添加脚注的位置。
 footnote-need-text = 请将光标放在文字处。
 footnote-in-proposal = （脚注：{ $text }）
 footnote-a11y = 脚注 { $n }：{ $text }

@@ -78,8 +78,8 @@ pub(super) enum Object {
     Math(MathBox),
     /// Math that cannot be typeset (the LaTeX is shown as is).
     Raw(Box<Layout<Color32>>),
-    /// The number of a footnote, and how far it is raised.
-    Note(Box<Layout<Color32>>, f32),
+    /// The number of a footnote, how far it is raised, and the space after it.
+    Note(Box<Layout<Color32>>, f32, f32),
 }
 
 /// Size of footnote numbers (relative to the text), how far they are raised, their color, and the width that
@@ -97,9 +97,9 @@ impl Object {
                 let base = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
                 (l.width(), base, l.height() - base)
             }
-            Object::Note(l, rise) => {
+            Object::Note(l, rise, gap) => {
                 let base = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
-                (l.width() + rise * 0.12, base + rise, 0.0)
+                (l.width() + rise * 0.12 + gap, base + rise, 0.0)
             }
         }
     }
@@ -191,7 +191,9 @@ impl Canvas {
             if let Some(n) = number {
                 let family = self.family(key.kind);
                 let l = self.small_layout_weight(&n, &family, size * NOTE, NOTE_COLOR, 600.0);
-                out.push((at, Object::Note(Box::new(l), size * NOTE_RISE)));
+                // Numbers added one after another are spaced so that they do not look like one number
+                let next = key.marks.iter().any(|m| matches!(m.kind, MarkKind::Footnote(_)) && m.range.contains(&(i + 1)));
+                out.push((at, Object::Note(Box::new(l), size * NOTE_RISE, if next { size * 0.2 } else { 0.0 })));
                 continue;
             }
             let Some((latex, display)) = key.marks.iter().find_map(|m| match &m.kind {
@@ -387,7 +389,10 @@ impl Canvas {
             let mut job = egui::text::LayoutJob::simple(note.to_string(), egui::FontId::proportional(13.0), ui.visuals().text_color(), 320.0);
             job.wrap.max_rows = 3;
             job.wrap.break_anywhere = false;
-            ui.add(egui::Label::new(job).extend());
+            // Passed in the form after layout (left to Label, the width and number of lines would be decided
+            // again)
+            let galley = ui.painter().layout_job(job);
+            ui.add(egui::Label::new(galley));
         });
     }
 
@@ -487,7 +492,7 @@ impl Pen<'_> {
                 let top = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
                 self.text(l, origin - vec2(0.0, top), 0.0);
             }
-            (Object::Note(l, rise), _) => {
+            (Object::Note(l, rise, _), _) => {
                 let top = l.lines().next().map_or(0.0, |x| x.metrics().baseline);
                 self.text(l, origin - vec2(0.0, top + rise), 0.0);
             }

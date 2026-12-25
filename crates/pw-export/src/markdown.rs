@@ -232,6 +232,12 @@ fn escape_line_start(s: String) -> String {
     if spaces > 0 {
         return format!("&#32;{}", &s[1..]);
     }
+    // "[^1]:" would be read as the start of the text of a footnote, not as main text
+    if let Some((n, rest)) = s.strip_prefix("[^").and_then(|r| r.split_once("]:"))
+        && n.chars().all(|c| c.is_ascii_digit())
+    {
+        return format!("[^{n}]\\:{rest}");
+    }
     let digits = s.chars().take_while(char::is_ascii_digit).count();
     if digits > 0 && s[digits..].starts_with(['.', ')']) {
         return format!("{}\\{}", &s[..digits], &s[digits..]);
@@ -264,6 +270,13 @@ mod tests {
             write(&d, "images"),
             "| 月 | 数 |\n| --- | ---: |\n| a\\|b<br>c | 12 |\n\n|  |  |\n| --- | --- |\n| あ |  |\n"
         );
+    }
+
+    #[test]
+    fn a_colon_after_the_first_note() {
+        let (t, m) = pw_model::read_source("<footnote>注</footnote>: 本文<footnote>二</footnote>: 続き");
+        let d = doc(vec![(BlockKind::Paragraph, &t, m)]);
+        assert_eq!(write(&d, "images"), "[^1]\\: 本文[^2]: 続き\n\n[^1]: 注\n[^2]: 二\n");
     }
 
     #[test]

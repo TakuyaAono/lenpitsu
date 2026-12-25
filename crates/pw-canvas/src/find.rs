@@ -154,7 +154,14 @@ fn readings(b: &Block) -> Vec<(Range<usize>, String)> {
 
 fn in_block(b: &Block, word: &str, o: Options, buf: &mut String) -> Vec<Hit> {
     let hit = |range, reading| Hit { block: b.id.clone(), range, reading };
-    let mut out: Vec<Hit> = matches(b.text(), word, o, buf).into_iter().map(|r| hit(r, None)).collect();
+    let notes: Vec<usize> = b.footnotes().iter().map(|n| n.0).collect();
+    let mut out: Vec<Hit> = if notes.is_empty() {
+        matches(b.text(), word, o, buf).into_iter().map(|r| hit(r, None)).collect()
+    } else {
+        // Skips footnote numbers when searching. The range includes the numbers in between
+        let (at, letters): (Vec<usize>, Vec<&str>) = text::graphemes(b.text()).into_iter().enumerate().filter(|(i, _)| !notes.contains(i)).unzip();
+        matches(&letters.concat(), word, o, buf).into_iter().map(|r| hit(at[r.start]..at[r.end - 1] + 1, None)).collect()
+    };
     if o.reading && b.marks().iter().any(is_ruby) {
         let body = out.len();
         for (r, t) in readings(b) {
@@ -265,7 +272,9 @@ fn replace_ops(b: &Block, hits: &[&Hit], with: &str) -> Result<(Vec<Op>, Replace
     for h in hits.iter().rev().filter(|h| h.reading.is_none()) {
         let now = scratch.block(&b.id).ok_or(ModelError::NoBlock(b.id.clone()))?;
         let Some(old) = text::slice(now.text(), h.range.clone()) else { continue };
-        let old = text::graphemes(old);
+        // Footnote numbers in between are kept apart from the characters
+        let is_note = |i: usize| now.footnote_at(h.range.start + i).is_some();
+        let (places, old): (Vec<usize>, Vec<&str>) = text::graphemes(old).into_iter().enumerate().filter(|(i, _)| !is_note(*i)).unzip();
         // Leaves the same characters at the start and the end
         let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
         let tail = old[head..].iter().rev().zip(new[head..].iter().rev()).take_while(|(a, b)| a == b).count();
@@ -274,11 +283,24 @@ fn replace_ops(b: &Block, hits: &[&Hit], with: &str) -> Result<(Vec<Op>, Replace
             continue;
         }
         let put_len = text::grapheme_len(&put);
-        let at = h.range.start + head..h.range.start + head + gone.len();
+        // The range to delete for each run split by numbers. The first run is replaced, and the rest only
+        // deleted
+        let first = if head < places.len() { places[head] } else { places.last().map_or(0, |p| p + 1) };
+        let mut runs = vec![Range { start: h.range.start + first, end: h.range.start + first }];
+        for p in &places[head..head + gone.len()] {
+            let p = h.range.start + p;
+            match runs.last_mut() {
+                Some(r) if r.end == p => r.end += 1,
+                _ => runs.push(p..p + 1),
+            }
+        }
+        let at = runs.remove(0);
+        let whole = gone.concat();
+        let gone = &gone[..at.len()];
         // Styles of the first character that changes. When only adding, those of the character just before
         let from = if gone.is_empty() && head > 0 { at.start - 1 } else { at.start };
         let marks: Vec<MarkKind> = now.marks().kinds_at(from).into_iter().filter(|k| !k.is_content() && (gone.len() == put_len || !matches!(k, MarkKind::Tcy(_)))).collect();
-        let keep = folded(&gone.concat(), same) == folded(&put, same);
+        let keep = runs.is_empty() && folded(&whole, same) == folded(&put, same);
         let (cut, n) = (gone.len(), put_len);
         let put_at = |at: usize| (n > 0).then(|| scratch.insert_text_op(&b.id, at, &put, &marks));
         let cut_op = if cut > 0 { Some(scratch.delete_text_op(&b.id, at.clone())?) } else { None };
@@ -312,6 +334,23 @@ fn replace_ops(b: &Block, hits: &[&Hit], with: &str) -> Result<(Vec<Op>, Replace
             done.rubies += 1;
             false
         });
+        for r in runs.iter().rev() {
+            let r = r.start + n - cut..r.end + n - cut;
+            let op = scratch.delete_text_op(&b.id, r.clone())?;
+            if scratch.apply(Transaction { ops: vec![op.clone()], ..Transaction::user() }).is_err() {
+                continue;
+            }
+            ops.push(op);
+            rubies.retain_mut(|(b, _)| {
+                if b.start >= r.end {
+                    *b = b.start - r.len()..b.end - r.len();
+                    return true;
+                }
+                let apart = b.end <= r.start;
+                done.rubies += usize::from(!apart);
+                apart
+            });
+        }
     }
     if ops.is_empty() && rubies == had {
         return Ok((Vec::new(), done));
@@ -549,6 +588,29 @@ mod tests {
             assert_eq!(swap(&mut s, "31", with, OFF).count, 1);
             assert_eq!(s.doc().blocks()[0].tcy_ranges(), left, "{with}");
         }
+    }
+
+    /// Words with a number in between are found and replaced too, and the footnote stays.
+    #[test]
+    fn footnotes_inside_a_word() {
+        for (from, word, with, to) in [
+            ("図書<footnote>い</footnote>館と図書館", "図書館", "図書室", "図書<footnote>い</footnote>室と図書室"),
+            ("五冊<footnote>い</footnote>まで", "五冊まで", "十冊まで", "十冊<footnote>い</footnote>まで"),
+            ("甲<footnote>い</footnote>乙<footnote>ろ</footnote>丙丁", "甲乙丙", "子", "子<footnote>い</footnote><footnote>ろ</footnote>丁"),
+            ("甲<footnote>い</footnote>乙丙", "甲乙", "", "<footnote>い</footnote>丙"),
+            ("<footnote>い</footnote>甲乙<footnote>ろ</footnote>", "甲乙", "甲乙丙", "<footnote>い</footnote>甲乙丙<footnote>ろ</footnote>"),
+            ("甲<footnote>い</footnote>乙", "甲乙", "甲丙乙", "甲<footnote>い</footnote>丙乙"),
+            ("<ruby>甲<rt>こう</rt></ruby><footnote>い</footnote><ruby>乙<rt>おつ</rt></ruby><ruby>丙<rt>へい</rt></ruby>", "甲乙", "子丑", "子丑<footnote>い</footnote><ruby>丙<rt>へい</rt></ruby>"),
+        ] {
+            let (t, m) = pw_model::read_source(from);
+            let mut s = doc(vec![(&t, m)]);
+            let r = swap(&mut s, word, with, OFF);
+            assert_eq!(s.doc().blocks()[0].source(), to);
+            assert!(r.count >= 1 && r.refused == 0);
+        }
+        // The text of notes is not searched
+        let (t, m) = pw_model::read_source("本<footnote>図書館</footnote>");
+        assert!(Finder::default().find(doc(vec![(&t, m)]).doc(), "図書館", OFF).is_empty());
     }
 
     #[test]
