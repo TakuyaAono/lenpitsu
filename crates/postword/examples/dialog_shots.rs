@@ -1681,6 +1681,73 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// The windows and cards of "Ask AI to proofread". Claude Desktop is not opened, and the settings of this PC
+/// are neither read nor written.
+fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use postword::clients::{Panel, Status, def};
+    use pw_core::ids;
+    use pw_i18n::tr;
+    let start = |claude: Status, opens: bool, size: Option<Vec2>| {
+        let mut a = App::new(sample_document(), None);
+        a.set_autosave_root(None);
+        a.set_link_opener(Box::new(move |_| if opens { Ok(()) } else { Err(std::io::ErrorKind::NotFound.into()) }));
+        let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
+        a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+        let mut h = harness(a, scale);
+        if let Some(s) = size {
+            h.set_size(s);
+        }
+        h.run_steps(3);
+        h
+    };
+    let run = |h: &mut Harness<'static, App>, id| {
+        let ctx = h.ctx.clone();
+        h.state_mut().run(id, &ctx);
+        h.run_steps(5);
+    };
+    let click = |h: &mut Harness<'static, App>, key: &str| {
+        h.query_all_by_label(&tr(key)).last().unwrap().click_accesskit();
+        h.run_steps(5);
+    };
+    let small = Some(Vec2::new(640.0, 400.0));
+    for (name, size) in [("", None), ("-small", small)] {
+        if size.is_some() && scale != 1.0 {
+            continue;
+        }
+        let shot = |h: &mut Harness<'static, App>, what: &str| save(h, dir, &format!("{lang}-proof-{what}{name}{suffix}.png"));
+        let mut h = start(Status::Registered, true, size);
+        run(&mut h, ids::PROOFREAD);
+        shot(&mut h, "pick");
+        click(&mut h, "proof-open-claude");
+        click(&mut h, "tab-review");
+        shot(&mut h, "sent");
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &tr("cmd-review-proofread_options")).click();
+        h.run_steps(5);
+        shot(&mut h, "options");
+        let mut h = start(Status::NotRegistered, true, size);
+        run(&mut h, ids::PROOFREAD);
+        shot(&mut h, "unlinked");
+        click(&mut h, "client-connect");
+        shot(&mut h, "training");
+        click(&mut h, "client-connect");
+        shot(&mut h, "linked");
+        h.state_mut().open_settings(postword::SettingsTab::Proofread);
+        h.run_steps(4);
+        shot(&mut h, "settings");
+        click(&mut h, "training-title");
+        h.get_by_label("ChatGPT").click_accesskit();
+        h.run_steps(4);
+        shot(&mut h, "training-link");
+        let mut h = start(Status::Registered, false, size);
+        h.state_mut().ai_mut().policy = pw_core::AiPolicy::ReadOnly;
+        run(&mut h, ids::PROOFREAD);
+        shot(&mut h, "read-only");
+        click(&mut h, "proof-read-only-start");
+        click(&mut h, "proof-open-claude");
+        shot(&mut h, "not-opened");
+    }
+}
+
 fn main() {
     let dir = std::path::PathBuf::from(std::env::args().nth(1).unwrap_or_else(|| "out/dialog-shots".into()));
     std::fs::create_dir_all(&dir).expect("出力先");
@@ -1714,6 +1781,9 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("ruby") {
                 ruby_shots(&dir, lang, scale, suffix);
+            }
+            if only.is_none() || only.as_deref() == Some("proofread") {
+                proofread_shots(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("footnote") {
                 footnote_shots(&dir, lang, scale, suffix);
@@ -1756,7 +1826,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

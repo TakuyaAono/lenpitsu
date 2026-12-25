@@ -253,7 +253,7 @@ pub fn default_tabs() -> Vec<Tab> {
                         s(ids::ACCEPT_ALL_BUT_DELETE),
                     ],
                 ),
-                g("group-review-writing", vec![l(ids::PROOFREAD), l(ids::WORD_COUNT)]),
+                g("group-review-writing", vec![l(ids::PROOFREAD), s(ids::PROOFREAD_OPTIONS), l(ids::WORD_COUNT)]),
             ],
         ),
         Tab {

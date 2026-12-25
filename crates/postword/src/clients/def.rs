@@ -47,9 +47,19 @@ pub struct Definition {
     /// What differs on Linux.
     #[serde(default)]
     pub linux: Linux,
+    /// The guidance on the training setting shown before connecting.
+    pub training: Option<Training>,
     /// What to do to use it after connecting (language tag → text).
     #[serde(default)]
     pub note: std::collections::BTreeMap<String, String>,
+}
+
+/// Which company's settings to show guidance for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Training {
+    Claude,
+    ChatGpt,
 }
 
 fn default_order() -> i32 {

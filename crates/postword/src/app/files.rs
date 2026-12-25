@@ -305,6 +305,7 @@ impl App {
         self.check_missing_fonts();
         // Permissions are per document. Do not carry over those of the previous document
         self.ai.next_document();
+        self.proof.next_document();
         self.layout_cache = pw_export::LayoutCache::default();
         self.reflow_only = false;
         self.losses = None;

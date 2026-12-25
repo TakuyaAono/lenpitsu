@@ -41,6 +41,8 @@ en = "Restart My App to use it."
 | `{VARIABLE\|substitute}` | Environment variable. If missing, the substitute place |
 | `*` | Part of a folder name (`Claude_*` and so on). Not usable in file names |
 
+With `training = "claude"` or `"chatgpt"`, pressing "Connect" shows guidance on the setting that keeps your input out of training before registering (the steps are in `crates/postword/src/app/training.rs`). Without it, the app is registered at once.
+
 ## Rules for safety
 
 - `config.entry.command` is read only if it is `"{relay}"` or `["{relay}", …]`, so that a definition file cannot register a program other than the relay of Lenpitsu

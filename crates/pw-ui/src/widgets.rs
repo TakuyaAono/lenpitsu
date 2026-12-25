@@ -301,6 +301,39 @@ pub fn wide_button(ui: &mut Ui, text: &str) -> Response {
     wide_button_enabled(ui, true, ButtonKind::Normal, text)
 }
 
+/// A button for narrow places. Text that does not fit on one line wraps at the full width.
+pub fn wrapped_button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
+    let room = ui.max_rect().width();
+    if button_width(ui, kind, text) <= room {
+        return button(ui, kind, text);
+    }
+    let galley = ui.painter().layout(text.to_string(), button_font(kind), Color32::PLACEHOLDER, room - 16.0);
+    let height = (galley.size().y + 14.0).max(theme::CONTROL_HEIGHT);
+    let (rect, resp) = ui.allocate_exact_size(vec2(room, height), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    paint_button(ui, rect, &resp, true, kind, "");
+    let ink = if kind == ButtonKind::Primary { Color32::WHITE } else { theme::INK };
+    ui.painter().galley(rect.center() - galley.size() / 2.0, galley, ink);
+    resp
+}
+
+/// A small underlined link.
+pub fn link(ui: &mut Ui, text: &str) -> Response {
+    let galley = ui.painter().layout(text.to_string(), egui::FontId::proportional(13.0), Color32::PLACEHOLDER, ui.available_width());
+    let (rect, resp) = ui.allocate_exact_size(galley.size(), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Link, true, text));
+    let ink = if resp.hovered() { theme::AI_DEEP } else { theme::AI_BLUE };
+    let row_lines: Vec<Rect> = galley.rows.iter().map(|r| r.rect().translate(rect.min.to_vec2())).collect();
+    for r in row_lines {
+        ui.painter().hline(r.x_range(), r.bottom() - 1.0, Stroke::new(1.0, ink));
+    }
+    ui.painter().galley(rect.min, galley, ink);
+    if resp.has_focus() {
+        focus_ring(ui, rect.expand2(vec2(3.0, 1.0)));
+    }
+    resp.on_hover_cursor(egui::CursorIcon::PointingHand)
+}
+
 /// [`wide_button`] with a choice of kind and whether it can be pressed.
 pub fn wide_button_enabled(ui: &mut Ui, enabled: bool, kind: ButtonKind, text: &str) -> Response {
     let width = ui.available_width();
@@ -531,6 +564,38 @@ pub fn radio_row(ui: &mut Ui, selected: bool, text: &str, note: &str) -> Respons
     p.hline(rect.x_range(), rect.bottom(), Stroke::new(1.0, theme::RULE));
     if resp.has_focus() {
         focus_ring(ui, rect.shrink2(vec2(-2.0, 5.0)));
+    }
+    resp
+}
+
+/// A radio button, a name in bold, and a description below it. The full width can be clicked.
+pub fn radio_note(ui: &mut Ui, enabled: bool, selected: bool, text: &str, note: &str) -> Response {
+    const INDENT: f32 = 30.0;
+    let ink = if enabled { theme::INK } else { theme::DISABLED };
+    let soft = if enabled { theme::INK_SOFT } else { theme::DISABLED };
+    let width = ui.available_width();
+    let name = ui.painter().layout(text.to_string(), theme::bold(14.0), ink, width - INDENT);
+    let below = ui.painter().layout(note.to_string(), egui::FontId::proportional(13.0), soft, width - INDENT);
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(width, name.size().y + 2.0 + below.size().y), sense);
+    resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, enabled, selected, text));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(note));
+    let c = pos2(rect.left() + 9.0, rect.top() + name.size().y / 2.0);
+    let edge = match (enabled, selected || resp.hovered()) {
+        (false, _) => theme::RULE_STRONG,
+        (_, true) => theme::AI_BLUE,
+        _ => theme::DISABLED,
+    };
+    ui.painter().circle(c, 8.0, theme::PAPER, Stroke::new(if selected { 2.0 } else { 1.2 }, edge));
+    if selected {
+        ui.painter().circle_filled(c, 5.0, theme::AI_BLUE);
+    }
+    let at = rect.min + vec2(INDENT, 0.0);
+    let gap = vec2(0.0, name.size().y + 2.0);
+    ui.painter().galley(at, name, ink);
+    ui.painter().galley(at + gap, below, soft);
+    if resp.has_focus() {
+        focus_ring(ui, rect.expand2(vec2(4.0, 3.0)));
     }
     resp
 }
@@ -852,6 +917,22 @@ pub fn padded(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
         ui.add_space(20.0);
         add(ui);
         ui.add_space(20.0);
+    });
+}
+
+/// The body of a window whose height follows its contents ([`crate::dialog::Dialog::body`] is `None`). What
+/// does not fit on the screen scrolls vertically.
+pub fn fitted(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    // The height without the title (56), the margins of the body (40), the buttons at the bottom (61) and the
+    // margins outside the window (32)
+    let room = (ui.ctx().content_rect().height() - 189.0).max(80.0);
+    let width = ui.available_width();
+    egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+        ui.set_max_width(width);
+        // Keep the frame of the selected widget from being cut off at the sides
+        ui.set_clip_rect(ui.clip_rect().expand2(vec2(8.0, 0.0)));
+        ui.spacing_mut().item_spacing.y = 0.0;
+        add(ui);
     });
 }
 

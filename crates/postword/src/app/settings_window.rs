@@ -1,4 +1,4 @@
-//! Settings window: Connecting AI, AI activity log and display language.
+//! The settings window: Connecting AI, AI for proofreading, the log of AI operations, and the UI language.
 //!
 //! Changes take effect at once (there is no "OK"). Settings per document are in [`super::doc_settings`].
 
@@ -11,17 +11,21 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, NoticeKind};
 
 use super::App;
+use super::training::Guide;
+use crate::clients::def::Training;
 use crate::settings::Settings;
 
 /// The list on the left of the window.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Tab {
     Connect,
+    /// The AI for proofreading.
+    Proofread,
     Log,
     Language,
 }
 
-const TABS: [Tab; 3] = [Tab::Connect, Tab::Log, Tab::Language];
+const TABS: [Tab; 4] = [Tab::Connect, Tab::Proofread, Tab::Log, Tab::Language];
 
 /// The open window.
 pub(super) struct State {
@@ -87,6 +91,7 @@ impl App {
         self.font_classes = s.font_classes;
         self.page_prefs = s.pages;
         self.print_prefs = s.print;
+        self.proof.prefs = s.proofread;
         self.settings_path = path;
     }
 
@@ -97,7 +102,7 @@ impl App {
     }
 
     /// Changes one setting and keeps it (the others stay as they are in the file).
-    fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
+    pub(super) fn update_settings(&self, change: impl FnOnce(&mut Settings)) -> std::io::Result<()> {
         let path = self.settings_path.as_deref().ok_or_else(|| std::io::Error::other(crate::settings::NO_PLACE))?;
         let mut s = Settings::load_from(path);
         change(&mut s);
@@ -178,13 +183,17 @@ impl App {
             focus_button: None,
         };
         let out = show(ctx, &d, |ui, _| {
-            let names = [t!("connect-title"), t!("ai-log-title"), t!("language-title")];
+            let names = [t!("connect-title"), t!("settings-proof"), t!("ai-log-title"), t!("language-title")];
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
             let at = TABS.iter().position(|t| *t == state.tab).unwrap_or(0);
             let (picked, ()) = widgets::with_nav(ui, at, &names, true, |ui| match state.tab {
                 Tab::Connect => widgets::padded(ui, "pw-settings-connect", |ui| {
-                    connect_tab(ui, &mut self.ai, &mut self.clients, &mut state.manual);
+                    if connect_tab(ui, &mut self.ai, &mut self.clients, &mut state.manual) {
+                        self.guide = Some(Guide::look(Training::Claude));
+                    }
+                    self.guide_asked_client();
                 }),
+                Tab::Proofread => widgets::padded(ui, "pw-settings-proof", |ui| self.proofread_tab(ui)),
                 Tab::Log => widgets::padded(ui, "pw-settings-log", |ui| self.ai.log_view(ui)),
                 Tab::Language => widgets::padded(ui, "pw-settings-language", |ui| self.language_tab(ui, &mut state)),
             });
@@ -251,14 +260,17 @@ fn open_language_folder() -> std::io::Result<()> {
     crate::folder::open(&dir)
 }
 
-fn connect_tab(ui: &mut egui::Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel, manual: &mut bool) {
+/// True if "the setting that keeps your input out of training" was pressed.
+fn connect_tab(ui: &mut egui::Ui, ai: &mut crate::ai::Ai, clients: &mut crate::clients::Panel, manual: &mut bool) -> bool {
     // If it is not listening, no app can connect
     if let Some(pw_mcp::ListenState::Failed(e)) = ai.listen_state() {
         widgets::notice(ui, NoticeKind::Error, &t!("connect-listen-failed", error = e.as_str()));
         ui.add_space(16.0);
     }
     clients.ui(ui);
-    ui.add_space(4.0);
+    ui.add_space(8.0);
+    let training = widgets::link(ui, &t!("training-title")).clicked();
+    ui.add_space(12.0);
     if widgets::disclosure(ui, *manual, &t!("connect-manual")).clicked() {
         *manual = !*manual;
     }
@@ -266,6 +278,7 @@ fn connect_tab(ui: &mut egui::Ui, ai: &mut crate::ai::Ai, clients: &mut crate::c
         ui.add_space(8.0);
         manual_view(ui, ai);
     }
+    training
 }
 
 /// Settings the user writes by hand for AI apps not in the list.

@@ -35,6 +35,8 @@ mod picture;
 mod popup;
 mod ruby;
 mod footnote;
+mod proofread;
+mod training;
 mod history;
 mod history_compare;
 mod settings_window;
@@ -103,6 +105,10 @@ pub struct App {
     /// The small "Add reading aid" window.
     ruby: Option<ruby::RubyWindow>,
     footnote: Option<footnote::FootnoteWindow>,
+    /// "Ask AI to proofread".
+    proof: proofread::Proofread,
+    /// Guidance on "the setting that keeps your input out of training".
+    guide: Option<training::Guide>,
     /// The small "Picture description" window.
     picture_note: Option<picture::PictureNote>,
     card: Option<card::Card>,
@@ -273,6 +279,8 @@ impl App {
             table_picker: None,
             ruby: None,
             footnote: None,
+            proof: Default::default(),
+            guide: None,
             picture_note: None,
             card: None,
             picture_width: None,
@@ -470,9 +478,14 @@ impl App {
         let now = self.now_ms();
         let title = self.title.clone();
         let busy = self.busy_block(now);
+        self.ai.request = self.request().cloned();
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // If fonts or characters are being replaced, it is shown after that closes
-        if std::mem::take(&mut self.ai.arrived) && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
+        let arrived = std::mem::take(&mut self.ai.arrived);
+        if let Some(p) = self.ai.queue.proposals().last().filter(|_| arrived) {
+            self.proof.arrived(&p.client);
+        }
+        if arrived && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
@@ -550,13 +563,27 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some() || self.versions.compare.is_some() || self.is_going_back()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some() || self.versions.compare.is_some() || self.is_going_back() || self.proof.dialog_open() || self.guide.is_some()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
     /// the text stays visible.
     fn popup_open(&self) -> bool {
-        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some()
+        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some() || self.proof.popup_open()
+    }
+
+    /// Shows or hides the list of AI proposals. Only one right panel is shown at a time.
+    fn show_proposal_list(&mut self, on: bool) {
+        self.show_fonts(false);
+        self.close_find(false);
+        self.show_history(false);
+        self.show_proposals = on;
+    }
+
+    /// Changes the AI permission of this document.
+    fn set_ai_policy(&mut self, policy: pw_core::AiPolicy) {
+        self.ai.policy = policy;
+        self.notify(t!("ai-permission-changed", policy = policy.label()));
     }
 
     /// Whether one of the right panels (AI proposals, fonts in use, find, version history) is shown.
@@ -712,7 +739,7 @@ impl App {
                 } else if self.history_shown() {
                     self.history_panel_body(ui);
                 } else {
-                    action = self.ai.panel(ui);
+                    action = self.proposal_list(ui);
                 }
             });
             self.panels.right = width;
@@ -804,6 +831,9 @@ impl App {
         self.font_embed_window(ui.ctx());
         self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
+        self.proofread_options_window(ui.ctx());
+        self.proofread_pick_window(ui.ctx());
+        self.training_window(ui.ctx());
         self.about_window(ui.ctx());
         self.confirm_window(ui.ctx());
         self.overwrite_window(ui.ctx());
@@ -997,6 +1027,11 @@ impl App {
                 why: None,
             },
             ids::PASTE | ids::SELECT_ALL | ids::WORD_COUNT | ids::PAGE_BREAK => on(false),
+            ids::PROOFREAD | ids::PROOFREAD_OPTIONS => CmdState {
+                enabled: self.can_proofread(),
+                checked: c == ids::PROOFREAD_OPTIONS && self.proof.popup_open(),
+                why: Some("proof-nothing"),
+            },
             ids::ZOOM_IN | ids::ZOOM_OUT | ids::ZOOM_100 => on(false),
             ids::VIEW_EDIT => on(self.page_view.is_none()),
             ids::VIEW_PAGE => on(self.page_view.is_some()),
@@ -1247,6 +1282,14 @@ impl App {
                 self.toggle_footnote(ctx);
                 return;
             }
+            ids::PROOFREAD => {
+                self.ask_to_proofread();
+                return;
+            }
+            ids::PROOFREAD_OPTIONS => {
+                self.toggle_proofread_options(ctx);
+                return;
+            }
             ids::INSERT_MATH => {
                 self.open_math();
                 return;
@@ -1256,11 +1299,7 @@ impl App {
                 return;
             }
             ids::VIEW_PROPOSALS => {
-                let on = !self.show_proposals;
-                self.show_fonts(false);
-                self.close_find(false);
-                self.show_history(false);
-                self.show_proposals = on;
+                self.show_proposal_list(!self.show_proposals);
                 return;
             }
             ids::HISTORY => {
@@ -1327,12 +1366,11 @@ impl App {
                 return;
             }
             ids::AI_READ_ONLY | ids::AI_APPROVAL | ids::AI_AUTO => {
-                self.ai.policy = match c {
+                self.set_ai_policy(match c {
                     ids::AI_READ_ONLY => pw_core::AiPolicy::ReadOnly,
                     ids::AI_APPROVAL => pw_core::AiPolicy::Approval,
                     _ => pw_core::AiPolicy::Auto,
-                };
-                self.notify(t!("ai-permission-changed", policy = self.ai.policy.label()));
+                });
                 return;
             }
             ids::AI_LOG => {
@@ -1430,8 +1468,7 @@ fn edits_text(c: CommandId) -> bool {
 }
 
 /// Commands that have a button but are not made yet. The button is gray, and says so on hover.
-const NOT_YET: [CommandId; 6] =
-    [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS, ids::PROOFREAD];
+const NOT_YET: [CommandId; 5] = [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

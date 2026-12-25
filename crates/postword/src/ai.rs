@@ -54,6 +54,8 @@ pub struct Ai {
     listen: Arc<Mutex<Option<ListenState>>>,
     /// Comment attached to a rejection (the input box of the panel).
     pub comment: String,
+    /// What the author wrote in "Proofreading options" (told to the connected AI app).
+    pub request: Option<String>,
     /// A new proposal arrived (signal to open the panel).
     pub arrived: bool,
     /// The change being edited (proposal ID, number, the text being edited).
@@ -94,6 +96,7 @@ impl Ai {
             ctx,
             listen: Arc::default(),
             comment: String::new(),
+            request: None,
             arrived: false,
             editing: None,
             comparing: None,
@@ -118,6 +121,7 @@ impl Ai {
         self.doc_id = format!("doc-{}", self.doc_no);
         self.queue = self.queue.for_next_document();
         self.policy = AiPolicy::default();
+        self.request = None;
         self.editing = None;
         self.comparing = None;
         self.comment.clear();
@@ -259,6 +263,7 @@ impl Ai {
             guard: self.guard,
             title,
             path,
+            request: self.request.as_deref(),
             log: &mut self.log,
             now_ms,
             busy,
@@ -435,8 +440,9 @@ impl Ai {
         out
     }
 
-    /// The proposal panel.
-    pub fn panel(&mut self, ui: &mut Ui) -> Option<PanelAction> {
+    /// The proposal panel. `top` is placed above the list and does not scroll with it (the proofreading
+    /// card).
+    pub fn panel(&mut self, ui: &mut Ui, top: impl FnOnce(&mut Ui)) -> Option<PanelAction> {
         let mut out = None;
         ui.label(RichText::new(t!("ai-proposal")).strong().size(13.0));
         ui.label(
@@ -449,6 +455,13 @@ impl Ai {
             .color(theme::INK_SOFT),
         );
         ui.add_space(6.0);
+        // In a low window, it scrolls together with the list so that the card alone does not fill the panel
+        let mut top = Some(top);
+        if ui.available_height() >= 280.0
+            && let Some(top) = top.take()
+        {
+            top(ui);
+        }
         let pending = self.queue.pending_count();
         let (rest, all) = (t!("panel-accept-all-but-delete"), t!("panel-reject-all"));
         // Height of the rejection reason and the buttons at the bottom. Two rows if the buttons do not fit in
@@ -461,8 +474,11 @@ impl Ai {
         };
         egui::ScrollArea::vertical()
             .auto_shrink([false, false])
-            .max_height(ui.available_height() - below)
+            .max_height((ui.available_height() - below).max(80.0))
             .show(ui, |ui| {
+                if let Some(top) = top {
+                    top(ui);
+                }
                 let mut any = false;
                 for p in self.queue.proposals().iter().rev() {
                     any = true;
@@ -659,6 +675,7 @@ struct AppHost<'a> {
     guard: DeleteGuard,
     title: &'a str,
     path: Option<&'a std::path::Path>,
+    request: Option<&'a str>,
     log: &'a mut Vec<LogLine>,
     now_ms: u64,
     busy: Option<&'a BlockId>,
@@ -684,6 +701,7 @@ impl Host for AppHost<'_> {
             path: self.path.map(|p| p.display().to_string()),
             mode: self.session.doc().mode,
             policy: self.policy,
+            request: self.request.map(str::to_string),
         }]
     }
 

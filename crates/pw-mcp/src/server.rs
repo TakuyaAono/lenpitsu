@@ -278,7 +278,7 @@ impl DocServer {
 #[tool_router]
 impl DocServer {
     #[tool(
-        description = "List the documents open in Lenpitsu (doc_id, title, path, layout mode and the AI permission for each document). Call this first.",
+        description = "List the documents open in Lenpitsu (doc_id, title, path, layout mode, the AI permission and any proofreading request from the author for each document). Call this first.",
         annotations(read_only_hint = true, open_world_hint = false)
     )]
     async fn list_documents(&self, ctx: RequestContext<RoleServer>) -> Result<String, String> {

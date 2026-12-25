@@ -69,7 +69,8 @@ The document does not change until the human approves. If a proposal is rejected
 pub fn proofread(a: &ScopeArgs) -> String {
     format!(
         "Proofread {} open in Lenpitsu.\n\n\
-Steps: look at the structure with get_outline, then read a little at a time with read_range.\n\
+Steps: look at the structure with get_outline, then read a little at a time with read_range. \
+If list_documents shows an author_request for the document, follow it.\n\
 {}\n\
 Put the changes for one coherent range (such as a section) in one proposal, and say briefly in reason where each error is and what kind it is.\n\n{COMMON}",
         target(&a.doc_id, &a.range),

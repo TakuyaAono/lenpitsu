@@ -21,6 +21,7 @@ impl Host for H {
             path: None,
             mode: Mode::Yokogaki,
             policy: AiPolicy::Approval,
+            request: None,
         }]
     }
     fn document(&self, id: &str) -> Option<&Document> {

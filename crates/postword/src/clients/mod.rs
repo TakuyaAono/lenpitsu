@@ -19,6 +19,7 @@ use pw_mcp::location::RELAY_EXE;
 
 pub use def::Definition;
 pub use panel::Panel;
+pub(crate) use panel::step;
 
 /// The name written in the settings of clients.
 pub const SERVER_NAME: &str = "lenpitsu";

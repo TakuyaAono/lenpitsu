@@ -32,6 +32,8 @@ enum Guide {
 /// What was pressed in a row.
 enum Act {
     Connect,
+    /// Switches one connected to Lenpitsu in another place to this one.
+    Reconnect,
     Disconnect,
     /// Opens and closes the extension instructions.
     Toggle,
@@ -56,8 +58,12 @@ pub struct Panel {
     folder_error: Option<(String, String)>,
     /// Whether the Lenpitsu window was in front at the previous draw.
     focused: bool,
-    /// A sample list (does not read the real state).
+    /// "Connect" was pressed, but the guidance on the training setting is to be shown first.
+    asked: Option<Definition>,
+    /// A sample list (does not read the real state, and does not register).
     sample: Option<Sample>,
+    /// Those for which "Connect" has finished in the sample.
+    connected: BTreeSet<String>,
 }
 
 impl Panel {
@@ -102,7 +108,10 @@ impl Panel {
     fn refresh(&mut self) {
         self.loaded = true;
         if let Some(read) = &self.sample {
-            let clients = read();
+            let mut clients = read();
+            for (_, s) in clients.iter_mut().filter(|(d, _)| self.connected.contains(&d.id)) {
+                *s = Status::Registered;
+            }
             self.replace(clients);
             return;
         }
@@ -144,7 +153,35 @@ impl Panel {
         self.focused = focused;
     }
 
-    fn poll(&mut self, ctx: &egui::Context) {
+    /// The definition and state of one app.
+    pub fn get(&mut self, id: &str) -> Option<&(Definition, Status)> {
+        if !self.loaded {
+            self.refresh();
+        }
+        self.clients.iter().find(|(d, _)| d.id == id)
+    }
+
+    /// Whether the registration of one app is being changed. If finished, the result.
+    pub fn change(&self, id: &str) -> (bool, Option<&Result<(), String>>) {
+        (self.busy.as_ref().is_some_and(|b| b.id == id), self.result.as_ref().filter(|(i, _)| i == id).map(|(_, r)| r))
+    }
+
+    /// The app for which "Connect" was pressed (show the guidance on the training setting, then call
+    /// [`Self::connect`]).
+    pub fn take_asked(&mut self) -> Option<Definition> {
+        self.asked.take()
+    }
+
+    /// Registers.
+    pub fn connect(&mut self, ctx: &egui::Context, d: Definition) {
+        if let Some(relay) = self.relay.clone().filter(|_| self.busy.is_none()) {
+            self.start(ctx, d, true, relay);
+        }
+    }
+
+    /// Checks whether changing the registration has finished. Called every frame in windows that do not show
+    /// the list.
+    pub fn poll(&mut self, ctx: &egui::Context) {
         let Some(b) = &self.busy else { return };
         match b.done.try_recv() {
             Ok(r) => {
@@ -161,6 +198,13 @@ impl Panel {
         let (tx, done) = channel();
         self.busy = Some(Busy { id: d.id.clone(), done });
         self.result = None;
+        if self.sample.is_some() {
+            if add {
+                self.connected.insert(d.id);
+            }
+            let _ = tx.send(Ok(()));
+            return;
+        }
         let ctx = ctx.clone();
         std::thread::spawn(move || {
             let _ = tx.send(if add { register(&d, &relay) } else { unregister(&d, &relay) });
@@ -208,7 +252,8 @@ impl Panel {
         }
         let ctx = ui.ctx().clone();
         match act {
-            Some((d, Act::Connect)) => self.start(&ctx, d, true, relay),
+            Some((d, Act::Connect)) if d.training.is_some() => self.asked = Some(d),
+            Some((d, Act::Connect | Act::Reconnect)) => self.start(&ctx, d, true, relay),
             Some((d, Act::Disconnect)) => self.start(&ctx, d, false, relay),
             Some((d, Act::Toggle)) => {
                 self.folder_error = None;
@@ -376,7 +421,7 @@ impl Panel {
             };
             match s {
                 Status::Registered | Status::Extension | Status::ExtensionOff | Status::Doubled => {}
-                Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), Act::Connect),
+                Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), Act::Reconnect),
                 Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), Act::Connect),
                 Status::NotRegistered | Status::NotInstalled => {
                     button(ui, true, ButtonKind::Accent, t!("client-connect"), Act::Connect);
@@ -400,7 +445,7 @@ fn text(ui: &mut egui::Ui, text: String) {
 }
 
 /// A numbered step.
-fn step(ui: &mut egui::Ui, n: usize, add: impl FnOnce(&mut egui::Ui)) {
+pub(crate) fn step(ui: &mut egui::Ui, n: usize, add: impl FnOnce(&mut egui::Ui)) {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(egui::Vec2::splat(22.0), egui::Sense::hover());

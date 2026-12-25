@@ -20,6 +20,49 @@ pub struct Settings {
     /// Paper and placement chosen for printing (per document paper. Not stored if the paper is the same as
     /// the document).
     pub print: BTreeMap<String, PrintPref>,
+    pub proofread: ProofreadPrefs,
+}
+
+/// The choices for "Ask AI to proofread".
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct ProofreadPrefs {
+    /// The AI to ask.
+    pub ai: Option<Helper>,
+    /// The AIs the user agreed to give the text to.
+    pub agreed: Vec<Helper>,
+    /// Also corrects readability, besides errors.
+    pub readability: bool,
+    /// The message to the AI (per document identifier).
+    pub requests: BTreeMap<String, String>,
+}
+
+/// AIs that can be asked to proofread.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Helper {
+    /// Opens Claude Desktop with the request filled in.
+    Claude,
+}
+
+impl Helper {
+    pub const ALL: [Self; 1] = [Self::Claude];
+
+    /// The name written in the settings file.
+    fn key(self) -> &'static str {
+        match self {
+            Self::Claude => "claude-desktop",
+        }
+    }
+
+    /// Name shown on screen.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Claude => "Claude",
+        }
+    }
+
+    fn from_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|h| h.key() == s)
+    }
 }
 
 /// Paper and placement chosen for printing.
@@ -78,6 +121,7 @@ impl Settings {
             pages: PagePrefs { spread: flag(&table, "spread"), whole: flag(&table, "whole") },
             font_classes: classes(&table),
             print: print_prefs(&table),
+            proofread: proofread_prefs(&table),
         }
     }
 
@@ -138,6 +182,33 @@ impl Settings {
             };
             table.insert("print".into(), toml::Value::Table(self.print.iter().map(|(k, p)| (k.clone(), one(p))).collect()));
         }
+        let mut p = table.remove("proofread").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
+        let text = |s: &str| toml::Value::String(s.into());
+        // Names of AIs unknown to this version are kept
+        let known = |v: &toml::Value| v.as_str().is_some_and(|s| Helper::from_key(s).is_some());
+        match self.proofread.ai {
+            Some(ai) => drop(p.insert("ai".into(), text(ai.key()))),
+            None if p.get("ai").is_some_and(known) => drop(p.remove("ai")),
+            None => {}
+        }
+        let mut agreed = p.remove("agreed").and_then(|v| v.as_array().cloned()).unwrap_or_default();
+        agreed.retain(|v| !known(v));
+        agreed.extend(self.proofread.agreed.iter().map(|h| text(h.key())));
+        p.insert("agreed".into(), toml::Value::Array(agreed.clone()));
+        p.insert("readability".into(), toml::Value::Boolean(self.proofread.readability));
+        p.insert("requests".into(), toml::Value::Table(self.proofread.requests.iter().map(|(k, v)| (k.clone(), text(v))).collect()));
+        if agreed.is_empty() {
+            p.remove("agreed");
+        }
+        if !self.proofread.readability {
+            p.remove("readability");
+        }
+        if self.proofread.requests.is_empty() {
+            p.remove("requests");
+        }
+        if !p.is_empty() {
+            table.insert("proofread".into(), toml::Value::Table(p));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -155,6 +226,18 @@ fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
         _ => None,
     })
     .collect()
+}
+
+/// The choices for "Ask AI to proofread". Unknown AIs are not read.
+fn proofread_prefs(table: &toml::Table) -> ProofreadPrefs {
+    let Some(p) = table.get("proofread").and_then(|v| v.as_table()) else { return ProofreadPrefs::default() };
+    let requests = p.get("requests").and_then(|v| v.as_table()).into_iter().flatten();
+    ProofreadPrefs {
+        ai: p.get("ai").and_then(|v| v.as_str()).and_then(Helper::from_key),
+        agreed: p.get("agreed").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| Helper::from_key(v.as_str()?)).collect(),
+        readability: p.get("readability").and_then(|v| v.as_bool()).unwrap_or(false),
+        requests: requests.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
+    }
 }
 
 /// Paper and placement for printing.

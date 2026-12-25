@@ -4,6 +4,7 @@
 # never run commands).
 name = "Claude Code"
 order = 20
+training = "claude"
 client_names = ["claude-code"]
 
 # Used only to read the state

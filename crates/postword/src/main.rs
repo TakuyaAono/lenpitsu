@@ -90,6 +90,7 @@ fn main() -> eframe::Result {
             // If documents ended without being saved last time, report them
             app.find_recoverable();
             app.start_mcp();
+            app.set_link_opener(Box::new(postword::claude_link::open));
             // Write down the location, so that a relay placed elsewhere, such as by the extension (.mcpb),
             // can start Lenpitsu
             if let (Some(file), Ok(exe)) = (pw_mcp::location::default_file(), std::env::current_exe())

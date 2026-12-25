@@ -213,6 +213,7 @@ cmds! {
     ACCEPT_ALL_BUT_DELETE = "review.accept_all_but_delete", None;
     WORD_COUNT = "review.word_count", None;
     PROOFREAD = "review.proofread", Some(Shortcut { ctrl: false, shift: false, alt: false, key: Key::F(7) });
+    PROOFREAD_OPTIONS = "review.proofread_options", None;
 
     // AI
     AI_CONNECT = "ai.connect", None;

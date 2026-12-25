@@ -3,6 +3,7 @@
 
 pub mod ai;
 pub mod app;
+pub mod claude_link;
 pub mod clients;
 pub mod fetch;
 mod folder;
