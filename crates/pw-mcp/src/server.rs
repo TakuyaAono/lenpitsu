@@ -362,7 +362,7 @@ impl DocServer {
 
     #[tool(
         description = "Propose a title for the document, based on its content. Use it when the user asks for a title, or when list_documents shows that the document has no title and you have read enough to name it. It follows the same AI permission as propose_edit. For a document that has not been saved yet, the accepted title also becomes the suggested file name.",
-        annotations(read_only_hint = false, open_world_hint = false)
+        annotations(read_only_hint = false, destructive_hint = true, open_world_hint = false)
     )]
     async fn propose_title(
         &self,
