@@ -2,7 +2,7 @@
 
 [English](README.md)
 
-お使いの AI アプリとつないで、文章を一緒に書いたり直したりできる、Windows 用のワープロです。無料で、MIT ライセンスのオープンソースです。
+お使いの AI アプリとつないで、文章を一緒に書いたり直したりできる、Windows と Linux 用のワープロです。無料で、MIT ライセンスのオープンソースです。
 
 - **契約している AI をそのまま使える**: MCP サーバーを内蔵していて、MCP に対応したアプリ（Claude Desktop、Codex、LM Studio など）とつなぎます。特定の AI の専用ではありません
 - **AI の変更は、承認するまで本文に入らない**: 変更の前と後を本文の中で見比べて、承認か却下を選びます（初めの設定）
@@ -14,10 +14,20 @@
 
 ## ダウンロード
 
-1. [リリースのページ](https://github.com/TakuyaAono/lenpitsu/releases)から `Lenpitsu-（版）-windows-x64.zip` をダウンロードします。64 ビット（x64）の Windows 用で、確かめたのは Windows 11 だけです。いま使えるのは Windows 版だけで、Linux にも対応する予定です
-2. 書き込みのできる好きなフォルダーに展開して、`lenpitsu.exe` を開きます
+[リリースのページ](https://github.com/TakuyaAono/lenpitsu/releases)から、お使いの OS 用のファイルをダウンロードします。そのページにある SHA-256 の値とファイルの値が同じなら、配布したものと同じファイルです。
 
-署名がまだ付いていないので、初めて開くときに Windows の警告が出ることがあります。リリースのページにある SHA-256 の値と zip の値が同じなら、配布したものと同じファイルです。
+### Windows
+
+`Lenpitsu-（版）-windows-x64.zip` は 64 ビット（x64）の Windows 用で、確かめたのは Windows 11 だけです。書き込みのできる好きなフォルダーに展開して、`lenpitsu.exe` を開きます。署名がまだ付いていないので、初めて開くときに Windows の警告が出ることがあります。
+
+### Linux（早めの試用版）
+
+`Lenpitsu-（版）-linux-x64.tar.gz` は、64 ビット（x86_64）で glibc 2.35 以降の Linux（Ubuntu 22.04、Debian 12 など）用です。
+
+1. **先に、日本語のフォントを入れます**（入っていれば要りません）。ないと、日本語の字が四角（□）になります。Ubuntu と Debian では `sudo apt install fonts-noto-cjk` で入ります
+2. 書き込みのできる好きなフォルダーに展開して、`lenpitsu` を開きます。アプリの一覧に加えるときは、同じフォルダーの `./add-to-menu.sh` を動かします
+
+試した環境はまだ少なく、どれも Ubuntu 24.04 の仮想の環境です。Linux を入れた PC、Wayland での Mozc の日本語入力、本物のプリンター、Linux 版の Claude Desktop との接続は、まだ確かめていません。ほかは、中の `README.ja.txt` をご覧ください。
 
 ## できること
 
@@ -39,6 +49,7 @@ AI には、文書を読む、書き換えや題名を提案する、という�
 ## まだできないこと
 
 - 目次、段組み
+- Linux での、連筆の中からのフォントのダウンロード（OS に入れたフォントは使えます）と、Claude Desktop の拡張機能や URL（HTTP）での接続。「つなぐ」をお使いください
 - テーマ、色の組み合わせ、スタイルの変更
 - 「AI に校正を頼む」ボタンで、Claude Desktop のほかの AI に頼むこと（ほかの AI アプリでは、アプリの側から校正を頼めます）
 - 原稿用紙での、太字などの飾り、表、数式、画像の表示。表、数式、画像は文字だけで出ます（文書には残り、横書きに戻すと元どおりです）
@@ -53,7 +64,7 @@ AI には、文書を読む、書き換えや題名を提案する、という�
 
 ## ソースから作る
 
-64 ビット（x64）の Windows と、Rust 1.96 以上が要ります。確かめたのは Windows 11 だけです。
+64 ビット（x64）の Windows か Linux と、Rust 1.96 以上が要ります。Ubuntu と Debian では `libfontconfig-dev` と `pkg-config` も入れてください。
 
 ```
 cargo run -p postword --bin lenpitsu                # 起動する

@@ -2,7 +2,7 @@
 
 [日本語](README.ja.md)
 
-A word processor for Windows that connects to the AI app you already use, so that you can write and edit together. Free and open source, under the MIT License.
+A word processor for Windows and Linux that connects to the AI app you already use, so that you can write and edit together. Free and open source, under the MIT License.
 
 - **Use the AI you already have**: Lenpitsu has a built-in MCP server and works with apps that support MCP (Claude Desktop, Codex, LM Studio and others). It is not tied to one AI
 - **Changes from the AI stay out of your text until you accept them**: compare before and after inside your text, then accept or reject (this is the initial setting)
@@ -14,10 +14,20 @@ A word processor for Windows that connects to the AI app you already use, so tha
 
 ## Download
 
-1. Get `Lenpitsu-(version)-windows-x64.zip` from the [Releases page](https://github.com/TakuyaAono/lenpitsu/releases). It is for 64-bit (x64) Windows and has only been tested on Windows 11. Only the Windows version is available now; Linux support is planned
-2. Extract it to a folder you can write to, and open `lenpitsu.exe`
+Get the file for your system from the [Releases page](https://github.com/TakuyaAono/lenpitsu/releases). If the SHA-256 value on that page matches that of your file, it is the file that was released.
 
-The app is not signed yet, so Windows may show a warning the first time you open it. If the SHA-256 value on the Releases page matches that of your zip, it is the file that was released.
+### Windows
+
+`Lenpitsu-(version)-windows-x64.zip` is for 64-bit (x64) Windows and has only been tested on Windows 11. Extract it to a folder you can write to, and open `lenpitsu.exe`. The app is not signed yet, so Windows may show a warning the first time you open it.
+
+### Linux (early preview)
+
+`Lenpitsu-(version)-linux-x64.tar.gz` is for 64-bit (x86_64) Linux with glibc 2.35 or later, such as Ubuntu 22.04 or Debian 12.
+
+1. **Install a Japanese font first**, unless you already have one. Without it, Japanese text appears as empty boxes. On Ubuntu and Debian: `sudo apt install fonts-noto-cjk`
+2. Extract the file to a folder you can write to, and open `lenpitsu`. To add it to the applications menu, run `./add-to-menu.sh` in the same folder
+
+It has been tried on few systems, all of them virtual environments with Ubuntu 24.04. These have not been tested yet: a PC running Linux, Japanese input with Mozc on Wayland, a real printer, and connecting to Claude Desktop for Linux. See `README.en.txt` in the archive for the rest.
 
 ## What it does
 
@@ -37,6 +47,7 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 ## What it does not do yet
 
 - Table of contents and columns
+- On Linux: downloading fonts from inside Lenpitsu (fonts installed on your system work), and connecting through the Claude Desktop extension or a URL (HTTP). Use "Connect" instead
 - Changing the theme, color set or styles
 - Using the "Ask AI to proofread" button with an AI other than Claude Desktop (you can ask for proofreading from other AI apps)
 - Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
@@ -51,7 +62,7 @@ Other EPUB readers may show a document differently or fail to open it.
 
 ## Building from source
 
-You need 64-bit (x64) Windows and Rust 1.96 or later. It has only been tested on Windows 11.
+You need 64-bit (x64) Windows or Linux, and Rust 1.96 or later. On Ubuntu and Debian, also install `libfontconfig-dev` and `pkg-config`.
 
 ```
 cargo run -p postword --bin lenpitsu                # run
