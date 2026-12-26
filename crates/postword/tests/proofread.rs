@@ -505,3 +505,62 @@ fn the_steps_can_be_seen_changed_and_reset() {
     t.click("proof-steps-link");
     assert!(t.dialog("proof-steps-title"));
 }
+
+/// The selected range points to the same text after corrections are accepted. Footnote numbers are not in the
+/// character count.
+#[test]
+fn the_selection_follows_accepted_corrections() {
+    let doc = common::paragraphs(&["昨日は本屋へ行く事がにした。そのあと", "後ろ"]);
+    let mut t = start(doc, "ja", Status::Registered, None);
+    for backward in [false, true] {
+        let (a, z) = ((0, 2), (0, 14));
+        if backward { t.select(z, a) } else { t.select(a, z) };
+        let fix = |t: &mut Test, to: &str| {
+            let (session, ai) = t.h.state_mut().session_and_ai();
+            let (id, rev) = (session.doc().blocks()[0].id.clone(), session.doc().rev());
+            let r = ai.queue.propose(session, ai.policy, DeleteGuard::default(), "c", rev, vec![Edit::block(id, EditKind::Replace, to)], "", "", 0).unwrap();
+            t.h.state_mut().ai_action(postword::ai::PanelAction::Accept(r.id().into(), None));
+            t.h.run_steps(2);
+        };
+        fix(&mut t, "昨日は本屋へ行く事にした。そのあと");
+        let ends = |t: &Test| {
+            let s = t.h.state().canvas().selection().clone();
+            (s.anchor.offset.min(s.focus.offset), s.anchor.offset.max(s.focus.offset), s.anchor.offset > s.focus.offset)
+        };
+        assert_eq!(ends(&t), (2, 13, backward));
+        // Characters added at the end of the range are included
+        fix(&mut t, "昨日は本屋へ行く事にした。！そのあと");
+        assert_eq!(ends(&t), (2, 14, backward));
+        fix(&mut t, "昨日は本屋へ行く事がにした。そのあと");
+    }
+}
+
+/// The card waiting for sending disappears when corrections arrive from Claude Desktop, whatever name it
+/// gives.
+#[test]
+fn the_card_goes_away_for_every_claude_name() {
+    for client in ["claude-ai#1", "local-agent-mode-Lenpitsu#2"] {
+        let mut t = start(postword::sample_document(), "ja", Status::Registered, None);
+        t.run(ids::PROOFREAD);
+        t.click("proof-open-claude");
+        assert!(t.sees("proof-claude-send"), "{client}");
+        t.propose(client);
+        assert!(!t.sees("proof-claude-send"), "{client}");
+    }
+}
+
+/// Even in a small window, the field reached with Tab is visible.
+#[test]
+fn a_field_reached_by_tab_is_shown() {
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, None);
+    t.h.set_size(egui::vec2(700.0, 420.0));
+    t.run(ids::PROOFREAD_OPTIONS);
+    t.click("proof-steps-link");
+    t.click("proof-steps-edit");
+    let field = |t: &Test, key: &str| t.h.get_by_role_and_label(Role::MultilineTextInput, &tr(key)).rect();
+    let before = field(&t, "proof-steps-how").top();
+    t.h.key_press(Key::Tab);
+    t.h.run_steps(30);
+    let after = field(&t, "proof-steps-how").top();
+    assert!(before > 330.0 && after < 330.0, "{before} {after}");
+}

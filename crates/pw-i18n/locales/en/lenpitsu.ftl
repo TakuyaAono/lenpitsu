@@ -467,7 +467,7 @@ state-pending = Pending
 state-accepted = Accepted
 state-rejected = Rejected
 state-stale = Out of date
-    .edit = Out of date (the target was changed by hand)
+    .edit = Out of date (the text has changed since)
 state-partial = Partly accepted
 state-reverted = Rolled back
 # Result column of the activity record (built from the kind of result, not from the text returned to the AI)

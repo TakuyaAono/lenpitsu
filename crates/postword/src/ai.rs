@@ -692,7 +692,7 @@ impl Ai {
 
 /// The name used for an AI app (without the connection number, the same name as in the list of "Connecting
 /// AI").
-fn app_name(client: &str) -> String {
+pub(crate) fn app_name(client: &str) -> String {
     crate::clients::display_name(client.rsplit_once('#').map_or(client, |(name, _)| name))
 }
 
@@ -960,7 +960,8 @@ fn proposal_card(
             }
             for (i, e) in p.edits.iter().enumerate() {
                 ui.separator();
-                ui.horizontal(|ui| {
+                // Wraps when the state is long (if it overflowed, both sides of the list would be cut off)
+                ui.horizontal_wrapped(|ui| {
                     let head = format!("#{} {}", i + 1, kind_label(&e.edit));
                     let head = RichText::new(head).size(12.0).strong();
                     match &e.edit.target {

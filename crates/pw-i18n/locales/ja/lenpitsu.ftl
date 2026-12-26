@@ -449,7 +449,7 @@ state-pending = 承認待ち
 state-accepted = 承認済み
 state-rejected = 却下
 state-stale = 古くなった
-    .edit = 古くなった（対象が人の手で変わった）
+    .edit = 古くなった（対象の文が変わった）
 state-partial = 一部承認
 state-reverted = 戻した
 # Result column of the activity log (made from the kind of result, not from the English text returned to the

@@ -1093,7 +1093,7 @@ fn proposal_status(p: &Proposal, nonce: &str) -> String {
             EditState::Accepted => "accepted",
             EditState::Rejected => "rejected",
             EditState::Stale => {
-                "stale (a human changed the target after the proposal; read it again and propose again)"
+                "stale (the target changed after the proposal; read it again and propose again)"
             }
             EditState::Reverted => "reverted (a human rolled it back after accepting)",
         };

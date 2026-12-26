@@ -148,7 +148,7 @@ pub struct Piece<'a> {
     pub before: String,
     pub text: String,
     pub after: String,
-    /// Number of characters of `text`.
+    /// Number of characters of `text` (footnote numbers are not counted).
     pub chars: usize,
 }
 
@@ -175,6 +175,12 @@ impl Piece<'_> {
     }
 }
 
+/// Number of characters of part of a paragraph. Footnote numbers are not counted (the same as the character
+/// count of the document).
+fn chars_in(b: &Block, r: std::ops::Range<usize>) -> usize {
+    r.len() - b.footnotes().iter().filter(|(at, _)| r.contains(at)).count()
+}
+
 /// Part of a paragraph, in the form of [`Block::source`].
 fn source_of(b: &Block, r: std::ops::Range<usize>) -> String {
     let t = text::slice(b.text(), r.clone()).unwrap_or_default();
@@ -187,7 +193,7 @@ impl Part {
     pub fn new(doc: &Document, start: &Position, end: &Position) -> Option<Self> {
         let (i, z) = (doc.index_of(&start.block)?, doc.index_of(&end.block)?);
         let blocks = doc.blocks().get(i..=z)?;
-        let spot = |b: &Block, r: std::ops::Range<usize>| can_ask(b) && !text::slice(b.text(), r).unwrap_or_default().trim().is_empty();
+        let spot = |b: &Block, r: std::ops::Range<usize>| can_ask(b) && chars_in(b, r.clone()) > 0 && !text::slice(b.text(), r).unwrap_or_default().trim().is_empty();
         let range = |b: &Block| {
             let mut a = if b.id == start.block { start.offset.min(b.len()) } else { 0 };
             let mut e = if b.id == end.block { end.offset.min(b.len()) } else { b.len() };
@@ -232,7 +238,7 @@ impl Part {
             }
             if can_ask(b) {
                 let of = |r| source_of(b, r);
-                out.push(Piece { block: b, before: of(0..a), text: of(a..e), after: of(e..b.len()), chars: e - a });
+                out.push(Piece { block: b, before: of(0..a), text: of(a..e), after: of(e..b.len()), chars: chars_in(b, a..e) });
             }
         }
         Some(out)

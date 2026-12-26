@@ -139,6 +139,27 @@ fn finished_proposals_can_be_closed() {
     assert!(!can(&h) && has(&h, 0) && !has(&h, 1));
 }
 
+/// The width of the list does not change even with a proposal that became stale because another correction
+/// was accepted.
+#[test]
+fn an_outdated_proposal_keeps_the_list_width() {
+    use pw_i18n::tr;
+    let mut app = app_with_proposals(1);
+    let (session, ai) = app.session_and_ai();
+    let (id, rev) = (session.doc().blocks()[0].id.clone(), session.doc().rev());
+    ai.queue.propose(session, ai.policy, DeleteGuard::default(), "AI#1", rev, vec![Edit::block(id, EditKind::Replace, "別の直し")], "", "", 0).unwrap();
+    // In a narrow list, the state does not fit on one line
+    let mut h = harness(app, Vec2::new(640.0, 1000.0));
+    let left = |h: &Harness<'static, App>| h.get_all_by_label(&tr("ai-proposal")).map(|n| n.rect().left()).fold(0.0, f32::max);
+    let before = left(&h);
+    let first = h.state().ai().queue.proposals()[0].id.clone();
+    h.state_mut().ai_action(PanelAction::Accept(first, None));
+    h.run_steps(20);
+    let row = h.get_by_label(&tr("state-stale.edit")).rect();
+    assert_eq!(left(&h), before);
+    assert!(row.right() <= 640.0 && row.left() >= before, "{row:?}");
+}
+
 /// A proposal with points still to check is not closed together with others, but can be closed alone once the
 /// corrections are settled.
 #[test]

@@ -449,7 +449,7 @@ state-pending = 待确认
 state-accepted = 已采纳
 state-rejected = 已拒绝
 state-stale = 已失效
-    .edit = 已失效（对应的文字已被手动更改）
+    .edit = 已失效（对应的文字已更改）
 state-partial = 部分采纳
 state-reverted = 已还原
 # The "Result" column of the activity record (built from the kind of result, not from the English text

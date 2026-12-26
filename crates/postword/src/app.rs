@@ -482,7 +482,12 @@ impl App {
         self.ai.request = self.request().cloned();
         self.ai.readability = self.proof.prefs.readability;
         self.ai.steps = self.proof.prefs.steps.clone().unwrap_or_default();
+        let held = pw_canvas::edit::Held::new(self.session.doc(), self.canvas.selection());
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
+        // So that corrections put in by automatic approval do not shift the selected range
+        if let Some(sel) = held.map(|h| h.now(self.session.doc())).filter(|s| s != self.canvas.selection()) {
+            self.canvas.set_selection(self.session.doc(), sel);
+        }
         // If fonts or characters are being replaced, it is shown after that closes
         let arrived = std::mem::take(&mut self.ai.arrived);
         if let Some(p) = self.ai.queue.proposals().last().filter(|_| arrived)
@@ -530,11 +535,12 @@ impl App {
         // Commit the text being composed first (committing it later would cancel the change about to be made)
         self.commit_ime();
         let now = self.now_ms();
+        let held = pw_canvas::edit::Held::new(self.session.doc(), self.canvas.selection());
         if let Err(e) = self.ai.apply(&a, &mut self.session, now) {
             self.notify(t!("proposal-apply-failed", error = e.to_string()));
         }
         let doc = self.session.doc();
-        self.canvas.set_selection(doc, self.canvas.selection().clone());
+        self.canvas.set_selection(doc, held.map_or_else(|| self.canvas.selection().clone(), |h| h.now(doc)));
         self.ai.refresh(self.session.doc());
     }
 

@@ -20,6 +20,49 @@ pub fn ordered(doc: &Document, sel: &Selection) -> (Position, Position) {
     }
 }
 
+/// A record for correcting the selected range so that it points to the same text after the characters changed
+/// from outside (an AI proposal was accepted and so on).
+pub struct Held {
+    sel: Selection,
+    /// The start and end of the range.
+    ends: (Position, Position),
+    /// The characters of those paragraphs before the change.
+    texts: (String, String),
+}
+
+impl Held {
+    /// `None` if no characters are selected.
+    pub fn new(doc: &Document, sel: &Selection) -> Option<Self> {
+        let ends = (!sel.is_caret()).then(|| ordered(doc, sel))?;
+        let text = |p: &Position| doc.block(&p.block).map(|b| b.text().to_string());
+        Some(Self { sel: sel.clone(), texts: (text(&ends.0)?, text(&ends.1)?), ends })
+    }
+
+    /// The range after the change. If the change is inside, the ends move so that the characters outside them
+    /// stay the same.
+    pub fn now(&self, doc: &Document) -> Selection {
+        let moved = |p: &Position, old: &str, is_end: bool| {
+            let Some(b) = doc.block(&p.block).filter(|b| b.text() != old) else { return p.clone() };
+            let (old, new) = (text::graphemes(old), text::graphemes(b.text()));
+            let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();
+            let tail = old.iter().rev().zip(new.iter().rev()).take_while(|(a, b)| a == b).count();
+            let (from_start, from_end) = (p.offset, old.len().saturating_sub(p.offset));
+            // The start is counted from the characters before it, and the end from those after it. If those
+            // changed, it is counted from the other side
+            let at = match (from_start <= head, from_end <= tail) {
+                (true, false) => from_start,
+                (true, true) if !is_end => from_start,
+                (_, true) => new.len().saturating_sub(from_end),
+                (false, false) if is_end => new.len() - tail,
+                (false, false) => head,
+            };
+            Position::new(p.block.clone(), at.min(new.len()))
+        };
+        let (a, z) = (moved(&self.ends.0, &self.texts.0, false), moved(&self.ends.1, &self.texts.1, true));
+        if self.sel.anchor == self.ends.0 { Selection { anchor: a, focus: z } } else { Selection { anchor: z, focus: a } }
+    }
+}
+
 /// Brings a position inside the document (the start if the block is missing, the end if beyond the character
 /// count).
 pub fn clamp(doc: &Document, p: &Position) -> Position {

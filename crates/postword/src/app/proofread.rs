@@ -141,7 +141,9 @@ impl Proofread {
     /// A proposal from an AI app arrived. If it is from Claude, the card waiting for sending is not needed.
     /// True if it is the answer that was asked for.
     pub(super) fn arrived(&mut self, client: &str) -> bool {
-        let answered = matches!(self.card, Some(Card::Sent(..))) && client.to_lowercase().contains("claude");
+        // The name given may be "local-agent-mode-…", so look at the name in the list too
+        let claude = [client, &crate::ai::app_name(client)].iter().any(|n| n.to_lowercase().contains("claude"));
+        let answered = claude && matches!(self.card, Some(Card::Sent(..)));
         if answered {
             self.card = None;
         }

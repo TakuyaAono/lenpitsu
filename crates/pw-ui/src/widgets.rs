@@ -781,9 +781,18 @@ pub fn text_area(ui: &mut Ui, enabled: bool, width: f32, rows: usize, text: &mut
                 .background_color(if enabled { theme::PAPER } else { theme::KINARI }),
         );
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        show_focused(ui, &r);
         r
     })
     .inner
+}
+
+/// Shows the first line of an input field reached with Tab within the scrolling frame (when reached by
+/// clicking, it is already visible).
+fn show_focused(ui: &Ui, r: &Response) {
+    if r.gained_focus() && !ui.input(|i| i.pointer.any_down() || i.pointer.any_released()) {
+        ui.scroll_to_rect(r.rect.with_max_y(r.rect.bottom().min(r.rect.top() + 48.0)), None);
+    }
 }
 
 /// An input field with one item per line (`rows` lines high, growing when longer). Enter is a line break.
@@ -793,6 +802,7 @@ pub fn lines_area(ui: &mut Ui, width: f32, rows: usize, text: &mut String, name:
         let edit = egui::TextEdit::multiline(text).desired_width(width).desired_rows(rows).margin(egui::Margin::symmetric(10, 8)).background_color(theme::PAPER);
         let r = ui.add(edit);
         ui.ctx().accesskit_node_builder(r.id, |n| n.set_label(name));
+        show_focused(ui, &r);
         r
     })
     .inner
