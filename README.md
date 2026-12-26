@@ -23,8 +23,10 @@ The app is not signed yet, so Windows may show a warning the first time you open
 
 - Headings, lists, text formatting, tables (including paste from Excel and CSV), math, ruby (furigana) and pictures
 - Vertical writing on Japanese manuscript paper: you write on the grid, and can set the characters per line, lines per sheet and text size. Horizontal-in-vertical text is supported
-- Page breaks
+- Page breaks and footnotes
 - Find and replace
+- **Ask AI to proofread**: one button opens Claude Desktop with the request filled in, for the whole document or only the text you selected. Corrections arrive in a list with reasons, and you accept them one by one. You can read and change the instructions given to the AI
+- Version history: keep the current text as a version, then compare or go back later. The history stays on your PC
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
 - Autosave, and recovery after a crash
@@ -34,9 +36,9 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 
 ## What it does not do yet
 
-- Footnotes, table of contents and columns
+- Table of contents and columns
 - Changing the theme, color set or styles
-- The button that asks the AI to proofread (you can ask for proofreading from your AI app)
+- Using the "Ask AI to proofread" button with an AI other than Claude Desktop (you can ask for proofreading from other AI apps)
 - Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
 - Right-to-left languages. Documents in languages other than Japanese, Simplified Chinese and English are currently laid out by Japanese rules
@@ -64,6 +66,8 @@ To connect AI apps to a build made with `cargo`, also build the relay with `carg
 
 Open "Connecting AI" on the AI tab and choose "Connect" next to your app. You do not need to edit any settings files.
 
+**If you use ChatGPT, connect through Codex.** Choose "Connect" next to Codex in "Connecting AI", and start a new session in Codex on your PC. See the [official pricing page](https://learn.chatgpt.com/docs/pricing) for the plans that include Codex.
+
 Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Studio, VS Code, Cursor, opencode and Antigravity CLI. Gemini CLI is listed but has not been tested. You can add other apps with a [definition file](docs/clients.md). AI apps that can only connect to servers on the internet will not work.
 
 ## Network use and privacy
@@ -71,6 +75,7 @@ Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Stu
 - Lenpitsu itself goes online only when you choose to download a font
 - It accepts connections from AI apps on the same PC only
 - **What an AI app reads from your document may be sent to the company behind that app.** Check the terms of the AI app you use
+- With "Ask AI to proofread", Claude receives the title, the text, your notes to the AI and the proofreading instructions. If you ask about a selection, the text is limited to the selection and one paragraph on each side. You press Send yourself in Claude Desktop
 
 ## Source code
 
