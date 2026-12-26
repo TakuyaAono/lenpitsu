@@ -26,6 +26,8 @@ Getting started
       tar -xzf Lenpitsu-(version)-linux-x64.tar.gz
 
    Keep lenpitsu and lenpitsu-mcp in the same folder.
+   If your system has no Japanese font, install one first (see above). Without one,
+   Japanese text appears as empty boxes.
 2. Open lenpitsu. To add it to the applications menu, run add-to-menu.sh in the same
    folder from a terminal (no administrator rights needed).
 

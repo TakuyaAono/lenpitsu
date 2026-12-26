@@ -120,6 +120,32 @@ fn other_font(request: &egui::epaint::text::FallbackRequest<'_>) -> Option<egui:
     Some(FontInsert::new(&format!("{name} (other)"), fd, vec![family]))
 }
 
+/// Whether the system has a font with all the letters of `text`.
+#[cfg(not(windows))]
+pub fn system_can_draw(text: &str) -> bool {
+    let mut db = fontdb::Database::new();
+    db.load_system_fonts();
+    any_font(&db, text).is_some()
+}
+
+/// A font with all the letters of `text`. Among upright faces of normal weight, those with Sans in the name
+/// come first and monospaced ones last.
+#[cfg(any(not(windows), test))]
+fn any_font(db: &fontdb::Database, text: &str) -> Option<(String, egui::FontData)> {
+    use skrifa::MetadataProvider;
+    let mut faces: Vec<_> = db.faces().filter(|f| f.weight == fontdb::Weight::NORMAL && f.style == fontdb::Style::Normal).collect();
+    faces.sort_by_key(|f| (f.monospaced, !f.families.iter().any(|n| n.0.contains("Sans"))));
+    faces.into_iter().find_map(|f| {
+        let has = db.with_face_data(f.id, |data, index| {
+            let map = skrifa::FontRef::from_index(data, index).ok()?.charmap();
+            text.chars().all(|c| map.map(c).is_some_and(|g| g.to_u32() != 0)).then_some(())
+        });
+        has.flatten()?;
+        let name = &f.families.first()?.0;
+        Some((name.clone(), load(db, name, fontdb::Weight::NORMAL)?))
+    })
+}
+
 fn load(db: &fontdb::Database, name: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
     let q = fontdb::Query {
         families: &[fontdb::Family::Name(name)],
@@ -161,6 +187,14 @@ pub fn install_ui_font_for(ctx: &egui::Context, lang: &str) -> Option<String> {
     if let Some((name, fd)) = &ja {
         defs.font_data.insert(name.to_string(), fd.clone().into());
         order.push(name.to_string());
+    }
+    // If there is none, at least make letters and digits readable (Windows always has one of them)
+    #[cfg(not(windows))]
+    if order.is_empty()
+        && let Some((name, fd)) = any_font(&db, "Aa0")
+    {
+        defs.font_data.insert(name.clone(), fd.into());
+        order.push(name);
     }
     // Bold uses the bold face of the font chosen for regular text. What is missing is filled in by the
     // regular weight after it
@@ -209,6 +243,18 @@ pub fn install_ui_font(ctx: &egui::Context) -> Option<String> {
 #[cfg(all(test, windows))]
 mod tests {
     use super::*;
+
+    /// A font that has the letters is found even if its name is not among the candidates. If no font has one
+    /// of the letters, there is none.
+    #[test]
+    fn any_font_is_found_by_its_letters() {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        for s in ["Aa0", "日本語のフォント"] {
+            assert!(any_font(&db, s).is_some(), "{s}");
+        }
+        assert!(any_font(&db, "A\u{0378}").is_none());
+    }
 
     /// Characters missing from the fonts of the screen are drawn with fonts for other languages. Characters
     /// that are nowhere stay undrawn.

@@ -548,6 +548,7 @@ days-ago = { $count } 日前
 ## Startup
 
 ui-font-missing = 日本語の UI フォントが見つからない
+ui-font-missing-install = 日本語のフォントがありません。入れてから開き直してください（Ubuntu、Debian: sudo apt install fonts-noto-cjk）
 log-write-failed = 記録を書けない: { $error }
 
 ## Registration with clients
@@ -1001,6 +1002,7 @@ font-none-mincho = この PC に日本語の明朝のフォントがないので
 font-none-japanese = この PC に日本語のフォントがないので、ページや PDF に日本語の字が出ません。文書はそのまま保存できます。
 font-none-song = この PC に中国語の宋体のフォントがないので、本文を{ $used }で表示しています。保存も印刷もできます。
 font-none-chinese = この PC に中国語のフォントがないので、ページや PDF に中国語の字が出ません。文書はそのまま保存できます。
+font-none-install = フォントを入れてから、連筆を開き直してください。Ubuntu、Debian: sudo apt install fonts-noto-cjk
 doc-settings-fonts = フォント
 doc-fonts-intro = この文書の基本のフォントを選びます。
 doc-fonts-body = 本文

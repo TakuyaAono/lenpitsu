@@ -548,6 +548,7 @@ days-ago = { $count } 天前
 ## Startup
 
 ui-font-missing = 未找到可用的界面字体
+ui-font-missing-install = 未找到日文字体。请安装后重新打开（Ubuntu、Debian：sudo apt install fonts-noto-cjk）
 log-write-failed = 无法写入日志：{ $error }
 
 ## Registering with AI apps
@@ -1000,6 +1001,7 @@ font-none-mincho = 这台电脑上没有日文明朝体（宋体类）字体，�
 font-none-japanese = 这台电脑上没有日文字体，因此页面和 PDF 中不会显示日文。文档仍可完整保存。
 font-none-song = 这台电脑上没有中文宋体类字体，正文现以 { $used } 显示。仍可保存和打印。
 font-none-chinese = 这台电脑上没有中文字体，因此页面和 PDF 中不会显示中文。文档仍可完整保存。
+font-none-install = 请安装字体，然后重新打开 Lenpitsu。Ubuntu、Debian：sudo apt install fonts-noto-cjk
 doc-settings-fonts = 字体
 doc-fonts-intro = 选择本文档的基本字体。
 doc-fonts-body = 正文

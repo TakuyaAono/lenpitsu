@@ -285,6 +285,9 @@ impl App {
                 (true, true) => t!("font-none-song", used = self.base_font_name(false)),
                 (false, true) => t!("font-none-chinese"),
             };
+            // Fonts can only be downloaded from inside the app on Windows, so elsewhere add how to install
+            // one on the system
+            let text = if covers || cfg!(windows) { text } else { format!("{text}\n{}", t!("font-none-install")) };
             (text, t!("font-add"))
         } else {
             return;

@@ -9,6 +9,8 @@ pub mod fetch;
 mod folder;
 pub mod font_store;
 pub mod lang;
+#[cfg(not(windows))]
+pub mod no_font;
 pub mod print;
 pub mod save_dialog;
 pub mod settings;

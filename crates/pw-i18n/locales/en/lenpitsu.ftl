@@ -595,6 +595,7 @@ days-ago = { $count ->
 ## Startup
 
 ui-font-missing = No Japanese UI font was found
+ui-font-missing-install = No Japanese font was found. Install one and start Lenpitsu again (Ubuntu, Debian: sudo apt install fonts-noto-cjk)
 log-write-failed = Cannot write the log: { $error }
 
 ## Registering with clients
@@ -1106,6 +1107,7 @@ font-none-mincho = This PC has no Japanese Mincho (serif) font, so the text is s
 font-none-japanese = This PC has no Japanese font, so Japanese text will not appear in pages or PDF. Your document is still saved in full.
 font-none-song = This PC has no Chinese Song (serif) font, so the text is shown in { $used }. You can still save and print.
 font-none-chinese = This PC has no Chinese font, so Chinese text will not appear in pages or PDF. Your document is still saved in full.
+font-none-install = Install a font, then start Lenpitsu again. Ubuntu, Debian: sudo apt install fonts-noto-cjk
 doc-settings-fonts = Fonts
 doc-fonts-intro = Choose the main fonts for this document.
 doc-fonts-body = Body

@@ -69,6 +69,10 @@ fn main() -> eframe::Result {
                 postword::lang::new_document()
             };
             let font_ok = App::setup_context(&cc.egui_ctx);
+            #[cfg(not(windows))]
+            if !font_ok {
+                postword::no_font::tell(&cc.egui_ctx);
+            }
             let hwnd = hwnd(cc);
             #[cfg(windows)]
             if let Some(h) = hwnd {
@@ -87,6 +91,7 @@ fn main() -> eframe::Result {
                 app.set_graphics(method, &i.name);
             }
             app.set_settings_path(postword::settings::Settings::path());
+            #[cfg(windows)]
             if !font_ok {
                 app.notify(pw_i18n::tr("ui-font-missing"));
             }
@@ -110,6 +115,11 @@ fn main() -> eframe::Result {
                 app.notify(pw_i18n::t!("log-write-failed", error = e.to_string()));
             }
             app.tell_connections();
+            // Shown last, so that no other notice covers it
+            #[cfg(not(windows))]
+            if !font_ok {
+                app.warn(pw_i18n::tr("ui-font-missing-install"));
+            }
             Ok(Box::new(Main(app)))
         }),
     )

@@ -26,6 +26,8 @@ Lenpitsu（連筆） Linux 版（試用版）
       tar -xzf Lenpitsu-（版）-linux-x64.tar.gz
 
    lenpitsu と lenpitsu-mcp は、同じフォルダーに置いたままにしてください。
+   日本語のフォントがなければ、上のとおり先に入れてください。ないと、日本語の字が
+   すべて四角（□）になります。
 2. lenpitsu を開きます。アプリの一覧に加えるときは、同じフォルダーの
    add-to-menu.sh を端末で動かします（管理者の権限は要りません）。
 
