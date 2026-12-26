@@ -59,7 +59,7 @@ AI には、文書を読む、書き換えや題名を提案する、という�
 cargo run -p postword --bin lenpitsu                # 起動する
 cargo run -p postword --bin lenpitsu -- --sample    # 見本の文書で起動する
 cargo test --workspace                              # テスト
-cargo run -p make-dist                              # 配布物（zip）を out/dist に作る
+cargo run -p make-dist                              # 配布物（zip、Linux では tar.gz）を out/dist に作る
 ```
 
 `cargo` で作ったものに AI アプリをつなぐときは、中継も `cargo build -p postword-mcp` で作ってください。

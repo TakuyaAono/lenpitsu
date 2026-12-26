@@ -57,7 +57,7 @@ You need 64-bit (x64) Windows and Rust 1.96 or later. It has only been tested on
 cargo run -p postword --bin lenpitsu                # run
 cargo run -p postword --bin lenpitsu -- --sample    # run with a sample document
 cargo test --workspace                              # test
-cargo run -p make-dist                              # build the distribution package (zip) in out/dist
+cargo run -p make-dist                              # build the distribution package (zip, or tar.gz on Linux) in out/dist
 ```
 
 To connect AI apps to a build made with `cargo`, also build the relay with `cargo build -p postword-mcp`.
