@@ -531,6 +531,13 @@ fn the_selection_follows_accepted_corrections() {
         // Characters added at the end of the range are included
         fix(&mut t, "昨日は本屋へ行く事にした。！そのあと");
         assert_eq!(ends(&t), (2, 14, backward));
+        // Undo and redo also keep it on the same text
+        for (c, end) in [(ids::UNDO, 13), (ids::UNDO, 14), (ids::REDO, 13), (ids::REDO, 14)] {
+            let ctx = t.h.ctx.clone();
+            t.h.state_mut().run(c, &ctx);
+            t.h.run_steps(2);
+            assert_eq!(ends(&t), (2, end, backward));
+        }
         fix(&mut t, "昨日は本屋へ行く事がにした。そのあと");
     }
 }

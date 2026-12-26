@@ -506,6 +506,15 @@ impl App {
         }
     }
 
+    /// The selection after undo and redo. If the change did not record one (accepting a proposal), the
+    /// selected range is moved to the same text.
+    fn restore_selection(&mut self, kept: Option<Selection>, held: Option<edit::Held>) {
+        let doc = self.session.doc();
+        if let Some(s) = kept.or_else(|| held.map(|h| h.now(doc))) {
+            self.canvas.set_selection(doc, s);
+        }
+    }
+
     /// The paragraph a person is typing in (composing, or less than 3 seconds since the last input).
     fn busy_block(&self, now: u64) -> Option<pw_model::BlockId> {
         if let Some(b) = &self.canvas.composition().block {
@@ -1174,22 +1183,20 @@ impl App {
         }
         let result = match c {
             ids::UNDO => {
+                let held = edit::Held::new(self.session.doc(), &sel);
                 if let Some(r) = self.session.undo() {
                     // When an acceptance or a revert is undone, update the state of the proposal too (back to
                     // pending or accepted)
                     self.ai.queue.undone(r.seq, self.session.doc());
-                    if let Some(s) = r.selection {
-                        self.canvas.set_selection(self.session.doc(), s);
-                    }
+                    self.restore_selection(r.selection, held);
                 }
                 return;
             }
             ids::REDO => {
+                let held = edit::Held::new(self.session.doc(), &sel);
                 if let Some(r) = self.session.redo() {
                     self.ai.queue.redone(r.seq, self.session.doc());
-                    if let Some(s) = r.selection {
-                        self.canvas.set_selection(self.session.doc(), s);
-                    }
+                    self.restore_selection(r.selection, held);
                 }
                 return;
             }
