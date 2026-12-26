@@ -61,3 +61,6 @@ serde_json.workspace = true
 
 [target.'cfg(windows)'.dev-dependencies]
 tsf-ime = { workspace = true, features = ["testing"] }
+# For the test that things are drawn in the order they were typed (the same version as eframe uses; the fix is
+# in vendor/winit)
+winit = { version = "0.30", default-features = false }

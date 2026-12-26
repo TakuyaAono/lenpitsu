@@ -3899,6 +3899,7 @@ dependencies = [
  "toml_edit",
  "tsf-ime",
  "windows",
+ "winit",
  "winresource",
  "zbus",
  "zip",

@@ -10,7 +10,7 @@ use windows_sys::Win32::Foundation::HWND;
 
 use crate::dpi::PhysicalSize;
 use crate::event::{Event, InnerSizeWriter, StartCause, WindowEvent};
-use crate::platform_impl::platform::event_loop::{WindowData, GWL_USERDATA};
+use crate::platform_impl::platform::event_loop::{UndrawnInput, WindowData, GWL_USERDATA};
 use crate::platform_impl::platform::get_window_long;
 use crate::window::WindowId;
 
@@ -28,6 +28,9 @@ pub(crate) struct EventLoopRunner<T: 'static> {
     // loop asap. E.g. set after each RedrawRequested to ensure pump_events
     // can't stall an external loop beyond a frame
     pub(super) interrupt_msg_dispatch: Cell<bool>,
+
+    /// Lenpitsu: input that was dispatched but not drawn yet. See `paint_before_next_key`.
+    pub(super) undrawn_input: Cell<Option<UndrawnInput>>,
 
     control_flow: Cell<ControlFlow>,
     exit: Cell<Option<i32>>,
@@ -65,6 +68,7 @@ impl<T> EventLoopRunner<T> {
         EventLoopRunner {
             thread_msg_target,
             interrupt_msg_dispatch: Cell::new(false),
+            undrawn_input: Cell::new(None),
             runner_state: Cell::new(RunnerState::Uninitialized),
             control_flow: Cell::new(ControlFlow::default()),
             exit: Cell::new(None),
@@ -107,6 +111,7 @@ impl<T> EventLoopRunner<T> {
         let EventLoopRunner {
             thread_msg_target: _,
             interrupt_msg_dispatch,
+            undrawn_input,
             runner_state,
             panic_error,
             control_flow: _,
@@ -116,6 +121,7 @@ impl<T> EventLoopRunner<T> {
             event_buffer: _,
         } = self;
         interrupt_msg_dispatch.set(false);
+        undrawn_input.set(None);
         runner_state.set(RunnerState::Uninitialized);
         panic_error.set(None);
         exit.set(None);
@@ -207,6 +213,7 @@ impl<T> EventLoopRunner<T> {
 
     pub(crate) fn send_event(&self, event: Event<T>) {
         if let Event::WindowEvent { event: WindowEvent::RedrawRequested, .. } = event {
+            self.undrawn_input.set(None);
             self.call_event_handler(event);
             // As a rule, to ensure that `pump_events` can't block an external event loop
             // for too long, we always guarantee that `pump_events` will return control to

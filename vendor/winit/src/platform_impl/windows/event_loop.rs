@@ -22,7 +22,8 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromRect, MonitorFromWindow, RedrawWindow, ScreenToClient,
-    ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, SC_SCREENSAVE,
+    ValidateRect, MONITORINFO, MONITOR_DEFAULTTONULL, RDW_INTERNALPAINT, RDW_UPDATENOW,
+    SC_SCREENSAVE,
 };
 use windows_sys::Win32::System::Ole::RevokeDragDrop;
 use windows_sys::Win32::System::Threading::{
@@ -32,7 +33,7 @@ use windows_sys::Win32::System::Threading::{
 use windows_sys::Win32::UI::Controls::{HOVER_DEFAULT, WM_MOUSELEAVE};
 use windows_sys::Win32::UI::Input::Ime::{GCS_COMPSTR, GCS_RESULTSTR, ISC_SHOWUICOMPOSITIONWINDOW};
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    ReleaseCapture, SetCapture, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT, VK_PROCESSKEY,
 };
 use windows_sys::Win32::UI::Input::Pointer::{
     POINTER_FLAG_DOWN, POINTER_FLAG_UP, POINTER_FLAG_UPDATE,
@@ -47,13 +48,14 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     GetMenu, LoadCursorW, MsgWaitForMultipleObjectsEx, PeekMessageW, PostMessageW,
     RegisterClassExW, RegisterWindowMessageA, SetCursor, SetWindowPos, TranslateMessage,
     CREATESTRUCTW, GIDC_ARRIVAL, GIDC_REMOVAL, GWL_STYLE, GWL_USERDATA, HTCAPTION, HTCLIENT,
-    MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_REMOVE, PT_PEN,
+    MINMAXINFO, MNC_CLOSE, MSG, MWMO_INPUTAVAILABLE, NCCALCSIZE_PARAMS, PM_NOREMOVE, PM_REMOVE, PT_PEN,
     PT_TOUCH, QS_ALLINPUT, RI_MOUSE_HWHEEL, RI_MOUSE_WHEEL, SC_MINIMIZE, SC_RESTORE,
     SIZE_MAXIMIZED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER, WHEEL_DELTA, WINDOWPOS,
     WMSZ_BOTTOM, WMSZ_BOTTOMLEFT, WMSZ_BOTTOMRIGHT, WMSZ_LEFT, WMSZ_RIGHT, WMSZ_TOP, WMSZ_TOPLEFT,
     WMSZ_TOPRIGHT, WM_CAPTURECHANGED, WM_CLOSE, WM_CREATE, WM_DESTROY, WM_DPICHANGED,
     WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
     WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_INPUT, WM_INPUT_DEVICE_CHANGE, WM_KEYDOWN,
+    WM_KEYFIRST, WM_KEYLAST,
     WM_KEYUP, WM_KILLFOCUS, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP,
     WM_MENUCHAR, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCACTIVATE, WM_NCCALCSIZE,
     WM_NCCREATE, WM_NCDESTROY, WM_NCLBUTTONDOWN, WM_PAINT, WM_POINTERDOWN, WM_POINTERUP,
@@ -405,9 +407,11 @@ impl<T: 'static> EventLoop<T> {
 
         loop {
             unsafe {
+                paint_before_next_key(runner);
                 if PeekMessageW(&mut msg, 0, 0, 0, PM_REMOVE) == false.into() {
                     break;
                 }
+                note_input(runner, &msg);
 
                 let handled = if let Some(callback) = self.msg_hook.as_deref_mut() {
                     callback(&mut msg as *mut _ as *mut _)
@@ -683,6 +687,47 @@ unsafe fn set_high_resolution_timer(timer: RawHandle, timeout: Duration) -> Resu
 ///
 /// Does actual system-level waiting and doesn't process any messages itself,
 /// including winits internal notifications about waiting and new messages arrival.
+/// Lenpitsu: input that was dispatched to the application but not drawn yet.
+#[derive(Clone, Copy)]
+pub(crate) struct UndrawnInput {
+    window: HWND,
+    /// The key, or `None` for a mouse button or a focus change.
+    key: Option<WPARAM>,
+}
+
+/// Lenpitsu: remember keys (not the ones an IME took) and mouse buttons until the next redraw.
+fn note_input<T>(runner: &EventLoopRunner<T>, msg: &MSG) {
+    let key = match msg.message {
+        WM_KEYDOWN | WM_SYSKEYDOWN if msg.wParam != VK_PROCESSKEY as WPARAM => Some(msg.wParam),
+        WM_LBUTTONDOWN | WM_LBUTTONUP | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_POINTERDOWN
+        | WM_POINTERUP => None,
+        _ => return,
+    };
+    runner.undrawn_input.set(Some(UndrawnInput { window: msg.hwnd, key }));
+}
+
+/// Lenpitsu: draw before the next key goes to the IME, when earlier input is not drawn yet.
+///
+/// An IME that uses TSF edits the text while the key is dispatched, but immediate-mode GUIs handle
+/// keys and clicks when they draw. Without this, text from the IME gets ahead of earlier keys that
+/// arrived in the same frame. Repeats of the same key are not split into frames.
+fn paint_before_next_key<T>(runner: &EventLoopRunner<T>) {
+    let Some(input) = runner.undrawn_input.get() else { return };
+    let mut next: MSG = unsafe { mem::zeroed() };
+    // Characters that belong to the previous key come first here.
+    if unsafe { PeekMessageW(&mut next, 0, WM_KEYFIRST, WM_KEYLAST, PM_NOREMOVE) } == false.into()
+        || !matches!(next.message, WM_KEYDOWN | WM_SYSKEYDOWN)
+    {
+        return;
+    }
+    let is_repeat = next.lParam & (1 << 30) != 0;
+    if is_repeat && input.key == Some(next.wParam) {
+        return;
+    }
+    runner.undrawn_input.set(None);
+    unsafe { RedrawWindow(input.window, ptr::null(), 0, RDW_INTERNALPAINT | RDW_UPDATENOW) };
+}
+
 fn wait_for_messages_impl(
     high_resolution_timer: &mut Option<OwnedHandle>,
     control_flow: ControlFlow,
@@ -2146,6 +2191,9 @@ unsafe fn public_window_callback_inner(
             let active_focus_changed = userdata.window_state_lock().set_focused(true);
             if active_focus_changed {
                 unsafe { gain_active_focus(window, userdata) };
+                // Lenpitsu: the application moves the IME to its text when it draws
+                let input = UndrawnInput { window, key: None };
+                userdata.event_loop_runner.undrawn_input.set(Some(input));
             }
             result = ProcResult::Value(0);
         },
