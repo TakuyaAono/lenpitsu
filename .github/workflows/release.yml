@@ -36,11 +36,12 @@ jobs:
       fail-fast: false
       matrix:
         # attach: whether the package goes into the release. If false, it is only built and stays on the Actions page.
+        # Linux is only built until the Linux version is released.
         # optional: a failure does not stop the release; the package is just missing from the draft.
         # Linux is built on the oldest available Ubuntu so that it also runs on older systems
         include:
           - { name: windows-x64, os: windows-2025, attach: true, optional: false }
-          - { name: linux-x64, os: ubuntu-22.04, attach: true, optional: true }
+          - { name: linux-x64, os: ubuntu-22.04, attach: false, optional: true }
           # macOS is on hold for now (see ci.yml)
           # - { name: macos-arm64, os: macos-26, attach: false, optional: true }
     continue-on-error: ${{ matrix.optional }}
