@@ -309,7 +309,11 @@ fn manual_view(ui: &mut egui::Ui, ai: &mut crate::ai::Ai) {
     ui.add_space(8.0);
     wrap(ui, theme::note(t!("connect-pipe-note")));
 
-    // HTTP (for apps that connect by URL. Off by default)
+    // HTTP (for apps that connect by URL; off by default). Not shown on systems where a safe place for the
+    // token has not been settled
+    if !cfg!(windows) {
+        return;
+    }
     ui.add_space(20.0);
     ui.label(theme::heading(t!("connect-http-heading")));
     ui.add_space(4.0);

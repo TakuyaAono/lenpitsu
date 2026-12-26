@@ -117,8 +117,9 @@ pub fn collect(root: &Path) -> Res<List> {
     for p in meta["packages"].as_array().ok_or("packages がない")? {
         let get = |k: &str| p[k].as_str().unwrap_or_default().to_string();
         let (name, version) = (get("name"), get("version"));
-        // Those without a source are the crates of this repository
-        let Some(os) = used.get(&(name.clone(), version.clone())).filter(|_| !p["source"].is_null()) else { continue };
+        // Without a source, it is a crate of this repository or a patched copy of another crate (vendor)
+        let vendored = Path::new(p["manifest_path"].as_str().unwrap_or_default()).starts_with(root.join("vendor"));
+        let Some(os) = used.get(&(name.clone(), version.clone())).filter(|_| vendored || !p["source"].is_null()) else { continue };
         let dir = PathBuf::from(get("manifest_path")).parent().ok_or("manifest_path")?.to_path_buf();
         let license = get("license").replace(" / ", "/").replace('/', " OR ");
         let chosen = table.chosen(&name, &version);

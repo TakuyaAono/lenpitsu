@@ -296,7 +296,9 @@ impl Panel {
 
     /// The extension instructions. `None` when not shown.
     fn guide(&self, d: &Definition, s: &Status) -> Option<Guide> {
-        if d.extension.is_none() || self.busy.as_ref().is_some_and(|b| b.id == d.id) {
+        // The extension file is only bundled on Windows. Do not offer what is not there
+        let no_file = !cfg!(windows) && self.file.is_none() && self.sample.is_none();
+        if d.extension.is_none() || no_file || self.busy.as_ref().is_some_and(|b| b.id == d.id) {
             return None;
         }
         match s {

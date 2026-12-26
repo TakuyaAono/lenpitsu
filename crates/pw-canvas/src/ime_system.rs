@@ -211,6 +211,13 @@ fn under(r: Rect) -> Rect {
     Rect::from_min_max(pos2(r.left(), r.bottom()), r.max)
 }
 
+/// Removes committed text that consists only of control characters. On X11, for example, the Esc pressed
+/// after cancelling a conversion with Esc arrives as committed text ([`insert`] also drops it for the body
+/// text, but the text fields of egui take it as it is).
+pub fn drop_control_commits(events: &mut Vec<Event>) {
+    events.retain(|e| !matches!(e, Event::Ime(ImeEvent::Commit(s)) if !s.is_empty() && s.chars().all(char::is_control)));
+}
+
 /// Puts the committed characters where the selection is.
 fn insert(canvas: &mut Canvas, session: &mut Session, s: &str, now_ms: u64) -> bool {
     if s.chars().all(char::is_control) {
@@ -230,6 +237,14 @@ fn insert(canvas: &mut Canvas, session: &mut Session, s: &str, now_ms: u64) -> b
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn control_characters_are_not_text() {
+        let commit = |s: &str| Event::Ime(ImeEvent::Commit(s.into()));
+        let mut e = vec![commit("\u{1b}"), commit("字"), commit(""), Event::Text("a".into())];
+        drop_control_commits(&mut e);
+        assert_eq!(e, [commit("字"), commit(""), Event::Text("a".into())]);
+    }
 
     fn preedit(t: &str) -> Event {
         Event::Ime(ImeEvent::Preedit { text: t.into(), active_range_chars: None })

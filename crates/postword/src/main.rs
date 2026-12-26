@@ -15,6 +15,11 @@ impl eframe::App for Main {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.0.ui(ui);
     }
+
+    #[cfg(not(windows))]
+    fn raw_input_hook(&mut self, _ctx: &egui::Context, raw: &mut egui::RawInput) {
+        pw_canvas::drop_control_commits(&mut raw.events);
+    }
 }
 
 fn hwnd(cc: &eframe::CreationContext<'_>) -> Option<isize> {
@@ -49,8 +54,9 @@ fn main() -> eframe::Result {
             .with_inner_size([1280.0, 820.0])
             .with_min_inner_size([640.0, 400.0])
             .with_title(pw_i18n::tr("app-title"))
-            // When empty, eframe does nothing. `set_window_icon` sets it, to use the image for each size
-            .with_icon(egui::IconData::default()),
+            // On Linux, the name that ties the window to the menu entry (lenpitsu.desktop)
+            .with_app_id("lenpitsu")
+            .with_icon(window_icon()),
         ..Default::default()
     };
     eframe::run_native(
@@ -107,6 +113,19 @@ fn main() -> eframe::Result {
             Ok(Box::new(Main(app)))
         }),
     )
+}
+
+/// The icon given when the window is created. Empty on Windows (eframe then does nothing), where
+/// `set_window_icon` sets a picture for each size.
+#[cfg(windows)]
+fn window_icon() -> egui::IconData {
+    egui::IconData::default()
+}
+
+/// The icon given when the window is created.
+#[cfg(not(windows))]
+fn window_icon() -> egui::IconData {
+    eframe::icon_data::from_png_bytes(include_bytes!("../../../docs/screens/app-icon/lenpitsu-256.png")).unwrap_or_default()
 }
 
 /// Picks the icons of the window and the taskbar from those in the exe. Uses the image that fits the scale of

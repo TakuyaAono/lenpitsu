@@ -1,11 +1,13 @@
-//! Makes the zip for distribution, for the OS it runs on (Windows x64, Linux x64, Mac with Apple silicon).
+//! Makes the package for distribution, for the OS it runs on (Windows x64, Linux x64, Mac with Apple
+//! silicon). It is a zip, except on Linux: there it is a `.tar.gz`, which reliably keeps the executable bits
+//! and can be opened everywhere.
 //!
 //! `cargo run -p make-dist` (also makes the release build)
 //! `cargo run -p make-dist -- --licenses` (makes only the list of third-party software and the bundled
 //! license texts, without building. Run it when the dependencies change, and commit
 //! `crates/postword/assets/third-party.json`)
 //!
-//! Puts a folder, a zip and the SHA-256 of the zip in `out/dist/`. Does not sign or publish.
+//! Puts a folder, a zip (or `.tar.gz`) and its SHA-256 in `out/dist/`. Does not sign or publish.
 
 use std::io::Write as _;
 use std::path::{Path, PathBuf};
@@ -18,7 +20,7 @@ mod licenses;
 #[path = "../../../crates/postword/version.rs"]
 mod version;
 
-/// Build target, and the name of the OS used in the name of the zip.
+/// Build target, and the name of the OS used in the name of the package.
 #[cfg(all(windows, target_arch = "x86_64"))]
 const TARGET: (&str, &str) = ("x86_64-pc-windows-msvc", "windows-x64");
 #[cfg(all(target_os = "linux", target_arch = "x86_64"))]
@@ -27,6 +29,8 @@ const TARGET: (&str, &str) = ("x86_64-unknown-linux-gnu", "linux-x64");
 const TARGET: (&str, &str) = ("aarch64-apple-darwin", "macos-arm64");
 const APP: &str = if cfg!(windows) { "lenpitsu.exe" } else { "lenpitsu" };
 const RELAY: &str = if cfg!(windows) { "lenpitsu-mcp.exe" } else { "lenpitsu-mcp" };
+/// Adds the app to the applications menu on Linux.
+const MENU: &str = "add-to-menu.sh";
 type Res<T> = Result<T, Box<dyn std::error::Error>>;
 
 fn main() -> Res<()> {
@@ -74,20 +78,25 @@ fn main() -> Res<()> {
     for f in [APP, RELAY] {
         std::fs::copy(built.join(f), dir.join(f)).map_err(|e| format!("{f}: {e}"))?;
     }
-    let copies = [
+    let linux = cfg!(target_os = "linux");
+    let mut copies = vec![
         ("LICENSE", "LICENSE.txt"),
-        ("docs/dist/README.ja.txt", "README.ja.txt"),
-        ("docs/dist/README.en.txt", "README.en.txt"),
+        (if linux { "docs/dist/linux/README.ja.txt" } else { "docs/dist/README.ja.txt" }, "README.ja.txt"),
+        (if linux { "docs/dist/linux/README.en.txt" } else { "docs/dist/README.en.txt" }, "README.en.txt"),
         ("docs/locales.md", "languages/locales.md"),
         ("crates/pw-i18n/locales/en/lenpitsu.ftl", "languages/en/lenpitsu.ftl"),
     ];
+    if linux {
+        copies.extend([("docs/dist/linux/add-to-menu.sh", MENU), ("docs/screens/app-icon/lenpitsu-256.png", "lenpitsu.png")]);
+    }
     for (from, to) in copies {
         std::fs::copy(root.join(from), dir.join(to)).map_err(|e| format!("{from}: {e}"))?;
     }
     for (name, data) in &notices {
         std::fs::write(dir.join(name), data)?;
     }
-    // The extension for Claude Desktop, with the relay just built (the relay works only on Windows for now)
+    // The extension for Claude Desktop, with the relay that was just built (Windows only: whether it can be
+    // installed in Claude Desktop on Linux has not been checked)
     let (relay, mcpb) = (dir.join(RELAY), dir.join("lenpitsu.mcpb"));
     if cfg!(windows) {
         run(&root, &["run", "--locked", "-p", "postword-mcp", "--example", "make_mcpb", "--", &relay.to_string_lossy(), &mcpb.to_string_lossy(), &dir.to_string_lossy()])?;
@@ -95,14 +104,15 @@ fn main() -> Res<()> {
 
     let left = leaks(&dir, &private)?;
     if !left.is_empty() {
-        return Err(format!("この PC のフォルダーの名前が残っているので、zip を作りません:\n{}", left.join("\n")).into());
+        return Err(format!("この PC のフォルダーの名前が残っているので、配布物を作りません:\n{}", left.join("\n")).into());
     }
 
-    let zip = dist.join(format!("{name}.zip"));
-    pack(&dir, &name, &zip)?;
-    let sum: String = Sha256::digest(std::fs::read(&zip)?).iter().map(|b| format!("{b:02x}")).collect();
-    std::fs::write(dist.join(format!("{name}.zip.sha256")), format!("{sum}  {name}.zip\n"))?;
-    println!("{}（{:.1} MB）\nSHA-256: {sum}", zip.display(), std::fs::metadata(&zip)?.len() as f64 / 1e6);
+    let file = format!("{name}.{}", if linux { "tar.gz" } else { "zip" });
+    let packed = dist.join(&file);
+    if linux { pack_tar(&dir, &name, &packed)? } else { pack(&dir, &name, &packed)? }
+    let sum: String = Sha256::digest(std::fs::read(&packed)?).iter().map(|b| format!("{b:02x}")).collect();
+    std::fs::write(dist.join(format!("{file}.sha256")), format!("{sum}  {file}\n"))?;
+    println!("{}（{:.1} MB）\nSHA-256: {sum}", packed.display(), std::fs::metadata(&packed)?.len() as f64 / 1e6);
     Ok(())
 }
 
@@ -238,6 +248,32 @@ fn pack(dir: &Path, top: &str, to: &Path) -> Res<()> {
     }
     zip.finish()?;
     Ok(())
+}
+
+/// Packs the folder into a `.tar.gz` (with the single folder `top` inside), using the tar of the OS. The
+/// owner's name is left out, and the times are set to that of the last commit.
+#[cfg(unix)]
+fn pack_tar(dir: &Path, top: &str, to: &Path) -> Res<()> {
+    use std::os::unix::fs::PermissionsExt as _;
+    for f in files(dir)? {
+        let run = [APP, RELAY, MENU].iter().any(|n| f == dir.join(n));
+        std::fs::set_permissions(&f, std::fs::Permissions::from_mode(if run { 0o755 } else { 0o644 }))?;
+    }
+    let parent = dir.parent().ok_or("置き場所がない")?;
+    let time = Command::new("git").args(["show", "-s", "--format=%ct", "HEAD"]).current_dir(parent).output().ok().filter(|o| o.status.success());
+    let time = time.map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).filter(|t| !t.is_empty());
+    let mut tar = Command::new("tar");
+    tar.args(["--sort=name", "--owner=0", "--group=0", "--numeric-owner", "--mode=u+rwX,go+rX,go-w"]);
+    if let Some(t) = time {
+        tar.arg(format!("--mtime=@{t}"));
+    }
+    let st = tar.arg("-czf").arg(to).arg("-C").arg(parent).arg(top).status().map_err(|e| format!("tar: {e}"))?;
+    if st.success() { Ok(()) } else { Err("tar が失敗しました".into()) }
+}
+
+#[cfg(not(unix))]
+fn pack_tar(_: &Path, _: &str, _: &Path) -> Res<()> {
+    Err("Linux でだけ使う".into())
 }
 
 #[cfg(test)]

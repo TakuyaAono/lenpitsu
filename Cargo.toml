@@ -1,6 +1,7 @@
 [workspace]
 resolver = "3"
 members = ["crates/*", "experiments/*"]
+exclude = ["vendor"]
 
 [workspace.package]
 # The version of Lenpitsu (the app, the relay, the extension and the zip). It is set only here: the date of
@@ -146,6 +147,11 @@ jiff = "1.1.1"
 # Icon and version information of the exe (used at build time only. MIT)
 winresource = "0.1.31"
 zip = { version = "9.9.0", default-features = false, features = ["deflate"] }
+
+[patch.crates-io]
+# winit with a fix for Japanese input (IBus). See vendor/winit/LENPITSU.md for what was changed and when it
+# can go
+winit = { path = "vendor/winit" }
 
 [profile.dev]
 # Keep only line numbers for locating bugs (no variable contents and so on. This makes target smaller)

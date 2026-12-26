@@ -36,15 +36,14 @@ jobs:
       fail-fast: false
       matrix:
         # attach: whether the package goes into the release. If false, it is only built and stays on the Actions page.
-        # Set Linux to true once Japanese input and the AI connection work there.
+        # optional: a failure does not stop the release; the package is just missing from the draft.
         # Linux is built on the oldest available Ubuntu so that it also runs on older systems
         include:
-          - { name: windows-x64, os: windows-2025, attach: true }
-          - { name: linux-x64, os: ubuntu-22.04, attach: false }
+          - { name: windows-x64, os: windows-2025, attach: true, optional: false }
+          - { name: linux-x64, os: ubuntu-22.04, attach: true, optional: true }
           # macOS is on hold for now (see ci.yml)
-          # - { name: macos-arm64, os: macos-26, attach: false }
-    # A package that is not attached to the release does not stop it
-    continue-on-error: ${{ !matrix.attach }}
+          # - { name: macos-arm64, os: macos-26, attach: false, optional: true }
+    continue-on-error: ${{ matrix.optional }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     steps:
@@ -79,13 +78,13 @@ jobs:
       - name: Build the package
         run: |
           cargo run --locked -p make-dist
-          # The name of the zip must carry the same version as the tag
-          if [ "$GITHUB_REF_TYPE" = tag ]; then ls out/dist/Lenpitsu-"${GITHUB_REF_NAME#v}"-*.zip; fi
+          # The file name must carry the same version as the tag
+          if [ "$GITHUB_REF_TYPE" = tag ]; then ls out/dist/Lenpitsu-"${GITHUB_REF_NAME#v}"-*.sha256; fi
 
       - name: Check that the relay answers
-        if: runner.os == 'Windows'
+        if: runner.os != 'macOS'
         run: |
-          relay=$(echo out/dist/Lenpitsu-*/lenpitsu-mcp.exe)
+          relay=$(echo out/dist/Lenpitsu-*/lenpitsu-mcp${{ runner.os == 'Windows' && '.exe' || '' }})
           request='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
           { echo "$request"; sleep 3; } | "$relay" | tee answer.txt
           grep -q '"serverInfo"' answer.txt
@@ -95,7 +94,8 @@ jobs:
           name: ${{ matrix.attach && 'attach' || 'only-build' }}-${{ matrix.name }}
           path: |
             out/dist/Lenpitsu-*.zip
-            out/dist/Lenpitsu-*.zip.sha256
+            out/dist/Lenpitsu-*.tar.gz
+            out/dist/Lenpitsu-*.sha256
           if-no-files-found: error
           retention-days: 14
 
@@ -122,9 +122,9 @@ jobs:
       - name: Verify the checksums and merge them into one file
         working-directory: dist
         run: |
-          sha256sum --check --strict ./*.zip.sha256
-          cat ./*.zip.sha256 > SHA256SUMS.txt
-          rm ./*.zip.sha256
+          sha256sum --check --strict ./*.sha256
+          cat ./*.sha256 > SHA256SUMS.txt
+          rm ./*.sha256
           cat SHA256SUMS.txt
 
       - name: Attach to the draft release

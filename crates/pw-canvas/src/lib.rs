@@ -29,4 +29,4 @@ pub use canvas::{
 #[cfg(windows)]
 pub use ime::{ImeBridge, grapheme_to_utf16, utf16_to_grapheme};
 #[cfg(not(windows))]
-pub use ime_system::ImeBridge;
+pub use ime_system::{ImeBridge, drop_control_commits};

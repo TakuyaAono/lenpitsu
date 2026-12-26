@@ -291,7 +291,23 @@ fn os_version() -> Option<Os> {
     Some(Os { name: name.into(), build: if found { format!("{number}.{patch}") } else { number.to_string() } })
 }
 
-#[cfg(not(windows))]
+/// The name of the distribution, and the display system (Wayland or X11, and the name of the desktop).
+#[cfg(target_os = "linux")]
+fn os_version() -> Option<Os> {
+    let text = std::fs::read_to_string("/etc/os-release").or_else(|_| std::fs::read_to_string("/usr/lib/os-release")).ok()?;
+    let env = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
+    let screen = if env("WAYLAND_DISPLAY").is_some() { "Wayland" } else { "X11" };
+    Some(Os { name: distribution(&text)?, build: env("XDG_CURRENT_DESKTOP").map_or_else(|| screen.to_string(), |d| format!("{screen}, {d}")) })
+}
+
+/// `PRETTY_NAME` of `os-release`.
+#[cfg(target_os = "linux")]
+fn distribution(os_release: &str) -> Option<String> {
+    let v = os_release.lines().find_map(|l| l.strip_prefix("PRETTY_NAME="))?;
+    Some(v.trim().trim_matches(['"', '\'']).to_string()).filter(|v| !v.is_empty())
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn os_version() -> Option<Os> {
     None
 }
@@ -517,6 +533,15 @@ fn package(ui: &mut Ui, p: &Package) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn distribution_name() {
+        let name = super::distribution;
+        assert_eq!(name("NAME=\"Ubuntu\"\nPRETTY_NAME=\"Ubuntu 24.04.5 LTS\"\n").as_deref(), Some("Ubuntu 24.04.5 LTS"));
+        assert_eq!(name("PRETTY_NAME=Arch\n").as_deref(), Some("Arch"));
+        assert_eq!(name("ID=x\nPRETTY_NAME=\n"), None);
+    }
 
     /// Every item in the list has a text, and its name and version are in `Cargo.lock`.
     #[test]
