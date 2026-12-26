@@ -58,6 +58,8 @@ enum CardAct {
     Open,
     /// Drops the selected part and asks about the whole document.
     All,
+    /// Updates an extension of an earlier version.
+    Update,
     Close,
 }
 
@@ -135,10 +137,13 @@ impl Proofread {
     }
 
     /// A proposal from an AI app arrived. If it is from Claude, the card waiting for sending is not needed.
-    pub(super) fn arrived(&mut self, client: &str) {
-        if matches!(self.card, Some(Card::Sent(..))) && client.to_lowercase().contains("claude") {
+    /// True if it is the answer that was asked for.
+    pub(super) fn arrived(&mut self, client: &str) -> bool {
+        let answered = matches!(self.card, Some(Card::Sent(..))) && client.to_lowercase().contains("claude");
+        if answered {
             self.card = None;
         }
+        answered
     }
 }
 
@@ -153,7 +158,7 @@ enum Link {
 
 fn claude_link(clients: &mut Panel) -> Link {
     match clients.get(CLAUDE).map(|(_, s)| s) {
-        Some(Status::Registered | Status::Elsewhere(_) | Status::Extension | Status::Doubled) => Link::Linked,
+        Some(Status::Registered | Status::Elsewhere(_) | Status::Extension | Status::ExtensionOld | Status::Doubled) => Link::Linked,
         None | Some(Status::NotInstalled) => Link::Missing,
         Some(_) => Link::Unlinked,
     }
@@ -254,7 +259,8 @@ impl Order {
 }
 
 impl Card {
-    fn ui(&self, ui: &mut Ui) -> Option<CardAct> {
+    /// `old` says whether the Claude Desktop extension is an earlier version.
+    fn ui(&self, ui: &mut Ui, old: bool) -> Option<CardAct> {
         type Buttons = Vec<(ButtonKind, String, CardAct)>;
         let close = || t!("dialog-close");
         let (mark, title, note, buttons): (_, _, _, Buttons) = match self {
@@ -315,6 +321,12 @@ impl Card {
                 if order.is_some_and(|o| o.part.is_some()) && widgets::link(ui, &t!("proof-ask-all")).clicked() {
                     act = Some(CardAct::All);
                 }
+                if old && matches!(self, Self::Sent(..)) {
+                    ui.add(egui::Label::new(theme::note(t!("proof-old-extension"))).wrap());
+                    if widgets::link(ui, &t!("client-extension-update")).clicked() {
+                        act = Some(CardAct::Update);
+                    }
+                }
             });
         });
         ui.add_space(8.0);
@@ -326,6 +338,13 @@ impl App {
     /// Sets the function that opens `claude://` links (the app passes the real one at startup).
     pub fn set_link_opener(&mut self, open: Opener) {
         self.proof.open = open;
+    }
+
+    /// Gives a notice if the Claude Desktop extension is an earlier version (at startup).
+    pub fn tell_old_extension(&mut self) {
+        if self.message.is_none() && self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld) {
+            self.notify(t!("client-extension-old-notice"));
+        }
     }
 
     /// Whether the document has text to proofread.
@@ -444,11 +463,19 @@ impl App {
         // is not told
         let mut prompt = match &order.part {
             Some(part) => t!("proofread-part", title = title, doc = self.ai.ask_part(part.clone())),
-            None => t!("proofread-whole", title = title, doc = self.ai.doc_id()),
+            None => {
+                self.ai.asked = true;
+                t!("proofread-whole", title = title, doc = self.ai.doc_id())
+            }
         };
         // The points to look at and the steps do not fit in the link, so they are read from the answer of a
         // tool (`pw_core::proofread::guide`)
         prompt += &t!("proofread-steps");
+        // An extension of an earlier version fetches the list before reading the text. The list is returned
+        // with the text attached, so ask for just that
+        if self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld) {
+            prompt += &t!("proofread-old");
+        }
         // The message to the AI does not fit in the link, so Claude reads it with a tool
         if self.request().is_some() {
             prompt += &t!("proofread-wish");
@@ -477,8 +504,13 @@ impl App {
     pub(super) fn proposal_list(&mut self, ui: &mut Ui) -> Option<crate::ai::PanelAction> {
         let mut act = None;
         let card = &self.proof.card;
-        let out = self.ai.panel(ui, |ui| act = card.as_ref().and_then(|c| c.ui(ui)));
-        if let Some(act) = act {
+        let old = card.is_some() && self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld);
+        let out = self.ai.panel(ui, |ui| act = card.as_ref().and_then(|c| c.ui(ui, old)));
+        if let Some(CardAct::Update) = act {
+            // The proofreading asked for keeps waiting
+            self.open_settings(super::SettingsTab::Connect);
+            self.clients.open_guide(CLAUDE);
+        } else if let Some(act) = act {
             match (act, self.proof.card.take()) {
                 (CardAct::Allow, Some(Card::ReadOnly(order))) => {
                     self.set_ai_policy(AiPolicy::Approval);

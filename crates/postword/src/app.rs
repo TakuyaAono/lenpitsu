@@ -485,8 +485,10 @@ impl App {
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // If fonts or characters are being replaced, it is shown after that closes
         let arrived = std::mem::take(&mut self.ai.arrived);
-        if let Some(p) = self.ai.queue.proposals().last().filter(|_| arrived) {
-            self.proof.arrived(&p.client);
+        if let Some(p) = self.ai.queue.proposals().last().filter(|_| arrived)
+            && self.proof.arrived(&p.client)
+        {
+            self.ai.asked = false;
         }
         if arrived && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
             self.show_proposals = true;

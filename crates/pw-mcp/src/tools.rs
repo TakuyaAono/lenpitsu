@@ -154,6 +154,12 @@ pub trait Host {
     fn only_part(&self, _doc_id: &str) -> Option<String> {
         None
     }
+    /// Whether the author has just asked for proofreading of this document with the button. An extension of
+    /// an earlier version does not know `proofreading`, so while it is being asked, the steps are given with
+    /// the text even without it.
+    fn proofread_asked(&self, _doc_id: &str) -> bool {
+        false
+    }
     /// The answer of the selection proofreading arrived.
     fn part_answered(&mut self, _id: &str) {}
     fn proposal(&self, id: &str) -> Option<Proposal>;
@@ -387,7 +393,19 @@ fn dispatch(
     match req {
         Request::ListDocuments => {
             let count = host.documents().len();
-            Ok((list_documents(host, nonce), LogResult::Documents { count }))
+            let mut s = list_documents(host, nonce);
+            // The text of the proofreading being asked for is given together, to reduce calls (some apps ask
+            // for permission at every call)
+            let asked = host.documents().into_iter().find_map(|d| host.only_part(&d.id).or_else(|| host.proofread_asked(&d.id).then_some(d.id)));
+            if let Some(doc_id) = asked {
+                let read = ReadRangeParams { doc_id, from_id: None, to_id: None, max_chars: None, proofreading: true };
+                // If it cannot be read, returns only the list (read_range answers with the reason)
+                if let Ok((text, _)) = dispatch(host, client, &Request::ReadRange(read), nonce) {
+                    s.push_str("\nThe author has asked you to proofread. This is what read_range returns for it, so do not call get_outline or read_range:\n");
+                    s += &text;
+                }
+            }
+            Ok((s, LogResult::Documents { count }))
         }
         Request::GetOutline(p) => {
             let d = doc(host, &p.doc_id)?;
@@ -395,10 +413,14 @@ fn dispatch(
             Ok((outline(d, &p.doc_id, nonce), LogResult::Outline { blocks }))
         }
         Request::ReadRange(p) => {
+            let p = &ReadRangeParams { proofreading: p.proofreading || host.proofread_asked(&p.doc_id), ..p.clone() };
             let (mut s, result) = read_range(doc(host, &p.doc_id)?, p, nonce)?;
             if let Some(d) = host.documents().iter().find(|d| p.proofreading && d.id == p.doc_id) {
                 let _ = writeln!(s, "AI permission: {}", policy_name(d.policy));
                 s += &proofreading(d);
+                if host.proofread_asked(&p.doc_id) && matches!(result, LogResult::Read { more: false, .. }) && p.from_id.is_none() {
+                    s += &all_read(&d.id, doc(host, &d.id)?.rev());
+                }
             }
             Ok((s, result))
         }
@@ -526,11 +548,15 @@ fn read_part(host: &dyn Host, whole: &str, part: &Part, p: &ReadRangeParams, non
         let e = DocEntry { policy: if e.policy == AiPolicy::Auto { AiPolicy::Approval } else { e.policy }, ..e.clone() };
         s += &proofreading(&e);
         if next.is_none() {
-            // So that checking to be safe does not add permission windows
-            let _ = writeln!(s, "You now have everything there is for this proofreading. No other tool can tell you more, so do not call list_documents: the next call is propose_corrections with doc_id {} and base_rev {}.", p.doc_id, d.rev());
+            s += &all_read(&p.doc_id, d.rev());
         }
     }
     Ok((s, LogResult::Read { chars: used, more: next.is_some() }))
+}
+
+/// Tells that everything has been read, so that checking to be safe does not add permission windows.
+fn all_read(doc_id: &str, rev: u64) -> String {
+    format!("You now have everything there is for this proofreading. No other tool can tell you more, so do not call list_documents: the next call is propose_corrections (propose_edit if you do not have it) with doc_id {doc_id} and base_rev {rev}.\n")
 }
 
 /// Takes corrections of the selected part as corrections of whole paragraphs.
@@ -581,7 +607,9 @@ fn list_documents(host: &dyn Host, nonce: &str) -> String {
             s.push_str("The author asked to proofread only a selected part of this document. Use this doc_id with read_range and propose_corrections.\n");
         }
         let _ = writeln!(s, "- doc_id: {}\n  layout: {}\n  AI permission: {}", d.id, mode_name(d.mode), policy_name(d.policy));
-        s += &proofreading(&d);
+        if !host.proofread_asked(&d.id) && host.only_part(&d.id).is_none() && host.part(&d.id).is_none() {
+            s += &proofreading(&d);
+        }
         let _ = writeln!(
             names,
             "[{}] title: {}{}\n[{}] path: {}",
@@ -1102,6 +1130,7 @@ pub(crate) mod tests {
         pub title: String,
         pub part: Option<Part>,
         pub only: bool,
+        pub asked: bool,
     }
 
     impl TestHost {
@@ -1141,7 +1170,7 @@ pub(crate) mod tests {
                 policy: AiPolicy::Approval,
                 title: "見本".into(),
                 part: None,
-                only: false,
+                only: false, asked: false,
                 log: Vec::new(),
             }
         }
@@ -1198,6 +1227,9 @@ pub(crate) mod tests {
         }
         fn only_part(&self, id: &str) -> Option<String> {
             (self.only && id == "doc-1").then(|| "doc-1-s1".into())
+        }
+        fn proofread_asked(&self, _id: &str) -> bool {
+            self.asked
         }
         fn part_answered(&mut self, _id: &str) {
             self.only = false;
@@ -1476,7 +1508,25 @@ pub(crate) mod tests {
     }
 
     /// When proofreading only the selected part, only that part and one paragraph before and after are given,
-    /// and corrections outside it are not accepted.
+    /// and corrections outside it are not accepted. While it is asked with the button, `list_documents`,
+    /// which extensions of earlier versions use, is enough to get the text and the steps.
+    #[test]
+    fn an_old_extension_gets_everything_in_one_call() {
+        let mut h = TestHost::new(&[(BlockKind::Paragraph, "見本の本文")]);
+        let list = |h: &mut TestHost| run(h, "c", &Request::ListDocuments, "n").unwrap();
+        let s = list(&mut h);
+        assert!(!s.contains("見本の本文") && s.contains("proofreading_steps"), "{s}");
+        h.asked = true;
+        let s = list(&mut h);
+        assert!(s.contains("見本の本文") && s.contains("propose_edit if you do not have it) with doc_id doc-1"), "{s}");
+        assert_eq!(s.matches("proofreading_steps").count(), 1, "{s}");
+        // The steps are attached even without `proofreading`
+        let read = |h: &mut TestHost| run(h, "c", &serde_json::from_str::<ReadRangeParams>(r#"{"doc_id":"doc-1"}"#).map(Request::ReadRange).unwrap(), "n").unwrap();
+        assert!(read(&mut h).contains("proofreading_steps"));
+        h.asked = false;
+        assert!(!read(&mut h).contains("proofreading_steps"));
+    }
+
     #[test]
     fn a_part_gives_and_takes_only_what_is_selected() {
         let mut h = TestHost::new(&[

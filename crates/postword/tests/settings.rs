@@ -119,11 +119,12 @@ fn extension_guide_follows_the_state() {
         (Status::Registered, Some(("拡張機能に替える", "先に「外す」を押してください。両方あると、同じ道具が 2 つずつ並びます。"))),
         (Status::Elsewhere("x".into()), Some(("拡張機能に替える", "先に「外す」を押してください。両方あると、同じ道具が 2 つずつ並びます。"))),
         (Status::Extension, Some(("入れ直す、外す", "Claude Desktop を終了します（通知領域のアイコンからも）。"))),
+        (Status::ExtensionOld, Some(("更新のしかた", "Claude Desktop を終了して（通知領域のアイコンからも）、開き直します。"))),
         (Status::ExtensionOff, None),
         (Status::Doubled, None),
         (Status::Unreadable("x".into()), None),
     ];
-    let names = ["拡張機能で入れる", "拡張機能に替える", "入れ直す、外す"];
+    let names = ["拡張機能で入れる", "拡張機能に替える", "入れ直す、外す", "更新のしかた"];
     for (state, guide) in cases {
         h.state_mut().open_settings(SettingsTab::Connect);
         h.state_mut().set_clients(desktop(&Rc::new(RefCell::new(state.clone())), false).0);
@@ -175,6 +176,28 @@ fn extension_guide_after_disconnecting_and_installing() {
     h.get_by_label("拡張機能でつないであります");
     h.get_by_label("Claude Desktop: 入れ直す、外す");
     assert_eq!(h.query_all_by_label("Claude Desktop を終了します（通知領域のアイコンからも）。").count(), 0, "閉じる");
+}
+
+/// For an extension of an earlier version, "Update" passes the new file and opens the guidance. Once it is
+/// new, tells the user to open the app again.
+#[test]
+fn an_old_extension_can_be_updated() {
+    let (_g, mut h) = harness();
+    h.state_mut().open_settings(SettingsTab::Connect);
+    let state = Rc::new(RefCell::new(Status::ExtensionOld));
+    h.state_mut().set_clients(desktop(&state, false).0);
+    h.run_steps(3);
+    h.get_by_label("拡張機能が前の版です。このままでも使えますが、更新すると、次からは入れ直しが要りません。");
+    h.get_by_label("Claude Desktop: 更新する").click();
+    h.run_steps(3);
+    let step = "「更新する」を押し、Claude Desktop に確認の画面が出たら、内容を見て入れます。";
+    h.get_by_label(step);
+    focus_window(&mut h, false);
+    *state.borrow_mut() = Status::Extension;
+    focus_window(&mut h, true);
+    h.get_by_label("拡張機能でつないであります");
+    h.get_by_label("更新しました。Claude Desktop を終了して（通知領域のアイコンからも）、開き直してください。");
+    assert_eq!(h.query_all_by_label(step).count(), 0);
 }
 
 /// The steps are not shown when there is no extension file. If the folder cannot be opened, the reason is

@@ -36,6 +36,9 @@ pub enum Status {
     Elsewhere(String),
     /// Not registered in the settings file, but installed as an extension.
     Extension,
+    /// Installed as an extension, but an earlier version that is not updated together with Lenpitsu. It
+    /// works, but updating is recommended.
+    ExtensionOld,
     /// Not registered in the settings file; the extension is installed but disabled.
     ExtensionOff,
     /// Both registered in the settings file and installed as an extension (the same tools appear twice).
@@ -94,7 +97,11 @@ fn status_in(d: &Definition, relay: &Path, env: def::Env<'_>) -> Status {
             return Status::Doubled;
         }
         if all.iter().all(|s| *s == Status::NotRegistered) {
-            return if on { Status::Extension } else { Status::ExtensionOff };
+            return match on {
+                false => Status::ExtensionOff,
+                true if d.extension_is_old(env) => Status::ExtensionOld,
+                true => Status::Extension,
+            };
         }
     }
     all.into_iter().find(|s| *s != Status::Registered).unwrap_or(Status::Registered)
@@ -164,6 +171,20 @@ fn run(d: &Definition, args: &[String], relay: &Path, env: def::Env<'_>) -> Resu
     }
     let text = format!("{}{}", String::from_utf8_lossy(&out.stdout), String::from_utf8_lossy(&out.stderr));
     Err(text.trim().to_string())
+}
+
+/// Passes the extension file to the client (the user decides whether to install it on the screen of the
+/// client).
+fn open_extension(d: &Definition, file: &Path) -> Result<(), String> {
+    std::fs::metadata(file).map_err(|e| e.to_string())?;
+    #[cfg(windows)]
+    if crate::claude_link::has_handler(file) {
+        return crate::claude_link::shell_open(file.as_os_str()).map_err(|e| e.to_string());
+    }
+    let exe = d.extension_opener(&def::system_env).ok_or_else(|| t!("client-not-found", client = d.name.as_str()))?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg(file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
+    cmd.spawn().map(|_| ()).map_err(|e| e.to_string())
 }
 
 /// The Lenpitsu extension file (next to `lenpitsu.exe` in the distribution).

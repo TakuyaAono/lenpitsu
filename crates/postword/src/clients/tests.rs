@@ -307,6 +307,27 @@ fn an_installed_extension_is_noticed() {
     assert_eq!(status_in(&d, relay, &env), Status::Extension);
 }
 
+/// Recognizes earlier extensions that are not updated together with Lenpitsu.
+#[test]
+fn an_old_extension_is_noticed() {
+    let d = builtin("claude-desktop");
+    let t = Tmp::new("old-extension");
+    let env = t.env();
+    let root = if cfg!(target_os = "linux") { CLAUDE } else { "Local/Claude-Data/x" };
+    t.write(&format!("{root}/claude_desktop_config.json"), "{}");
+    for (version, want) in [
+        ("0.1.0", Status::ExtensionOld),
+        ("2026.1225.3", Status::ExtensionOld),
+        ("2026.1226.2", Status::Extension),
+        ("2027.105.1", Status::Extension),
+        ("?", Status::Extension),
+    ] {
+        let manifest = format!("{{\"version\": \"{version}\"}}");
+        t.write(&format!("{root}/Claude Extensions/local.mcpb.takuyaaono.lenpitsu/manifest.json"), &manifest);
+        assert_eq!(status_in(&d, Path::new(RELAY), &env), want, "{version}");
+    }
+}
+
 /// Turns the name a connected AI app gives into the name used in the list (the names given were checked in
 /// the log of the relay).
 #[test]

@@ -26,6 +26,10 @@ paths = [
 ]
 settings = "Claude Extensions Settings"
 enabled = "isEnabled"
+# What shows the confirmation for installing when given an extension file (the alias of Store version
+# 20.3155.1 was checked on 2026-12-26; what happens after passing the file is not in the official
+# documentation)
+open = ["{LOCALAPPDATA}/Microsoft/WindowsApps/claude-desktop.exe"]
 
 [config.entry]
 command = "{relay}"

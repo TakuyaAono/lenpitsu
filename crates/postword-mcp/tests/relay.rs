@@ -3,11 +3,13 @@
 //! Lenpitsu. If Lenpitsu is running, the pipe name is taken, so the test fails (it does not report success
 //! without checking anything). To skip it without closing Lenpitsu, set `LENPITSU_SKIP_RELAY_TEST=1`.
 
+use std::path::PathBuf;
 use std::sync::{Arc, mpsc};
 use std::time::{Duration, Instant};
 
 use pw_core::{AiPolicy, DeleteGuard, Edit, Proposal, ProposalQueue, Submitted};
 use pw_mcp::{Bridge, DocEntry, Host, ListenState};
+use pw_mcp::location::{APP_EXE, RELAY_EXE};
 use pw_model::{Document, IdGen, Mode, Session, Transaction};
 use rmcp::ServiceExt;
 use rmcp::model::CallToolRequestParams;
@@ -34,6 +36,68 @@ impl Host for H {
     }
 }
 
+/// The environment variable that decides where the record of the location of Lenpitsu is kept.
+const HOME: &str = if cfg!(windows) { "LOCALAPPDATA" } else { "HOME" };
+
+/// The folder of Lenpitsu (a dummy Lenpitsu and the relay), and the extension folder with only the relay.
+struct Place {
+    root: PathBuf,
+    ext: PathBuf,
+}
+
+impl Place {
+    fn new(name: &str) -> Self {
+        let root = std::env::temp_dir().join(format!("pw-relay-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let (app, ext) = (root.join("app"), root.join("ext"));
+        for d in [&app, &ext] {
+            std::fs::create_dir_all(d).unwrap();
+            std::fs::copy(env!("CARGO_BIN_EXE_lenpitsu-mcp"), d.join(RELAY_EXE)).unwrap();
+        }
+        std::fs::write(app.join(APP_EXE), "").unwrap();
+        let data = root.join(if cfg!(windows) { "PostWord" } else { ".local/share/lenpitsu" });
+        pw_mcp::location::record(&data.join("app-path.txt"), &app.join(APP_EXE)).unwrap();
+        Self { ext: ext.join(RELAY_EXE), root }
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.root);
+    }
+}
+
+/// When the relay of the extension is stopped, the relay that took over does not stay either.
+#[test]
+#[cfg(windows)]
+fn the_relay_in_charge_ends_with_the_extension() {
+    use std::io::{BufRead, Read, Write};
+    let place = Place::new("kill");
+    let mut child = std::process::Command::new(&place.ext)
+        .env(HOME, &place.root)
+        .env("POSTWORD_LOG_DIR", place.root.join("logs"))
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    // Stop it with standard input left open
+    let mut stdin = child.stdin.take().unwrap();
+    let hello = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"kill","version":"1"}}}"#;
+    writeln!(stdin, "{hello}").unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    let mut line = String::new();
+    out.read_line(&mut line).unwrap();
+    assert!(line.contains("lenpitsu"), "{line}");
+    let started = std::fs::read_to_string(place.root.join("logs").join(pw_mcp::calllog::FILE)).unwrap();
+    assert!(!started.contains(&format!("\"pid\":{},", child.id())), "答えたのは、任せた中継: {started}");
+    child.kill().unwrap();
+    child.wait().unwrap();
+    // Reading ends once everything holding the output has ended
+    let (tx, rx) = mpsc::channel();
+    std::thread::spawn(move || tx.send(out.read_to_end(&mut Vec::new()).is_ok()));
+    assert_eq!(rx.recv_timeout(Duration::from_secs(10)), Ok(true));
+}
+
 #[test]
 fn relay_carries_mcp_over_stdio() {
     let mut bridge = Bridge::new(Arc::new(|| {}));
@@ -51,7 +115,8 @@ fn relay_carries_mcp_over_stdio() {
             return;
         }
     }
-    let exe = env!("CARGO_BIN_EXE_lenpitsu-mcp");
+    let place = Place::new("stdio");
+    let (ext, data) = (place.ext.clone(), place.root.clone());
     // Have the relay write its log to a place for tests
     let log_dir = std::env::temp_dir().join(format!("pw-relay-log-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&log_dir);
@@ -63,7 +128,10 @@ fn relay_carries_mcp_over_stdio() {
     let client = std::thread::spawn(move || {
         let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
         rt.block_on(async move {
-            let mut child = tokio::process::Command::new(exe)
+            // The case where a relay placed alone in the extension folder hands over to the relay next to
+            // Lenpitsu
+            let mut child = tokio::process::Command::new(ext)
+                .env(HOME, &data)
                 .env("POSTWORD_LOG_DIR", &child_log_dir)
                 .stdin(std::process::Stdio::piped())
                 .stdout(std::process::Stdio::piped())

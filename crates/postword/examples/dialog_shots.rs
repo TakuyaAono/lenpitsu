@@ -245,6 +245,8 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         ("ext-install", Status::NotRegistered, true, file.clone()),
         ("ext-switch", Status::Registered, true, file.clone()),
         ("ext-reinstall", Status::Extension, true, file.clone()),
+        ("ext-old", Status::ExtensionOld, false, file.clone()),
+        ("ext-update", Status::ExtensionOld, true, file.clone()),
         ("ext-off", Status::ExtensionOff, false, file),
         ("ext-missing", Status::NotRegistered, true, None),
         ("ext-reinstall-missing", Status::Extension, true, None),

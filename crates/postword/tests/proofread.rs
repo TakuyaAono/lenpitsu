@@ -166,7 +166,8 @@ fn the_link_has_a_request_and_no_text() {
     for lang in ["ja", "en", "zh-Hans"] {
         let mut doc = postword::sample_document();
         doc.meta.title = "とても長い題名👨‍👩‍👧".repeat(12);
-        let mut t = start(doc, lang, Status::Registered, None);
+        // The text for an extension of an earlier version is the longest
+        let mut t = start(doc, lang, Status::ExtensionOld, None);
         t.run(ids::PROOFREAD);
         t.click("proof-open-claude");
         let doc = t.h.state().session().doc().clone();
@@ -186,6 +187,7 @@ fn the_link_has_a_request_and_no_text() {
         assert!(p[0].contains("doc-1") && p[0].contains("Lenpitsu"), "{}", p[0]);
         // The steps and the points to look at are long, so they are read from the answer of a tool
         assert!(p.iter().all(|p| p.contains(&tr("proofread-steps")) && !p.contains('_')), "道具や項目の名前は見せない: {p:?}");
+        assert!(p.iter().all(|p| p.contains(&tr("proofread-old"))));
         assert!(t.h.state().ai().readability);
         assert!(!p[0].contains("doc-1-s") && p[1].contains("doc-1-s1") && p[2].contains("doc-1-s2"), "{p:?}");
         assert!(!p[1].contains(&tr("proofread-wish")) && p[2].contains(&tr("proofread-wish")) && !p[2].contains("ですます"));
@@ -279,6 +281,24 @@ fn settings_show_the_guide_too() {
         t.h.run_steps(3);
         assert!(!t.dialog("training-title") && t.dialog("settings-title"));
     }
+}
+
+/// It can be asked with an extension of an earlier version too. The guidance for updating can be opened from
+/// the card.
+#[test]
+fn an_old_extension_still_works() {
+    let mut t = start(postword::sample_document(), "ja", Status::ExtensionOld, None);
+    t.h.state_mut().tell_old_extension();
+    t.run(ids::PROOFREAD);
+    t.click("proof-open-claude");
+    assert!(t.sees("proof-old-extension") && t.h.state().ai().asked);
+    t.click("client-extension-update");
+    assert!(t.dialog("settings-title") && t.sees_part("Claude Desktop を終了して"));
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(t.sees("proof-claude-send"), "頼んだ校正は、そのまま待つ");
+    t.propose("claude-ai#1");
+    assert!(!t.h.state().ai().asked);
 }
 
 /// When it cannot be asked, gives the reason without opening anything.

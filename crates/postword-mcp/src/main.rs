@@ -7,8 +7,15 @@
 //! already running, it connects before a tool is used (to show the connected AI apps on the screen of
 //! Lenpitsu. Checked every 5 seconds). If Lenpitsu is not running when a tool is called, it starts
 //! `lenpitsu.exe` (`lenpitsu` on Linux) in the same folder (or, failing that, at the location Lenpitsu
-//! recorded; `pw_mcp::location`) and then connects. It does not connect if the other end is not a process of
-//! the same user (a guard against someone taking over the name).
+//! recorded; `pw_mcp::location`) and then connects.
+//!
+//! A relay inside a Claude Desktop extension (.mcpb) stays old unless it is reinstalled. So when started from
+//! the extension folder, it runs the relay next to Lenpitsu (which is updated together with Lenpitsu) as a
+//! child and passes standard input and output straight through ([`hand_over`]). If that is not found or
+//! cannot be started, it does the work itself.
+//!
+//! It does not connect if the other end is not a process of the same user (a guard against someone taking
+//! over the name).
 //!
 //! Standard output carries the MCP traffic, so notices go to standard error.
 //!
@@ -16,7 +23,30 @@
 //! `%LOCALAPPDATA%\PostWord\logs\relay.log` (`~/.local/share/lenpitsu/logs/relay.log` on Linux;
 //! `pw_mcp::calllog`; only on this PC, never the text of documents, rotated at 1 MiB with up to 3 old files).
 
+/// The argument given to the relay that takes over, so that it does not hand over to yet another relay.
+const DIRECT: &str = "--direct";
+
+/// Hands over to the relay next to Lenpitsu, and returns how it ended once it ends. `None` if it does not
+/// hand over.
+fn hand_over() -> Option<std::process::ExitCode> {
+    if std::env::args_os().any(|a| a == DIRECT) {
+        return None;
+    }
+    let me = std::env::current_exe().ok()?;
+    let relay = pw_mcp::location::find_relay(&me, pw_mcp::location::default_file().as_deref())?;
+    match os::run_instead(&relay, DIRECT) {
+        Ok(code) => Some(code),
+        Err(e) => {
+            eprintln!("lenpitsu-mcp: {}: {e}", relay.display());
+            None
+        }
+    }
+}
+
 fn main() -> std::process::ExitCode {
+    if let Some(code) = hand_over() {
+        return code;
+    }
     let rt = match tokio::runtime::Builder::new_current_thread().enable_all().build() {
         Ok(rt) => rt,
         Err(e) => {
@@ -187,6 +217,45 @@ mod os {
         }
     }
 
+    /// Runs `relay` as a child and waits until it ends.
+    pub fn run_instead(relay: &Path, arg: &str) -> io::Result<std::process::ExitCode> {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        // Made first. If it cannot be made, do not hand over
+        let job = Job::new()?;
+        let mut child = Command::new(relay).arg(arg).creation_flags(CREATE_NO_WINDOW).spawn()?;
+        if let Err(e) = job.add(&child) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err(e);
+        }
+        let st = child.wait()?;
+        Ok(if st.success() { std::process::ExitCode::SUCCESS } else { std::process::ExitCode::FAILURE })
+    }
+
+    /// A job so that when this relay is stopped, the relay that took over ends with it.
+    struct Job(windows::core::Owned<windows::Win32::Foundation::HANDLE>);
+
+    impl Job {
+        fn new() -> io::Result<Self> {
+            use windows::Win32::System::JobObjects::*;
+            let mut info = JOBOBJECT_EXTENDED_LIMIT_INFORMATION::default();
+            // A Lenpitsu started by the relay that took over must be able to stay
+            info.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE | JOB_OBJECT_LIMIT_BREAKAWAY_OK;
+            // SAFETY: only handles the job made here, and the structure passed lives during the call
+            unsafe {
+                let job = windows::core::Owned::new(CreateJobObjectW(None, None)?);
+                SetInformationJobObject(*job, JobObjectExtendedLimitInformation, (&raw const info).cast(), size_of_val(&info) as u32)?;
+                Ok(Self(job))
+            }
+        }
+
+        fn add(&self, child: &std::process::Child) -> io::Result<()> {
+            use windows::Win32::{Foundation::HANDLE, System::JobObjects::AssignProcessToJobObject};
+            // SAFETY: the handle of the child can be used while `child` holds it
+            Ok(unsafe { AssignProcessToJobObject(*self.0, HANDLE(child.as_raw_handle())) }?)
+        }
+    }
+
     pub fn address() -> io::Result<String> {
         pw_mcp::pipe::pipe_name()
     }
@@ -236,6 +305,11 @@ mod os {
             io::ErrorKind::WouldBlock => Some(Trouble::Busy),
             _ => None,
         }
+    }
+
+    /// Is replaced by `relay` (returns only on failure).
+    pub fn run_instead(relay: &Path, arg: &str) -> io::Result<std::process::ExitCode> {
+        Err(Command::new(relay).arg(arg).exec())
     }
 
     pub fn address() -> io::Result<String> {

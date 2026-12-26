@@ -108,6 +108,9 @@ pub struct Cli {
     pub remove: Vec<String>,
 }
 
+/// Extensions from this version on hand over to the relay next to Lenpitsu, so they need not be reinstalled.
+const LAST_NEEDED: [u64; 3] = [2026, 1226, 2];
+
 /// How to tell whether it is installed as an extension.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -119,6 +122,10 @@ pub struct Extension {
     pub settings: String,
     /// The key in those settings that tells whether it is enabled. Only false counts as not installed.
     pub enabled: String,
+    /// Candidates for the executable that is given the extension file to install (when there is no file
+    /// association).
+    #[serde(default)]
+    pub open: Vec<String>,
 }
 
 /// Places used instead of the same entries of the main part when running on Linux. Entries not written
@@ -308,6 +315,26 @@ impl Definition {
             Pick::All if !existing.is_empty() => existing,
             Pick::All => paths.into_iter().find(|p| p.parent().is_some_and(has_data)).into_iter().collect(),
         }
+    }
+
+    /// The executable to give the extension file to.
+    pub fn extension_opener(&self, env: Env<'_>) -> Option<PathBuf> {
+        // The target of an "app execution alias" of Windows cannot be opened, so `is_file` does not find it
+        let exists = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
+        self.extension.as_ref()?.open.iter().filter_map(|p| expand(p, env)).find(exists)
+    }
+
+    /// Whether any extension dates from before the design that hands over to the relay next to Lenpitsu
+    /// (judged by the version in `manifest.json`; false if it cannot be read).
+    pub fn extension_is_old(&self, env: Env<'_>) -> bool {
+        let Some(x) = &self.extension else { return false };
+        let dirs = x.paths.iter().filter_map(|p| expand(p, env)).flat_map(|p| glob(&p));
+        let version = |d: PathBuf| -> Option<[u64; 3]> {
+            let v: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(d.join("manifest.json")).ok()?).ok()?;
+            let n: Vec<u64> = v.get("version")?.as_str()?.split('.').map_while(|n| n.parse().ok()).collect();
+            n.try_into().ok()
+        };
+        dirs.filter_map(version).any(|v| v < LAST_NEEDED)
     }
 
     /// Whether the Lenpitsu extension is installed. `Some(false)` means installed but disabled. If unknown,

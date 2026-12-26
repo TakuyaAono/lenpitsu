@@ -103,6 +103,7 @@ fn main() -> eframe::Result {
             {
                 app.notify(pw_i18n::t!("log-write-failed", error = e.to_string()));
             }
+            app.tell_old_extension();
             Ok(Box::new(Main(app)))
         }),
     )

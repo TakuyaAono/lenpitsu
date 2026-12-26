@@ -69,6 +69,8 @@ pub struct Ai {
     /// The number of the selection proofreading that is waiting for an answer. Meanwhile, the rest of the
     /// document is not given to the AI.
     only: Option<String>,
+    /// Proofreading of the whole document was asked with the button, and it is waiting for an answer.
+    pub asked: bool,
     /// A new proposal arrived (signal to open the panel).
     pub arrived: bool,
     /// The change being edited (proposal ID, number, the text being edited).
@@ -114,6 +116,7 @@ impl Ai {
             steps: Steps::default(),
             parts: Vec::new(),
             only: None,
+            asked: false,
             arrived: false,
             editing: None,
             comparing: None,
@@ -141,6 +144,7 @@ impl Ai {
 
     /// Stops waiting for the selection proofreading (the rest of the document can be read as before).
     pub fn free_part(&mut self) {
+        self.asked = false;
         self.only = None;
     }
 
@@ -153,7 +157,7 @@ impl Ai {
         self.policy = AiPolicy::default();
         self.request = None;
         self.parts.clear();
-        self.only = None;
+        self.free_part();
         self.editing = None;
         self.comparing = None;
         self.comment.clear();
@@ -300,6 +304,7 @@ impl Ai {
             steps: &self.steps,
             parts: &self.parts,
             only: &mut self.only,
+            asked: &mut self.asked,
             log: &mut self.log,
             now_ms,
             busy,
@@ -721,6 +726,7 @@ struct AppHost<'a> {
     steps: &'a Steps,
     parts: &'a [(String, Part)],
     only: &'a mut Option<String>,
+    asked: &'a mut bool,
     log: &'a mut Vec<LogLine>,
     now_ms: u64,
     busy: Option<&'a BlockId>,
@@ -799,6 +805,10 @@ impl Host for AppHost<'_> {
 
     fn only_part(&self, doc_id: &str) -> Option<String> {
         self.only.clone().filter(|_| doc_id == self.doc_id)
+    }
+
+    fn proofread_asked(&self, doc_id: &str) -> bool {
+        *self.asked && doc_id == self.doc_id
     }
 
     fn part_answered(&mut self, id: &str) {

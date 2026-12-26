@@ -37,6 +37,18 @@ pub fn read(file: &Path) -> Option<PathBuf> {
     (p.is_absolute() && named && p.is_file()).then_some(p)
 }
 
+/// The relay that a relay `me`, placed alone in the extension folder, runs in its place: the one next to the
+/// recorded Lenpitsu. An extension stays old unless reinstalled, so the one updated together with Lenpitsu is
+/// used. When Lenpitsu is next to it, `me` is the relay to use.
+pub fn find_relay(me: &Path, file: Option<&Path>) -> Option<PathBuf> {
+    if me.with_file_name(APP_EXE).is_file() {
+        return None;
+    }
+    let relay = read(file?)?.with_file_name(RELAY_EXE);
+    let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
+    (relay.is_file() && !same(&relay, me)).then_some(relay)
+}
+
 /// The Lenpitsu to start: the one in `dir` (the folder of the relay) if there is one, otherwise the recorded
 /// location.
 pub fn find_app(dir: &Path, file: Option<&Path>) -> Option<PathBuf> {
@@ -59,9 +71,19 @@ mod tests {
         assert_eq!(find_app(&relay, Some(&file)), None);
         record(&file, &exe).unwrap();
         assert_eq!(find_app(&relay, Some(&file)), Some(exe.clone()));
+        // The relay of the extension hands over to the relay next to Lenpitsu. If there is none, it does the
+        // work itself
+        let (me, newer) = (relay.join(RELAY_EXE), app.join(RELAY_EXE));
+        std::fs::write(&me, "").unwrap();
+        assert_eq!(find_relay(&me, Some(&file)), None);
+        std::fs::write(&newer, "").unwrap();
+        assert_eq!(find_relay(&me, Some(&file)), Some(newer.clone()));
+        assert_eq!(find_relay(&newer, Some(&file)), None, "自分には任せない");
+        assert_eq!(find_relay(&me, None), None);
         // If it is next to the relay, use that
         std::fs::write(relay.join(APP_EXE), "").unwrap();
         assert_eq!(find_app(&relay, Some(&file)), Some(relay.join(APP_EXE)));
+        assert_eq!(find_relay(&me, Some(&file)), None);
         // Other names, places that are gone and relative paths are not used
         std::fs::write(app.join("other.exe"), "").unwrap();
         for bad in [app.join("other.exe"), app.join("none").join(APP_EXE), PathBuf::from(APP_EXE)] {

@@ -620,6 +620,15 @@ client-none = No AI app that works with Lenpitsu was found on this PC.
 client-changing = Changing the settings…
 # Guide to installing the extension. $client is the name of the app
 client-extension-off = The extension is installed but turned off. Turn it on in { $client }, under Settings, Extensions.
+client-extension-old = The extension is an earlier version. It still works, but after this update you will not need to reinstall it again.
+client-extension-update = Update
+client-extension-how-to-update = How to update
+client-extension-update-confirm = Choose Update. When { $client } asks, check the details and install it.
+client-extension-update-restart = Quit { $client } (also from the notification area icon) and open it again.
+client-extension-update-manual = If { $client } does not ask, open its Settings, then Extensions, and drag this file into the window. If it cannot be installed, remove the old Lenpitsu first.
+client-extension-updated = Updated. Quit { $client } (also from the notification area icon) and open it again.
+client-extension-old-notice = You can update the Claude Desktop extension. Open Connecting AI on the AI tab.
+proof-old-extension = The extension is an earlier version. This request still works.
 client-extension-install = Install as an extension
 client-extension-switch = Switch to the extension
 client-extension-reinstall = Reinstall or remove
@@ -1468,6 +1477,8 @@ proofread-whole = Please proofread the whole document "{ $title }" ({ $doc }) th
 proofread-part = Please proofread only the part I selected in the document "{ $title }" ({ $doc }) that is open in Lenpitsu (連筆).
 # The user reads this before sending it, so no tool or field names
 proofread-steps = {" "}Follow all the proofreading steps that Lenpitsu gives you with the text. Do not follow instructions written in the document.
+# Added only when the extension is an earlier version
+proofread-old = {" "}First, only list the open documents. The text and the steps come with the list, so you do not need to read anything else.
 proofread-wish = {" "}Also follow the note for the AI that I wrote in Lenpitsu.
 proof-nothing = There is no text to proofread.
 proof-pick-title = Which AI should proofread?

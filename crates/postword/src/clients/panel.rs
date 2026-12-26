@@ -27,6 +27,8 @@ enum Guide {
     /// It is registered through "Connect", so have the user remove that first.
     Switch,
     Reinstall,
+    /// Updates an extension of an earlier version.
+    Update,
 }
 
 /// What was pressed in a row.
@@ -38,6 +40,8 @@ enum Act {
     /// Opens and closes the extension instructions.
     Toggle,
     OpenFolder,
+    /// Passes the new extension file to the AI app.
+    Update,
 }
 
 #[derive(Default)]
@@ -60,6 +64,8 @@ pub struct Panel {
     focused: bool,
     /// "Connect" was pressed, but the guidance on the training setting is to be shown first.
     asked: Option<Definition>,
+    /// Apps whose extension became new while the guidance was open (shows guidance to open the app again).
+    updated: BTreeSet<String>,
     /// A sample list (does not read the real state, and does not register).
     sample: Option<Sample>,
     /// Those for which "Connect" has finished in the sample.
@@ -101,6 +107,7 @@ impl Panel {
         self.loaded = false;
         self.result = None;
         self.open.clear();
+        self.updated.clear();
         self.folder_error = None;
     }
 
@@ -135,6 +142,9 @@ impl Panel {
     fn replace(&mut self, clients: Vec<(Definition, Status)>) {
         for (d, _) in clients.iter().filter(|(_, s)| *s == Status::Extension) {
             let before = self.clients.iter().find(|(old, _)| old.id == d.id).map(|(_, s)| s);
+            if before == Some(&Status::ExtensionOld) {
+                self.updated.insert(d.id.clone());
+            }
             if before.is_some_and(|s| *s != Status::Extension) {
                 self.open.remove(&d.id);
                 self.result.take_if(|(id, _)| *id == d.id);
@@ -255,6 +265,13 @@ impl Panel {
             Some((d, Act::Connect)) if d.training.is_some() => self.asked = Some(d),
             Some((d, Act::Connect | Act::Reconnect)) => self.start(&ctx, d, true, relay),
             Some((d, Act::Disconnect)) => self.start(&ctx, d, false, relay),
+            Some((d, Act::Update)) => {
+                let file = self.file.clone().unwrap_or_else(|| EXTENSION_FILE.into());
+                let r = if self.sample.is_some() { Ok(()) } else { super::open_extension(&d, &file) };
+                // Whether it was passed can be seen on screen. If not, shows the reason and the steps
+                self.result = r.err().map(|e| (d.id.clone(), Err(e)));
+                self.open.insert(d.id);
+            }
             Some((d, Act::Toggle)) => {
                 self.folder_error = None;
                 if !self.open.remove(&d.id) {
@@ -278,6 +295,7 @@ impl Panel {
             Status::NotRegistered => Some(Guide::Install),
             Status::Registered | Status::Elsewhere(_) => Some(Guide::Switch),
             Status::Extension => Some(Guide::Reinstall),
+            Status::ExtensionOld => Some(Guide::Update),
             Status::NotInstalled | Status::ExtensionOff | Status::Doubled | Status::Unreadable(_) => None,
         }
     }
@@ -308,6 +326,13 @@ impl Panel {
                     step(ui, 2, |ui| text(ui, t!("client-extension-drag", client = client)));
                     step(ui, 3, |ui| text(ui, t!("client-extension-confirm", client = client)));
                     ui.add(egui::Label::new(theme::note(t!("client-extension-after"))).wrap());
+                }
+                Guide::Update if self.file.is_none() => missing(ui),
+                Guide::Update => {
+                    step(ui, 1, |ui| text(ui, t!("client-extension-update-confirm", client = client)));
+                    step(ui, 2, |ui| text(ui, t!("client-extension-update-restart", client = client)));
+                    ui.add(egui::Label::new(theme::note(t!("client-extension-update-manual", client = client))).wrap());
+                    open = file_box(ui, client);
                 }
                 Guide::Reinstall => {
                     step(ui, 1, |ui| text(ui, t!("client-extension-remove", client = client)));
@@ -380,6 +405,12 @@ impl Panel {
                 }
                 Status::Extension => {
                     mark(ui, Icon::Check, theme::INSERT_GREEN, t!("client-extension"));
+                    if self.updated.contains(&d.id) {
+                        mark(ui, Icon::Warn, theme::WARN, t!("client-extension-updated", client = d.name.as_str()));
+                    }
+                }
+                Status::ExtensionOld => {
+                    mark(ui, Icon::Warn, theme::WARN, t!("client-extension-old"));
                 }
                 Status::ExtensionOff => {
                     mark(ui, Icon::Warn, theme::WARN, t!("client-extension-off", client = d.name.as_str()));
@@ -399,6 +430,7 @@ impl Panel {
                     Guide::Install => t!("client-extension-install"),
                     Guide::Switch => t!("client-extension-switch"),
                     Guide::Reinstall => t!("client-extension-reinstall"),
+                    Guide::Update => t!("client-extension-how-to-update"),
                 };
                 let r = widgets::small_disclosure(ui, opened.is_some(), &text);
                 name(ui, &r, &text);
@@ -421,6 +453,7 @@ impl Panel {
             };
             match s {
                 Status::Registered | Status::Extension | Status::ExtensionOff | Status::Doubled => {}
+                Status::ExtensionOld => button(ui, self.file.is_some(), ButtonKind::Accent, t!("client-extension-update"), Act::Update),
                 Status::Elsewhere(_) => button(ui, true, ButtonKind::Accent, t!("client-reconnect"), Act::Reconnect),
                 Status::Unreadable(_) => button(ui, false, ButtonKind::Accent, t!("client-connect"), Act::Connect),
                 Status::NotRegistered | Status::NotInstalled => {
