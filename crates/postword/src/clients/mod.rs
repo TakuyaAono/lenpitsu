@@ -174,14 +174,13 @@ fn run(d: &Definition, args: &[String], relay: &Path, env: def::Env<'_>) -> Resu
 }
 
 /// Passes the extension file to the client (the user decides whether to install it on the screen of the
-/// client).
+/// client). If there is nothing to pass it to, opens the folder with the file selected. Other AI apps use the
+/// `.mcpb` format too, so the file association is neither used nor changed.
 fn open_extension(d: &Definition, file: &Path) -> Result<(), String> {
     std::fs::metadata(file).map_err(|e| e.to_string())?;
-    #[cfg(windows)]
-    if crate::claude_link::has_handler(file) {
-        return crate::claude_link::shell_open(file.as_os_str()).map_err(|e| e.to_string());
-    }
-    let exe = d.extension_opener(&def::system_env).ok_or_else(|| t!("client-not-found", client = d.name.as_str()))?;
+    let Some(exe) = d.extension_opener(&def::system_env) else {
+        return crate::folder::show(file).map_err(|e| e.to_string());
+    };
     let mut cmd = std::process::Command::new(exe);
     cmd.arg(file).stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null());
     cmd.spawn().map(|_| ()).map_err(|e| e.to_string())

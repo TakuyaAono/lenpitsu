@@ -294,6 +294,50 @@ fn connections_to_another_folder_are_told() {
     }
 }
 
+/// The notice does not disappear with time. It disappears when the update is done or it is closed.
+#[test]
+fn the_update_notice_stays_until_it_is_done_or_closed() {
+    let state = Rc::new(RefCell::new(Status::ExtensionOld));
+    let begin = || {
+        let mut t = start(postword::sample_document(), "ja", Status::Registered, None);
+        *state.borrow_mut() = Status::ExtensionOld;
+        let now = state.clone();
+        let read = move || {
+            let of = |id: &str| if id == "claude-desktop" { now.borrow().clone() } else { Status::NotInstalled };
+            def::load(None).0.into_iter().map(|d| (d.clone(), of(&d.id))).collect()
+        };
+        t.h.state_mut().set_clients(Panel::sample_from(read, None).0);
+        t.h.state_mut().tell_connections();
+        t.h.run_steps(2);
+        t
+    };
+    let focus = |t: &mut Test, on: bool| {
+        t.h.input_mut().focused = on;
+        t.h.run_steps(2);
+    };
+    let notice = "client-extension-old-notice";
+    let mut t = begin();
+    // It stays even when another notice appears, and after 6 seconds
+    t.h.state_mut().notify("保存しました");
+    std::thread::sleep(std::time::Duration::from_millis(6100));
+    t.h.run_steps(2);
+    assert!(t.sees(notice));
+    // "How to update" leads to the settings with the guidance open
+    t.click("client-extension-how-to-update");
+    assert!(t.dialog("settings-title") && t.sees_part("Claude Desktop を終了して"));
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    assert!(t.sees(notice), "まだ更新していない");
+    // Update in Claude Desktop and return to Lenpitsu
+    focus(&mut t, false);
+    *state.borrow_mut() = Status::Extension;
+    focus(&mut t, true);
+    assert!(!t.sees(notice));
+    let mut t = begin();
+    t.click("dialog-close");
+    assert!(!t.sees(notice));
+}
+
 /// It can be asked with an extension of an earlier version too. The guidance for updating can be opened from
 /// the card.
 #[test]

@@ -190,7 +190,7 @@ fn an_old_extension_can_be_updated() {
     h.get_by_label("拡張機能が前の版です。このままでも使えますが、更新すると、次からは入れ直しが要りません。");
     h.get_by_label("Claude Desktop: 更新する").click();
     h.run_steps(3);
-    let step = "「更新する」を押し、Claude Desktop に確認の画面が出たら、内容を見て入れます。";
+    let step = "「更新する」を押し、Claude Desktop に確認の画面が出たら、内容を見て更新します。";
     h.get_by_label(step);
     focus_window(&mut h, false);
     *state.borrow_mut() = Status::Extension;

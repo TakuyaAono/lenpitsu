@@ -759,6 +759,7 @@ impl App {
             }
         }
         self.font_notice_bar(ui);
+        self.connection_strip(ui);
         // Center: text
         let mut view = egui::Rect::NOTHING;
         egui::CentralPanel::default()

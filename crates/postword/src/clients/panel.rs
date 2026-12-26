@@ -153,11 +153,11 @@ impl Panel {
         self.clients = clients;
     }
 
-    /// While the instructions are open, read the state again on returning to the Lenpitsu window (the text of
-    /// the previous result stays).
-    fn watch_focus(&mut self, ctx: &egui::Context) {
+    /// While the guidance is open (`shown` means while giving the notice outside the settings), reads the
+    /// state again when returning to the Lenpitsu window (the text of the previous result stays).
+    pub fn watch_focus(&mut self, ctx: &egui::Context, shown: bool) {
         let focused = ctx.input(|i| i.focused);
-        if focused && !self.focused && !self.open.is_empty() && self.busy.is_none() {
+        if focused && !self.focused && (shown || !self.open.is_empty()) && self.busy.is_none() {
             self.refresh();
         }
         self.focused = focused;
@@ -235,7 +235,7 @@ impl Panel {
             self.refresh();
         }
         self.poll(ui.ctx());
-        self.watch_focus(ui.ctx());
+        self.watch_focus(ui.ctx(), false);
         let wrap = |ui: &mut egui::Ui, text: egui::RichText| ui.add(egui::Label::new(text).wrap());
         let Some(relay) = self.relay.clone() else {
             widgets::notice(ui, NoticeKind::Error, &t!("client-relay-missing"));

@@ -100,6 +100,8 @@ pub(super) struct Proofread {
     options: Option<Options>,
     /// The "Proofreading instructions" window.
     pub(super) steps: Option<super::proof_steps::Window>,
+    /// Shows the notice about connections (until closed).
+    tell_connections: bool,
     /// The range asked about if pressed now (remembered per revision number and selection).
     now: std::cell::RefCell<Option<(u64, pw_model::Selection, Now)>>,
 }
@@ -117,7 +119,7 @@ impl Default for Proofread {
     /// Does not open links (the app replaces this with the real one at startup).
     fn default() -> Self {
         let open = Box::new(|_: &str| Err(std::io::ErrorKind::Unsupported.into()));
-        Self { open, prefs: ProofreadPrefs::default(), card: None, pick: None, options: None, steps: None, now: Default::default() }
+        Self { open, prefs: ProofreadPrefs::default(), card: None, pick: None, options: None, steps: None, tell_connections: false, now: Default::default() }
     }
 }
 
@@ -343,14 +345,32 @@ impl App {
     /// Gives a notice if something about the connections needs fixing (at startup): the Claude Desktop
     /// extension is an earlier version, or an app is connected to Lenpitsu in another place.
     pub fn tell_connections(&mut self) {
-        if self.message.is_some() {
+        self.proof.tell_connections = true;
+    }
+
+    /// The notice about connections above the text. Stays until it is fixed or closed.
+    pub(super) fn connection_strip(&mut self, ui: &mut Ui) {
+        if !self.proof.tell_connections {
             return;
         }
-        if self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld) {
-            self.notify(t!("client-extension-old-notice"));
+        let old = self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld);
+        let (text, go) = if old {
+            (t!("client-extension-old-notice"), t!("client-extension-how-to-update"))
         } else if let Some(name) = self.clients.elsewhere() {
-            let text = t!("client-elsewhere-notice", client = name);
-            self.notify(text);
+            (t!("client-elsewhere-notice", client = name), t!("connect-title"))
+        } else {
+            return;
+        };
+        self.clients.watch_focus(ui.ctx(), true);
+        let (open, close) = super::font_panel::notice_strip(ui, "pw-connection-notice", &text, &go);
+        if open {
+            self.open_settings(super::SettingsTab::Connect);
+            if old {
+                self.clients.open_guide(CLAUDE);
+            }
+        } else if close {
+            self.proof.tell_connections = false;
+            self.canvas.focus();
         }
     }
 

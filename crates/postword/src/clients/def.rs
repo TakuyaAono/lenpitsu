@@ -122,8 +122,7 @@ pub struct Extension {
     pub settings: String,
     /// The key in those settings that tells whether it is enabled. Only false counts as not installed.
     pub enabled: String,
-    /// Candidates for the executable that is given the extension file to install (when there is no file
-    /// association).
+    /// Candidates for the executable that is given the extension file to install.
     #[serde(default)]
     pub open: Vec<String>,
 }

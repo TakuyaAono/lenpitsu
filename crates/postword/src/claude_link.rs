@@ -30,17 +30,11 @@ pub fn open(url: &str) -> std::io::Result<()> {
     if !handler_exists() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
-    shell_open(url.as_ref())
-}
-
-/// Opens a link or file with the app that handles it.
-#[cfg(windows)]
-pub(crate) fn shell_open(what: &std::ffi::OsStr) -> std::io::Result<()> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};
     // SAFETY: the strings end with NUL and live during the call
-    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(what), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
+    let r = unsafe { ShellExecuteW(None, w!("open"), &HSTRING::from(url), PCWSTR::null(), PCWSTR::null(), SW_SHOWNORMAL) };
     // 32 or less is a failure (a rule of ShellExecute)
     if r.0 as usize > 32 { Ok(()) } else { Err(std::io::Error::other(format!("ShellExecute: {}", r.0 as usize))) }
 }
@@ -49,24 +43,12 @@ pub(crate) fn shell_open(what: &std::ffi::OsStr) -> std::io::Result<()> {
 /// when trying to open it).
 #[cfg(windows)]
 fn handler_exists() -> bool {
-    registered(windows::Win32::UI::Shell::ASSOCF_IS_PROTOCOL, "claude")
-}
-
-/// Whether an app that opens the extension of this file is registered.
-#[cfg(windows)]
-pub(crate) fn has_handler(file: &std::path::Path) -> bool {
-    let ext = file.extension().map(|e| format!(".{}", e.to_string_lossy()));
-    ext.is_some_and(|e| registered(windows::Win32::UI::Shell::ASSOCF_NONE, &e))
-}
-
-#[cfg(windows)]
-fn registered(kind: windows::Win32::UI::Shell::ASSOCF, name: &str) -> bool {
-    use windows::Win32::UI::Shell::{ASSOCSTR_PROGID, AssocQueryStringW};
-    use windows::core::{HSTRING, PCWSTR};
+    use windows::Win32::UI::Shell::{ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, AssocQueryStringW};
+    use windows::core::{PCWSTR, w};
     let mut n = 0u32;
-    // SAFETY: only asks for the length. The string lives during the call. If a length is returned (S_FALSE),
-    // it is registered
-    unsafe { AssocQueryStringW(kind, ASSOCSTR_PROGID, &HSTRING::from(name), PCWSTR::null(), None, &mut n) }.is_ok() && n > 1
+    // SAFETY: only asks for the length. The string is a constant. If a length is returned (S_FALSE), it is
+    // registered
+    unsafe { AssocQueryStringW(ASSOCF_IS_PROTOCOL, ASSOCSTR_PROGID, w!("claude"), PCWSTR::null(), None, &mut n) }.is_ok() && n > 1
 }
 
 /// Opens a link with the app that handles it on this PC. Fails if there is none.

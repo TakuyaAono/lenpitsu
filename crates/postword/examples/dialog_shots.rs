@@ -1717,6 +1717,12 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
             continue;
         }
         let shot = |h: &mut Harness<'static, App>, what: &str| save(h, dir, &format!("{lang}-proof-{what}{name}{suffix}.png"));
+        for (what, state) in [("notice-old", Status::ExtensionOld), ("notice-elsewhere", Status::Elsewhere("D:/old/lenpitsu-mcp.exe".into()))] {
+            let mut h = start(state, true, size);
+            h.state_mut().tell_connections();
+            h.run_steps(3);
+            shot(&mut h, what);
+        }
         let mut h = start(Status::Registered, true, size);
         run(&mut h, ids::PROOFREAD);
         shot(&mut h, "pick");

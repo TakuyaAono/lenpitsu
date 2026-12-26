@@ -289,27 +289,7 @@ impl App {
         } else {
             return;
         };
-        let (mut open, mut close) = (false, false);
-        egui::Panel::top("pw-font-notice")
-            .frame(egui::Frame::new().fill(theme::WARN_TINT).inner_margin(egui::Margin::symmetric(12, 10)))
-            .show(ui, |ui| {
-                theme::apply_dialog(ui.style_mut());
-                ui.horizontal(|ui| {
-                    let right = widgets::button_width(ui, ButtonKind::Normal, &go) + 56.0;
-                    let w = (ui.available_width() - right).max(120.0);
-                    ui.vertical(|ui| {
-                        ui.set_width(w);
-                        // When it is one line, align its vertical center with the buttons on the right
-                        let one = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), theme::INK).size();
-                        if one.x + 24.0 < w {
-                            ui.add_space((theme::CONTROL_HEIGHT - one.y) / 2.0);
-                        }
-                        widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(text).color(theme::WARN_INK));
-                    });
-                    open = widgets::button(ui, ButtonKind::Normal, &go).clicked();
-                    close = widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked();
-                });
-            });
+        let (open, close) = notice_strip(ui, "pw-font-notice", &text, &go);
         if open && self.font_notice.is_some() {
             self.show_fonts(true);
         } else if open {
@@ -320,4 +300,30 @@ impl App {
             self.canvas.focus();
         }
     }
+}
+
+/// A notice above the text that stays until closed. Returns whether the `go` button and "Close" were pressed.
+pub(super) fn notice_strip(ui: &mut Ui, id: &'static str, text: &str, go: &str) -> (bool, bool) {
+    let (mut open, mut close) = (false, false);
+    egui::Panel::top(id)
+        .frame(egui::Frame::new().fill(theme::WARN_TINT).inner_margin(egui::Margin::symmetric(12, 10)))
+        .show(ui, |ui| {
+            theme::apply_dialog(ui.style_mut());
+            ui.horizontal(|ui| {
+                let right = widgets::button_width(ui, ButtonKind::Normal, go) + 56.0;
+                let w = (ui.available_width() - right).max(120.0);
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    // When it is one line, align its vertical center with the buttons on the right
+                    let one = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), theme::INK).size();
+                    if one.x + 24.0 < w {
+                        ui.add_space((theme::CONTROL_HEIGHT - one.y) / 2.0);
+                    }
+                    widgets::icon_text(ui, Icon::Warn, theme::WARN, theme::note(text).color(theme::WARN_INK));
+                });
+                open = widgets::button(ui, ButtonKind::Normal, go).clicked();
+                close = widgets::icon_button(ui, Icon::Close, &t!("dialog-close")).clicked();
+            });
+        });
+    (open, close)
 }
