@@ -340,10 +340,17 @@ impl App {
         self.proof.open = open;
     }
 
-    /// Gives a notice if the Claude Desktop extension is an earlier version (at startup).
-    pub fn tell_old_extension(&mut self) {
-        if self.message.is_none() && self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld) {
+    /// Gives a notice if something about the connections needs fixing (at startup): the Claude Desktop
+    /// extension is an earlier version, or an app is connected to Lenpitsu in another place.
+    pub fn tell_connections(&mut self) {
+        if self.message.is_some() {
+            return;
+        }
+        if self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld) {
             self.notify(t!("client-extension-old-notice"));
+        } else if let Some(name) = self.clients.elsewhere() {
+            let text = t!("client-elsewhere-notice", client = name);
+            self.notify(text);
         }
     }
 

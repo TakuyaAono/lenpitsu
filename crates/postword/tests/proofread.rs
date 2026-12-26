@@ -283,12 +283,25 @@ fn settings_show_the_guide_too() {
     }
 }
 
+/// If an app is connected to Lenpitsu in another place, gives a notice at startup.
+#[test]
+fn connections_to_another_folder_are_told() {
+    for (state, told) in [(Status::Registered, false), (Status::Elsewhere("D:/old/lenpitsu-mcp.exe".into()), true)] {
+        let mut t = start(postword::sample_document(), "ja", state, None);
+        t.h.state_mut().tell_connections();
+        t.h.run_steps(2);
+        assert_eq!(t.sees_part("Claude Desktop は、別の場所の連筆につないであります。"), told);
+    }
+}
+
 /// It can be asked with an extension of an earlier version too. The guidance for updating can be opened from
 /// the card.
 #[test]
 fn an_old_extension_still_works() {
     let mut t = start(postword::sample_document(), "ja", Status::ExtensionOld, None);
-    t.h.state_mut().tell_old_extension();
+    t.h.state_mut().tell_connections();
+    t.h.run_steps(2);
+    assert!(t.sees("client-extension-old-notice"));
     t.run(ids::PROOFREAD);
     t.click("proof-open-claude");
     assert!(t.sees("proof-old-extension") && t.h.state().ai().asked);

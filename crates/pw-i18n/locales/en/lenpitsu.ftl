@@ -595,6 +595,7 @@ log-write-failed = Cannot write the log: { $error }
 client-not-registered = Not connected yet
 client-registered = Connected. { $note }
 client-elsewhere = Connected to Lenpitsu in another location
+client-elsewhere-notice = { $client } is connected to Lenpitsu in another location. Reconnect it in Connecting AI on the AI tab.
 client-extension = Connected as an extension
 client-doubled = Also connected as an extension, so every tool is listed twice. Choose Disconnect to keep only the extension
 client-unreadable = Cannot read the settings ({ $error })

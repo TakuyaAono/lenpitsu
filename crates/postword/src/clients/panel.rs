@@ -171,6 +171,14 @@ impl Panel {
         self.clients.iter().find(|(d, _)| d.id == id)
     }
 
+    /// The name of an app connected to Lenpitsu in another place (the first one).
+    pub fn elsewhere(&mut self) -> Option<&str> {
+        if !self.loaded {
+            self.refresh();
+        }
+        self.clients.iter().find(|(_, s)| matches!(s, Status::Elsewhere(_))).map(|(d, _)| d.name.as_str())
+    }
+
     /// Whether the registration of one app is being changed. If finished, the result.
     pub fn change(&self, id: &str) -> (bool, Option<&Result<(), String>>) {
         (self.busy.as_ref().is_some_and(|b| b.id == id), self.result.as_ref().filter(|(i, _)| i == id).map(|(_, r)| r))

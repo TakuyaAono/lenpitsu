@@ -1,10 +1,11 @@
 //! Record of the location of Lenpitsu (`%LOCALAPPDATA%\PostWord\app-path.txt`, and
 //! `~/.local/share/lenpitsu/app-path.txt` on Linux).
 //!
-//! The relay starts `lenpitsu.exe` in the same folder, but a relay installed as a Claude Desktop extension
-//! (.mcpb) is placed in the extension folder, without Lenpitsu next to it. So Lenpitsu writes its own
-//! location at every startup, and the relay uses that. The place can be written only by the same user, and
-//! only an existing file named `lenpitsu.exe` is accepted.
+//! Lenpitsu writes its own location at every startup, and the relay uses the Lenpitsu opened last and the
+//! relay next to it. A relay installed as a Claude Desktop extension (.mcpb) has no Lenpitsu next to it. For
+//! people who extracted a new version to another folder, the AI app keeps running the relay in the earlier
+//! folder. In both cases, following the record leads to the newer one. The place can be written only by the
+//! same user, and only an existing file named `lenpitsu.exe` is accepted.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -37,23 +38,18 @@ pub fn read(file: &Path) -> Option<PathBuf> {
     (p.is_absolute() && named && p.is_file()).then_some(p)
 }
 
-/// The relay that a relay `me`, placed alone in the extension folder, runs in its place: the one next to the
-/// recorded Lenpitsu. An extension stays old unless reinstalled, so the one updated together with Lenpitsu is
-/// used. When Lenpitsu is next to it, `me` is the relay to use.
+/// The relay that the relay `me` runs in its place: the one next to the recorded Lenpitsu. `None` if that is
+/// `me`.
 pub fn find_relay(me: &Path, file: Option<&Path>) -> Option<PathBuf> {
-    if me.with_file_name(APP_EXE).is_file() {
-        return None;
-    }
     let relay = read(file?)?.with_file_name(RELAY_EXE);
     let same = |a: &Path, b: &Path| std::fs::canonicalize(a).ok() == std::fs::canonicalize(b).ok();
     (relay.is_file() && !same(&relay, me)).then_some(relay)
 }
 
-/// The Lenpitsu to start: the one in `dir` (the folder of the relay) if there is one, otherwise the recorded
-/// location.
+/// The Lenpitsu to start: the recorded location. If it is not usable, the one in `dir` (the folder of the
+/// relay).
 pub fn find_app(dir: &Path, file: Option<&Path>) -> Option<PathBuf> {
-    let next = dir.join(APP_EXE);
-    if next.is_file() { Some(next) } else { file.and_then(read) }
+    file.and_then(read).or_else(|| Some(dir.join(APP_EXE)).filter(|p| p.is_file()))
 }
 
 #[cfg(test)]
@@ -61,7 +57,7 @@ mod tests {
     use super::*;
 
     #[test]
-    fn finds_the_app_next_to_the_relay_or_at_the_recorded_place() {
+    fn finds_the_app_at_the_recorded_place_or_next_to_the_relay() {
         let d = std::env::temp_dir().join(format!("pw-location-{}", std::process::id()));
         let (relay, app) = (d.join("ext"), d.join("app"));
         std::fs::create_dir_all(&relay).unwrap();
@@ -71,8 +67,8 @@ mod tests {
         assert_eq!(find_app(&relay, Some(&file)), None);
         record(&file, &exe).unwrap();
         assert_eq!(find_app(&relay, Some(&file)), Some(exe.clone()));
-        // The relay of the extension hands over to the relay next to Lenpitsu. If there is none, it does the
-        // work itself
+        // The relay hands over to the relay next to the recorded Lenpitsu. If there is none, it does the work
+        // itself
         let (me, newer) = (relay.join(RELAY_EXE), app.join(RELAY_EXE));
         std::fs::write(&me, "").unwrap();
         assert_eq!(find_relay(&me, Some(&file)), None);
@@ -80,9 +76,14 @@ mod tests {
         assert_eq!(find_relay(&me, Some(&file)), Some(newer.clone()));
         assert_eq!(find_relay(&newer, Some(&file)), None, "自分には任せない");
         assert_eq!(find_relay(&me, None), None);
-        // If it is next to the relay, use that
-        std::fs::write(relay.join(APP_EXE), "").unwrap();
-        assert_eq!(find_app(&relay, Some(&file)), Some(relay.join(APP_EXE)));
+        // Even if Lenpitsu remains in the earlier folder, the one opened last is used. If that is gone, the
+        // one next to the relay is used
+        let old = relay.join(APP_EXE);
+        std::fs::write(&old, "").unwrap();
+        assert_eq!(find_app(&relay, Some(&file)), Some(exe.clone()));
+        assert_eq!(find_relay(&me, Some(&file)), Some(newer));
+        std::fs::remove_file(&exe).unwrap();
+        assert_eq!(find_app(&relay, Some(&file)), Some(old));
         assert_eq!(find_relay(&me, Some(&file)), None);
         // Other names, places that are gone and relative paths are not used
         std::fs::write(app.join("other.exe"), "").unwrap();

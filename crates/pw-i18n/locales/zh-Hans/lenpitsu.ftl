@@ -551,6 +551,7 @@ log-write-failed = 无法写入日志：{ $error }
 client-not-registered = 尚未连接
 client-registered = 已连接。{ $note }
 client-elsewhere = 已连接到另一位置的 Lenpitsu
+client-elsewhere-notice = { $client } 已连接到另一位置的 Lenpitsu。请在“AI”选项卡的连接方式中重新连接。
 client-extension = 已通过扩展连接
 client-doubled = 同时也通过扩展连接，因此每个工具都会出现两次。单击“断开”后，只保留扩展
 client-unreadable = 无法读取设置（{ $error }）

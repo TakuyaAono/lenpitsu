@@ -9,10 +9,10 @@
 //! `lenpitsu.exe` (`lenpitsu` on Linux) in the same folder (or, failing that, at the location Lenpitsu
 //! recorded; `pw_mcp::location`) and then connects.
 //!
-//! A relay inside a Claude Desktop extension (.mcpb) stays old unless it is reinstalled. So when started from
-//! the extension folder, it runs the relay next to Lenpitsu (which is updated together with Lenpitsu) as a
-//! child and passes standard input and output straight through ([`hand_over`]). If that is not found or
-//! cannot be started, it does the work itself.
+//! A relay inside a Claude Desktop extension (.mcpb) stays old unless it is reinstalled. The same goes for
+//! the relay in the earlier folder when a new Lenpitsu is extracted to another folder. So it runs the relay
+//! next to the Lenpitsu opened last as a child and passes standard input and output straight through
+//! ([`hand_over`]). If that is not found or cannot be started, it does the work itself.
 //!
 //! It does not connect if the other end is not a process of the same user (a guard against someone taking
 //! over the name).

@@ -551,6 +551,7 @@ log-write-failed = 記録を書けない: { $error }
 client-not-registered = まだつないでいません
 client-registered = つないであります。{ $note }
 client-elsewhere = 別の場所の連筆につないであります
+client-elsewhere-notice = { $client } は、別の場所の連筆につないであります。「AI」タブの「AI のつなぎ方」で、つなぎ直してください。
 client-extension = 拡張機能でつないであります
 client-doubled = 拡張機能でもつないであるので、同じ道具が 2 つずつ並びます。「外す」を押すと、拡張機能だけになります
 client-unreadable = 設定を読めません（{ $error }）
