@@ -48,7 +48,7 @@ impl App {
             self.show_proposals = false;
             self.font_notice = None;
             self.font_panel = Some(FontPanel::default());
-        } else if self.font_panel.take().is_some() && self.ai.queue.pending_count() > 0 {
+        } else if self.font_panel.take().is_some() && self.ai.queue.wants_attention() {
             // So that proposals that arrive while it is open are not missed
             self.show_proposals = true;
         }

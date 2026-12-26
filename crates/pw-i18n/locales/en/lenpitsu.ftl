@@ -429,6 +429,10 @@ panel-jump = Go to this place in the text
 panel-close = Close this proposal
     .tip = Your text does not change. The buttons that roll back AI changes no longer affect closed proposals.
 panel-close-done = Close all finished proposals
+panel-questions-left = { $count ->
+    [one] { $count } item for you to check
+   *[other] { $count } items for you to check
+}
 panel-question = For you to check
 panel-question-check = Mark as checked
 panel-question-done = Checked

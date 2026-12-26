@@ -916,7 +916,7 @@ fn proposal_card(
                     ui.label(RichText::new(st).size(11.0).color(color).strong());
                 }
                 ui.label(RichText::new(app_name(&p.client)).size(11.0).color(theme::INK_SOFT));
-                if p.is_done() {
+                if !p.is_waiting() {
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         if icon_button(ui, Icon::Close, &t!("panel-close")).on_hover_text(t!("panel-close.tip")).clicked() {
                             out = Some(PanelAction::Close(Some(p.id.clone())));
@@ -929,6 +929,12 @@ fn proposal_card(
             }
             if !p.reason.is_empty() {
                 ui.label(RichText::new(t!("panel-reason", reason = p.reason.as_str())).size(12.0).color(theme::INK_SOFT));
+            }
+            // After the corrections are settled, shows near the close button that points not checked remain
+            let left = p.notes.iter().filter(|n| !n.done).count();
+            let left = (left > 0 && !p.is_waiting()).then(|| RichText::new(t!("panel-questions-left", count = left)).size(12.0).color(theme::INK_SOFT));
+            if let Some(left) = left.clone() {
+                ui.label(left);
             }
             for (i, n) in p.notes.iter().enumerate() {
                 ui.separator();
@@ -1034,11 +1040,26 @@ fn proposal_card(
                     });
                 }
             }
-            if p.edits.iter().any(|e| e.state == EditState::Accepted) {
+            // In a long proposal the × at the top right goes out of view, so there is a close button at the
+            // bottom too
+            let revert = p.edits.iter().any(|e| e.state == EditState::Accepted);
+            if revert || !p.is_waiting() {
                 ui.separator();
-                if button(ui, ButtonKind::Normal, &t!("panel-revert")).clicked() {
-                    out = Some(PanelAction::Revert(Some(p.id.clone())));
+                if let Some(left) = left {
+                    ui.label(left);
                 }
+                // When the list is too narrow for a button with a long name, it becomes a link that can wrap
+                // (otherwise the left side of the list is cut off)
+                let name = t!("panel-revert");
+                let fits = button_width(ui, ButtonKind::Normal, &name) <= ui.available_width();
+                button_row(ui, |ui| {
+                    if revert && (if fits { button(ui, ButtonKind::Normal, &name) } else { link(ui, &name) }).clicked() {
+                        out = Some(PanelAction::Revert(Some(p.id.clone())));
+                    }
+                    if !p.is_waiting() && button(ui, ButtonKind::Normal, &t!("dialog-close")).on_hover_text(t!("panel-close.tip")).clicked() {
+                        out = Some(PanelAction::Close(Some(p.id.clone())));
+                    }
+                });
             }
             if p.status() == ProposalStatus::Pending && p.edits.len() > 1 {
                 ui.separator();

@@ -136,7 +136,7 @@ impl App {
             self.versions.dir = None;
             self.versions.selected = None;
             self.versions.keep_failed = false;
-        } else if self.ai.queue.pending_count() > 0 {
+        } else if self.ai.queue.wants_attention() {
             // So that proposals that arrive while it is open are not missed
             self.show_proposals = true;
         }

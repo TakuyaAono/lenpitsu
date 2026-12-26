@@ -1494,15 +1494,15 @@ pub(crate) mod tests {
         assert_eq!((got.edits.len(), notes), (1, vec![(true, "六月と冬"), (false, "数が違う")]));
         run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { corrections: vec![], ..p.clone() }), "N").unwrap();
         assert!(h.proposal("pr_2").unwrap().edits.is_empty());
-        assert_eq!(h.queue.pending_count(), 2);
+        // A proposal with only points to check is not counted as waiting for approval
+        assert_eq!(h.queue.pending_count(), 1);
         h.queue.check_note("pr_2", 0);
         h.queue.check_note("pr_2", 1);
-        assert_eq!(h.queue.pending_count(), 1);
         let s = run(&mut h, "c", &Request::GetProposalStatus(ProposalParams { proposal_id: "pr_2".into() }), "N").unwrap();
         assert!(s.contains("question 2: the human has checked it"), "{s}");
-        // Even after accepting, it is counted while points not checked remain
+        // Once accepted, it is not counted even if points not checked remain
         h.queue.accept(&mut h.session, "pr_1", None, 0).unwrap();
-        assert_eq!(h.queue.pending_count(), 1);
+        assert_eq!((h.queue.pending_count(), h.queue.wants_attention()), (0, true));
         h.policy = AiPolicy::ReadOnly;
         assert!(run(&mut h, "c", &Request::ProposeCorrections(ProposeCorrectionsParams { corrections: vec![], ..p }), "N").is_err());
     }

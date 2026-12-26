@@ -420,6 +420,7 @@ panel-jump = 转到正文中的此处
 panel-close = 从列表中关闭此建议
     .tip = 正文不会改变。还原 AI 更改的按钮不再影响已关闭的建议。
 panel-close-done = 关闭所有已处理的建议
+panel-questions-left = 还有 { $count } 处请您确认
 panel-question = 请您确认
 panel-question-check = 已确认
 panel-question-done = 已确认

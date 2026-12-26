@@ -139,18 +139,29 @@ fn finished_proposals_can_be_closed() {
     assert!(!can(&h) && has(&h, 0) && !has(&h, 1));
 }
 
-/// A proposal with points still to check cannot be closed.
+/// A proposal with points still to check is not closed together with others, but can be closed alone once the
+/// corrections are settled.
 #[test]
-fn a_proposal_with_open_questions_stays() {
+fn a_proposal_with_open_questions_closes_one_by_one() {
+    use pw_i18n::{t, tr};
     let mut app = app_with_proposals(1);
     let (session, ai) = app.session_and_ai();
     let id = ai.queue.proposals()[0].id.clone();
     let rev = session.doc().rev();
     ai.queue.add_notes(session.doc(), ai.policy, "AI#1", Some(&id), rev, "", vec![(None, "どちらですか".into())]).unwrap();
-    ai.queue.reject(&id, None, None);
-    ai.queue.close(None);
-    assert_eq!(ai.queue.shown().count(), 1);
-    ai.queue.check_note(&id, 0);
     ai.queue.close(Some(&id));
-    assert_eq!(ai.queue.shown().count(), 0);
+    assert_eq!(ai.queue.shown().count(), 1, "承認待ちは閉じられない");
+    let mut h = harness(app, Vec2::new(1100.0, 1400.0));
+    h.get_by_label(&t!("status-pending", count = 1));
+    h.state_mut().ai_action(PanelAction::Reject(id.clone(), None));
+    h.state_mut().ai_action(PanelAction::Close(None));
+    h.run_steps(3);
+    // Once the corrections are settled, it is not counted as waiting for approval even if points to check
+    // remain, and closing the document does not ask about it
+    assert!(h.query_by_label(&t!("status-pending", count = 1)).is_none());
+    assert_eq!(h.query_all_by_label(&t!("panel-questions-left", count = 1)).count(), 2);
+    assert_eq!(h.state().ai().queue.pending_count(), 0);
+    h.get_by_label(&tr("dialog-close")).click();
+    h.run_steps(3);
+    assert_eq!(h.state().ai().queue.shown().count(), 0);
 }

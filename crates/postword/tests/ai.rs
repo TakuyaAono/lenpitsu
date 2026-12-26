@@ -181,11 +181,13 @@ fn questions_are_shown_until_checked() {
     h.run_steps(3);
     h.get_by_label("「初夏」と「冬」が合いません");
     assert!(h.query_by_label("承認").is_none() && h.query_by_label("承認待ち").is_none());
-    assert_eq!(h.state().ai().queue.pending_count(), 1);
+    assert!(h.state().ai().queue.wants_attention());
+    assert_eq!(h.state().ai().queue.pending_count(), 0, "承認待ちには数えない");
+    assert!(!h.state().needs_confirm());
     h.get_by_label("確かめた").click();
     h.run_steps(3);
     h.get_by_label("確かめました");
-    assert_eq!(h.state().ai().queue.pending_count(), 0);
+    assert!(!h.state().ai().queue.wants_attention());
 }
 
 #[test]

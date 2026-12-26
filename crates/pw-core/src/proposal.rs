@@ -222,9 +222,14 @@ impl Proposal {
         self.notes.iter().any(|n| !n.done)
     }
 
+    /// There are changes waiting to be accepted or rejected.
+    pub fn is_waiting(&self) -> bool {
+        self.edits.iter().any(|e| e.state == EditState::Pending)
+    }
+
     /// There are neither unsettled changes nor points not checked.
     pub fn is_done(&self) -> bool {
-        self.status() != ProposalStatus::Pending && !self.has_open_notes()
+        !self.is_waiting() && !self.has_open_notes()
     }
 
     pub fn status(&self) -> ProposalStatus {
@@ -451,19 +456,23 @@ impl ProposalQueue {
         self.items.iter().filter(|p| !self.closed.contains(&p.id))
     }
 
-    /// Closes finished proposals from the list (all if `id` is `None`). Unfinished ones are not closed. The
-    /// text does not change.
+    /// Closes finished proposals from the list. Those with changes waiting for approval are not closed. The
+    /// text does not change. All finished ones if `id` is `None`. Those with points not checked can only be
+    /// closed one by one, so that they are not overlooked.
     pub fn close(&mut self, id: Option<&str>) {
-        let done = self.items.iter().filter(|p| p.is_done() && id.is_none_or(|id| id == p.id));
+        let done = self.items.iter().filter(|p| id.map_or_else(|| p.is_done(), |id| id == p.id && !p.is_waiting()));
         self.closed.extend(done.map(|p| p.id.clone()));
     }
 
-    /// Number of proposals not settled yet (with pending changes or points not checked).
+    /// Number of proposals with changes waiting to be accepted or rejected. Points to check are not counted.
     pub fn pending_count(&self) -> usize {
-        self.items
-            .iter()
-                        .filter(|p| !p.is_done())
-            .count()
+        self.items.iter().filter(|p| p.is_waiting()).count()
+    }
+
+    /// The list has something that still needs to be looked at (changes waiting for approval, or points not
+    /// checked).
+    pub fn wants_attention(&self) -> bool {
+        self.shown().any(|p| !p.is_done())
     }
 
     /// Attaches points to check to the proposal `id`. Without `id`, makes a proposal with only them.

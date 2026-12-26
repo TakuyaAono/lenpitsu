@@ -219,7 +219,7 @@ impl App {
                 }
             }
             // So that proposals that arrive while it is open are not missed
-            self.show_proposals = self.ai.queue.pending_count() > 0;
+            self.show_proposals = self.ai.queue.wants_attention();
             self.canvas.focus();
         }
         self.find.hits = Vec::new();

@@ -1792,6 +1792,10 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.run_steps(4);
         click(&mut h, "tab-review");
         shot(&mut h, "questions");
+        let id = h.state().ai().queue.proposals()[0].id.clone();
+        h.state_mut().ai_action(PanelAction::Accept(id, None));
+        h.run_steps(4);
+        shot(&mut h, "questions-left");
         let mut h = start(Status::NotRegistered, true, size);
         run(&mut h, ids::PROOFREAD);
         shot(&mut h, "unlinked");

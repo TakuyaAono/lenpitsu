@@ -420,6 +420,7 @@ panel-jump = 本文のこの場所へ移る
 panel-close = この提案を一覧から閉じる
     .tip = 本文は変わりません。閉じた提案の変更は、AI の変更を戻すボタンでは戻らなくなります。
 panel-close-done = 済んだ提案をまとめて閉じる
+panel-questions-left = 確かめてほしい所が { $count } 件残っています
 panel-question = 確かめてほしい所
 panel-question-check = 確かめた
 panel-question-done = 確かめました

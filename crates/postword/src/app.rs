@@ -490,7 +490,7 @@ impl App {
         {
             self.ai.asked = false;
         }
-        if arrived && self.ai.queue.pending_count() > 0 && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
+        if arrived && self.ai.queue.wants_attention() && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
