@@ -272,6 +272,8 @@ pub struct Canvas {
     hold_caret: bool,
     /// The text last copied. If the pasted text is the same, marks and math are inserted too.
     copied: Option<Copied>,
+    /// The way to copy to and from Lenpitsu in another window.
+    clip: Option<ClipLink>,
     /// The copy became text only (formatting or pictures were lost).
     copied_as_text: bool,
     pictures: picture::Pictures,
@@ -320,6 +322,17 @@ pub struct CanvasOutput {
 
 /// What was copied (the text put on the clipboard, and the paragraphs with marks and pictures).
 pub type Copied = (String, Vec<pw_model::Block>);
+
+/// The way to copy to and from other Lenpitsu windows including formatting and footnotes (without it, only
+/// the text is passed).
+#[derive(Clone, Copy)]
+pub struct ClipLink {
+    /// Puts the text and the paragraphs on the clipboard. False if that is not possible (only the text is
+    /// then given to egui).
+    pub write: fn(&str, &[pw_model::Block]) -> bool,
+    /// The paragraphs that are on the clipboard together with the text to paste.
+    pub read: fn(&str) -> Option<Vec<pw_model::Block>>,
+}
 
 /// How pasted text was treated.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -377,6 +390,7 @@ impl Canvas {
             note_removed: false,
             hold_caret: false,
             copied: None,
+            clip: None,
             copied_as_text: false,
             pictures: picture::Pictures::new(),
             picture_geoms: Vec::new(),
@@ -1231,6 +1245,11 @@ impl Canvas {
                 egui::Event::Paste(t) => {
                     // If it was copied in Lenpitsu, insert marks, math and furigana too
                     let same = |a: &str, b: &str| a.replace("\r\n", "\n") == b.replace("\r\n", "\n");
+                    // Copied in another window. Even if the text is the same as what was copied in this
+                    // window before, the later one is used
+                    if let Some(blocks) = self.clip.and_then(|c| (c.read)(&t)) {
+                        self.copied = Some((t.clone(), blocks));
+                    }
                     if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && edit::can_insert(session.doc(), &self.sel, &c.1))
                         && let Ok(s) = edit::insert_blocks(session, &self.sel, blocks, now_ms)
                     {
@@ -1500,11 +1519,21 @@ impl Canvas {
 
     /// Copies the selection (pasting within Lenpitsu keeps marks, math and furigana).
     pub fn copy(&mut self, ctx: &egui::Context, doc: &Document) {
-        let t = edit::selected_text(doc, &self.sel);
         let blocks = edit::copy_blocks(doc, &self.sel);
+        let mut t = edit::selected_text(doc, &self.sel);
+        if t.is_empty() {
+            // When only the number of a footnote is copied. With empty text the paste would not arrive, so
+            // the text of the footnote is used
+            t = blocks.iter().flat_map(|b| b.footnotes()).map(|n| n.1).collect::<Vec<_>>().join("\n");
+        }
+        if t.is_empty() && blocks.iter().any(|b| !b.is_blank()) {
+            t = " ".into();
+        }
         self.copied_as_text = blocks.is_empty() && edit::has_more_than_text(doc, &self.sel);
-        self.copied = Some((t.clone(), blocks));
-        ctx.copy_text(t);
+        if !self.clip.is_some_and(|c| (c.write)(&t, &blocks)) {
+            ctx.copy_text(t.clone());
+        }
+        self.copied = Some((t, blocks));
     }
 
     /// Whether the copy became text only (returns true only once).
@@ -1519,6 +1548,15 @@ impl Canvas {
 
     pub fn set_copied(&mut self, copied: Option<Copied>) {
         self.copied = copied;
+    }
+
+    /// The way to copy to and from other windows.
+    pub fn clip_link(&self) -> Option<ClipLink> {
+        self.clip
+    }
+
+    pub fn set_clip_link(&mut self, clip: Option<ClipLink>) {
+        self.clip = clip;
     }
 
     /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to

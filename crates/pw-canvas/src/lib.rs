@@ -22,7 +22,7 @@ mod page_break_tests;
 pub mod picture;
 pub mod table;
 
-pub use canvas::{
+pub use canvas::{ClipLink, 
     Canvas, CanvasFonts, CanvasOutput, Composition, MathView, OpenObject, Pasted, Reveal, Suggestion, SuggestionAction,
     keep_underlines,
 };

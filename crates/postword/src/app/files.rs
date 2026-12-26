@@ -290,10 +290,12 @@ impl App {
         // Keep what was copied, so that it can be pasted after switching documents
         let copied = self.canvas.take_copied();
         let overwrite = self.canvas.overwrite();
+        let clip = self.canvas.clip_link();
         self.canvas = Canvas::new(&doc);
         self.canvas.set_overwrite(overwrite);
         self.save_secs = None;
         self.canvas.set_copied(copied);
+        self.canvas.set_clip_link(clip);
         self.canvas_fonts = None;
         // Always start in the writing view when opening
         self.page_view = None;

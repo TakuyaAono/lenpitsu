@@ -51,3 +51,14 @@ pub fn paragraphs(texts: &[&str]) -> pw_model::Document {
     doc.apply(Transaction { ops, ..Transaction::user() }).unwrap();
     doc
 }
+
+/// A document of one paragraph, made from the notation shown to the AI (furigana, math and footnotes written
+/// as text).
+#[allow(dead_code)]
+pub fn with_source(src: &str) -> pw_model::Document {
+    use pw_model::{BlockAttrs, BlockKind, Document, IdGen};
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let (t, marks) = pw_model::read_source(src);
+    let b = m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks);
+    Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap()
+}

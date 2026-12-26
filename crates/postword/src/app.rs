@@ -17,6 +17,7 @@ use pw_ui::{CmdState, Ribbon, theme};
 pub(crate) mod files;
 pub use files::{Export, write_atomic};
 mod card;
+pub mod clip;
 mod doc_settings;
 pub use doc_settings::DocFormat;
 mod find_panel;
