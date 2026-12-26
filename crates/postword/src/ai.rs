@@ -19,7 +19,7 @@ use pw_mcp::{Bridge, DocEntry, DocServer, FailReason, Host, ListenState, LogEntr
 use pw_model::{BlockId, Document, Session, text};
 use pw_ui::theme;
 use pw_ui::dialog::{Dialog, FooterButton, Header};
-use pw_ui::widgets::{ButtonKind, Cell, Icon, button, button_width, table, text_field};
+use pw_ui::widgets::{ButtonKind, Cell, Icon, button, button_width, icon_button, link, table, text_field};
 
 
 /// One line of the operation log.
@@ -37,11 +37,13 @@ pub enum PanelAction {
     Reject(String, Option<usize>),
     /// Accept everything except deletions.
     AcceptAllButDelete,
-    /// Revert accepted changes (`None` means every change by the AI).
+    /// Rolls back accepted changes (`None` for all except those closed from the list).
     Revert(Option<String>),
     RejectAll,
     /// A point for the author to check was checked.
     CheckNote(String, usize),
+    /// Closes finished proposals from the list (`None` for all finished ones).
+    Close(Option<String>),
     /// Go to the target of the change.
     Jump(BlockId),
 }
@@ -374,6 +376,10 @@ impl Ai {
                 self.queue.check_note(id, *i);
                 Ok(())
             }
+            PanelAction::Close(id) => {
+                self.queue.close(id.as_deref());
+                Ok(())
+            }
             PanelAction::RejectAll => {
                 let ids: Vec<String> = self.queue.proposals().iter().map(|p| p.id.clone()).collect();
                 for id in ids {
@@ -525,8 +531,14 @@ impl Ai {
                 if let Some(top) = top {
                     top(ui);
                 }
+                if self.queue.shown().filter(|p| p.is_done()).count() > 1 {
+                    if link(ui, &t!("panel-close-done")).on_hover_text(t!("panel-close.tip")).clicked() {
+                        out = Some(PanelAction::Close(None));
+                    }
+                    ui.add_space(6.0);
+                }
                 let mut any = false;
-                for p in self.queue.proposals().iter().rev() {
+                for p in self.queue.shown().rev() {
                     any = true;
                     if let Some(a) = proposal_card(ui, p, &mut self.editing, &mut self.comparing) {
                         out = Some(a);
@@ -904,6 +916,13 @@ fn proposal_card(
                     ui.label(RichText::new(st).size(11.0).color(color).strong());
                 }
                 ui.label(RichText::new(app_name(&p.client)).size(11.0).color(theme::INK_SOFT));
+                if p.is_done() {
+                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                        if icon_button(ui, Icon::Close, &t!("panel-close")).on_hover_text(t!("panel-close.tip")).clicked() {
+                            out = Some(PanelAction::Close(Some(p.id.clone())));
+                        }
+                    });
+                }
             });
             if !p.summary.is_empty() {
                 ui.label(RichText::new(&p.summary).size(13.0).strong());

@@ -222,6 +222,11 @@ impl Proposal {
         self.notes.iter().any(|n| !n.done)
     }
 
+    /// There are neither unsettled changes nor points not checked.
+    pub fn is_done(&self) -> bool {
+        self.status() != ProposalStatus::Pending && !self.has_open_notes()
+    }
+
     pub fn status(&self) -> ProposalStatus {
         let all = |s: &EditState| self.edits.iter().all(|e| &e.state == s);
         let any = |s: &EditState| self.edits.iter().any(|e| &e.state == s);
@@ -339,6 +344,9 @@ const MARKS_LIMIT: usize = 1000;
 pub struct ProposalQueue {
     items: Vec<Proposal>,
     next: u64,
+    /// A person closed this proposal from the list. It is only hidden, not deleted, so the AI can ask for the
+    /// result, and undoing the acceptance shows it again.
+    closed: HashSet<String>,
     /// The states of changes before and after each accepting or reverting transaction, so that undo and redo
     /// keep the states in step with the text (undoing an acceptance goes back to pending, undoing a revert
     /// goes back to accepted).
@@ -438,11 +446,23 @@ impl ProposalQueue {
         self.items.iter().find(|p| p.id == id)
     }
 
+    /// The proposals shown in the list (except closed ones).
+    pub fn shown(&self) -> impl DoubleEndedIterator<Item = &Proposal> {
+        self.items.iter().filter(|p| !self.closed.contains(&p.id))
+    }
+
+    /// Closes finished proposals from the list (all if `id` is `None`). Unfinished ones are not closed. The
+    /// text does not change.
+    pub fn close(&mut self, id: Option<&str>) {
+        let done = self.items.iter().filter(|p| p.is_done() && id.is_none_or(|id| id == p.id));
+        self.closed.extend(done.map(|p| p.id.clone()));
+    }
+
     /// Number of proposals not settled yet (with pending changes or points not checked).
     pub fn pending_count(&self) -> usize {
         self.items
             .iter()
-                        .filter(|p| p.status() == ProposalStatus::Pending || p.has_open_notes())
+                        .filter(|p| !p.is_done())
             .count()
     }
 
@@ -667,6 +687,8 @@ impl ProposalQueue {
 
     fn restore(&mut self, snaps: impl IntoIterator<Item = (String, usize, EditSnap)>) {
         for (id, i, s) in snaps {
+            // Those changed by undo or redo are shown again
+            self.closed.remove(&id);
             if let Some(e) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.edits.get_mut(i)) {
                 e.state = s.state;
                 e.edit.text = s.text;
@@ -802,8 +824,8 @@ impl ProposalQueue {
         true
     }
 
-    /// Reverts changes that were accepted into the document (every change by the AI if `id` is `None`). The
-    /// revert is one transaction too, and undo brings them back.
+    /// Rolls back changes that were accepted into the document (if `id` is `None`, all changes of the AI
+    /// except those closed from the list). Rolling back is also one transaction, and can be undone with Undo.
     pub fn revert(
         &mut self,
         session: &mut Session,
@@ -811,8 +833,9 @@ impl ProposalQueue {
         now_ms: u64,
     ) -> Result<(), pw_model::RevertError> {
         let before = self.snapshot();
+        let closed = &self.closed;
         session.revert_where(
-            |o| matches!(o, Origin::Ai { request_id, .. } if id.is_none_or(|id| id == request_id)),
+            |o| matches!(o, Origin::Ai { request_id, .. } if id.map_or_else(|| !closed.contains(request_id), |id| id == request_id)),
             now_ms,
         )?;
         // Mark as reverted only the changes accepted in transactions that were actually reverted (those

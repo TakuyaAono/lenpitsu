@@ -8,6 +8,7 @@
 use egui::{Color32, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use postword::ai::PanelAction;
 use postword::{App, sample_document};
 use pw_core::{DeleteGuard, Edit, EditKind};
 use pw_ui::theme;
@@ -364,6 +365,13 @@ fn proposal_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         h.run_steps(4);
         if long == 1 {
             save(&mut h, dir, &format!("{lang}-proposals{suffix}.png"));
+            // 2 finished ones (one is undone and brought back)
+            let ids: Vec<String> = h.state().ai().queue.proposals().iter().map(|p| p.id.clone()).collect();
+            for a in [PanelAction::Accept(ids[1].clone(), None), PanelAction::Reject(ids[0].clone(), None)] {
+                h.state_mut().ai_action(a);
+            }
+            h.run_steps(4);
+            save(&mut h, dir, &format!("{lang}-proposals-done{suffix}.png"));
         }
         h.state_mut().ai_mut().comparing = Some((id, 0));
         h.run_steps(4);

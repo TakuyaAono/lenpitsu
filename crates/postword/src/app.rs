@@ -1082,8 +1082,7 @@ impl App {
                 enabled: self
                     .ai
                     .queue
-                    .proposals()
-                    .iter()
+                    .shown()
                     .any(|p| p.edits.iter().any(|e| e.state == pw_core::EditState::Accepted)),
                 checked: false,
                 why: None,

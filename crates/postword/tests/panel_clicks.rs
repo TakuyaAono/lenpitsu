@@ -3,6 +3,7 @@
 use egui::{Rect, Vec2};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use postword::ai::PanelAction;
 use postword::{App, sample_document};
 use pw_core::{DeleteGuard, Edit, EditKind};
 
@@ -95,4 +96,61 @@ fn a_slow_click_still_counts() {
     h.drop_at(p);
     h.run_steps(4);
     assert!(h.state().ai().editing.is_some());
+}
+
+/// Only finished proposals can be closed, one by one or all together. The text does not change, and undoing
+/// the acceptance shows them again.
+#[test]
+fn finished_proposals_can_be_closed() {
+    use pw_i18n::tr;
+    let mut h = harness(app_with_proposals(4), Vec2::new(1100.0, 1400.0));
+    let count = |h: &Harness<'static, App>, key: &str| h.query_all_by_label(&tr(key)).count();
+    let shown = |h: &Harness<'static, App>| h.state().ai().queue.shown().map(|p| p.id.clone()).collect::<Vec<_>>();
+    let ids = shown(&h);
+    assert_eq!((count(&h, "panel-close"), count(&h, "panel-close-done")), (0, 0), "承認待ちは閉じられない");
+    h.state_mut().ai_action(PanelAction::Accept(ids[0].clone(), None));
+    h.run_steps(3);
+    assert_eq!((count(&h, "panel-close"), count(&h, "panel-close-done")), (1, 0));
+    let text = h.state().session().doc().plain_text();
+    h.get_by_label(&tr("panel-close")).click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), ids[1..]);
+    assert_eq!(h.state().session().doc().plain_text(), text, "本文は変わらない");
+    // When the acceptance is undone, it appears again as waiting for approval
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::UNDO, &ctx);
+    h.run_steps(3);
+    assert_eq!(shown(&h), ids);
+    // Closing them all together leaves those waiting for approval
+    h.state_mut().ai_action(PanelAction::Accept(ids[0].clone(), None));
+    h.state_mut().ai_action(PanelAction::Reject(ids[2].clone(), None));
+    h.run_steps(3);
+    h.get_by_label(&tr("panel-close-done")).click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), [ids[1].clone(), ids[3].clone()]);
+    // "Roll back AI changes" does not roll back closed ones. It cannot be pressed when there is nothing to
+    // roll back
+    let can = |h: &Harness<'static, App>| h.state().cmd_state(pw_core::ids::AI_REVERT).enabled;
+    let has = |h: &Harness<'static, App>, i: usize| h.state().session().doc().plain_text().contains(&format!("書き換えた文 {i}"));
+    assert!(!can(&h));
+    h.state_mut().ai_action(PanelAction::Accept(ids[1].clone(), None));
+    assert!(can(&h) && has(&h, 0) && has(&h, 1));
+    h.state_mut().ai_action(PanelAction::Revert(None));
+    assert!(!can(&h) && has(&h, 0) && !has(&h, 1));
+}
+
+/// A proposal with points still to check cannot be closed.
+#[test]
+fn a_proposal_with_open_questions_stays() {
+    let mut app = app_with_proposals(1);
+    let (session, ai) = app.session_and_ai();
+    let id = ai.queue.proposals()[0].id.clone();
+    let rev = session.doc().rev();
+    ai.queue.add_notes(session.doc(), ai.policy, "AI#1", Some(&id), rev, "", vec![(None, "どちらですか".into())]).unwrap();
+    ai.queue.reject(&id, None, None);
+    ai.queue.close(None);
+    assert_eq!(ai.queue.shown().count(), 1);
+    ai.queue.check_note(&id, 0);
+    ai.queue.close(Some(&id));
+    assert_eq!(ai.queue.shown().count(), 0);
 }
