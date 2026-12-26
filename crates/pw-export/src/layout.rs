@@ -1354,6 +1354,7 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
     fn noted(sources: &[&str]) -> Document {
         let mut maker = Document::with_id_gen(IdGen::fixed(1));
         let make = |s: &&str| {
