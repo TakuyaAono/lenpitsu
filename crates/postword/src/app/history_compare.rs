@@ -634,23 +634,23 @@ impl Compare {
         let started = std::time::Instant::now();
         let mut y = 0.0;
         let mut later = Vec::new();
-        for k in 0..heights.len() {
-            let seen = y + heights[k] >= top - 50.0 && y <= top + area.height() + 50.0;
+        for (k, height) in heights.iter_mut().enumerate() {
+            let seen = y + *height >= top - 50.0 && y <= top + area.height() + 50.0;
             if self.heights[k].is_none() {
                 if seen {
                     let h = measure(ui, &done.rows[k], &done.texts, text_w);
                     // When heights above the visible part change, corrects the scroll so that the visible
                     // text does not move
-                    if y + heights[k] <= top {
-                        top += h - heights[k];
+                    if y + *height <= top {
+                        top += h - *height;
                     }
                     self.heights[k] = Some(h);
-                    heights[k] = h;
+                    *height = h;
                 } else {
                     later.push((k, y < top));
                 }
             }
-            y += heights[k];
+            y += *height;
         }
         for (k, above) in later {
             if started.elapsed().as_millis() >= 4 {
