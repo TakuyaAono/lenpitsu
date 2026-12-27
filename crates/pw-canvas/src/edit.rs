@@ -780,13 +780,10 @@ pub(crate) fn commit(
     }
 }
 
-/// Joins pairs of letters and marks. The marks of a letter that joined with its neighbor are those of the
-/// side before. `None` when the letter that stands for math or a footnote would join with another letter.
-fn joined(parts: &[(&str, Vec<Mark>)]) -> Option<(String, Vec<Mark>)> {
+/// Pairs of text and marks joined into one. The marks of a character that merged with its neighbour are those
+/// of the part before.
+fn joined(parts: &[(&str, Vec<Mark>)]) -> (String, Vec<Mark>) {
     let t: String = parts.iter().map(|p| p.0).collect();
-    if text::graphemes(&t).iter().any(|g| g.contains(pw_model::OBJECT) && g.chars().count() > 1) {
-        return None;
-    }
     let mut marks = Vec::new();
     let mut start = 0;
     for (s, own) in parts {
@@ -794,7 +791,7 @@ fn joined(parts: &[(&str, Vec<Mark>)]) -> Option<(String, Vec<Mark>)> {
         marks.extend(own.iter().map(|m| Mark::new(m.kind.clone(), place(m.range.start)..place(m.range.end))).filter(|m| !m.range.is_empty()));
         start += s.len();
     }
-    Some((t, marks))
+    (t, marks)
 }
 
 /// Replaces the Ops that cannot be applied because letters join with Ops that replace all the letters of the
@@ -818,7 +815,7 @@ fn regrouped(doc: &Document, ops: &[Op], mut after: Selection) -> Option<(Vec<Op
         };
         let b = scratch.block(id)?.clone();
         let (head, tail) = (text::slice(b.text(), 0..gone.start)?, text::slice(b.text(), gone.end..b.len())?);
-        let (t, marks) = joined(&[(head, b.marks().slice(0..gone.start)), (add, marks), (tail, b.marks().slice(gone.end..b.len()))])?;
+        let (t, marks) = joined(&[(head, b.marks().slice(0..gone.start)), (add, marks), (tail, b.marks().slice(gone.end..b.len()))]);
         let n = text::grapheme_len(add);
         for p in [&mut after.anchor, &mut after.focus] {
             if p.block == *id {
@@ -1080,8 +1077,7 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
             let end = marks.iter().find(|m| is_ruby(m) && m.range.end == n).map(|m| m.kind.clone());
             let kept = apart_from(end, kept_marks.clone());
             let len = t.len();
-            let whole = joined(&[(&t, marks), (&tail_text, kept)]);
-            (t, marks) = whole.ok_or_else(|| ModelError::GraphemeMerge(left.id.clone()))?;
+            (t, marks) = joined(&[(&t, marks), (&tail_text, kept)]);
             n = text::grapheme_index(&t, len);
         }
         let nb = session.doc_for_ops().new_block(attrs, &t).with_marks(marks);

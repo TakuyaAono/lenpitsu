@@ -7,9 +7,24 @@ use std::ops::Range;
 
 use unicode_segmentation::UnicodeSegmentation;
 
+use crate::OBJECT;
+
+/// The grapheme clusters, and the byte positions where they start.
+///
+/// The mark of a formula or a footnote ([`OBJECT`]) is always one character on its own. By the rules of
+/// Unicode, a combining mark right after it (a voiced sound mark, a skin tone and so on) would merge with it
+/// into one character, and could then not be put in after it.
+fn units(s: &str) -> impl Iterator<Item = (usize, &str)> {
+    s.split_inclusive(OBJECT).scan(0, |at, part| Some((std::mem::replace(at, *at + part.len()), part))).flat_map(|(at, part)| {
+        let (head, mark) = part.split_at(part.strip_suffix(OBJECT).map_or(part.len(), str::len));
+        let mark = (!mark.is_empty()).then_some((at + head.len(), mark));
+        head.grapheme_indices(true).map(move |(i, g)| (at + i, g)).chain(mark)
+    })
+}
+
 /// Number of grapheme clusters.
 pub fn grapheme_len(s: &str) -> usize {
-    s.graphemes(true).count()
+    units(s).count()
 }
 
 /// Byte position of grapheme position `g`. If `g` equals the number of characters, the end (`s.len()`).
@@ -19,7 +34,7 @@ pub fn byte_offset(s: &str, g: usize) -> Option<usize> {
         return Some(0);
     }
     let mut n = 0;
-    for (i, _) in s.grapheme_indices(true) {
+    for (i, _) in units(s) {
         if n == g {
             return Some(i);
         }
@@ -30,18 +45,18 @@ pub fn byte_offset(s: &str, g: usize) -> Option<usize> {
 
 /// Sequence of grapheme clusters.
 pub fn graphemes(s: &str) -> Vec<&str> {
-    s.graphemes(true).collect()
+    units(s).map(|(_, g)| g).collect()
 }
 
 /// Number of grapheme clusters that start before byte position `b` (the cluster containing `b` is not
 /// counted).
 pub fn grapheme_index(s: &str, b: usize) -> usize {
-    s.grapheme_indices(true).take_while(|(i, _)| *i < b).count()
+    units(s).take_while(|(i, _)| *i < b).count()
 }
 
 /// Whether the byte position `b` is a border between letters (including both ends).
 pub fn is_boundary(s: &str, b: usize) -> bool {
-    b == s.len() || s.grapheme_indices(true).any(|(i, _)| i == b)
+    b == s.len() || units(s).any(|(i, _)| i == b)
 }
 
 /// Turns a range of graphemes into a range of bytes.
@@ -73,5 +88,16 @@ mod tests {
         assert_eq!(grapheme_index(s, b), 2);
         // For a byte position in the middle of a cluster, that cluster is not counted
         assert_eq!(grapheme_index(s, b + 1), 3);
+    }
+
+    /// A combining mark right after the mark of an object does not merge with it.
+    #[test]
+    fn objects_stand_alone() {
+        let s = "か\u{fffc}\u{3099}\u{3099}い\u{fffc}\u{fffc}\u{fe0f}";
+        assert_eq!(super::graphemes(s), ["か", "\u{fffc}", "\u{3099}\u{3099}", "い", "\u{fffc}", "\u{fffc}", "\u{fe0f}"]);
+        assert_eq!(grapheme_len(s), 7);
+        assert!(is_boundary(s, 6) && !is_boundary(s, 9) && is_boundary(s, s.len()));
+        assert_eq!((byte_offset(s, 2), grapheme_index(s, 6)), (Some(6), 2));
+        assert_eq!((grapheme_len(""), super::graphemes("").len()), (0, 0));
     }
 }

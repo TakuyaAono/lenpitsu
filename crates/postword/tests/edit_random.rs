@@ -209,12 +209,6 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 if *cut && !sel.is_caret() {
                     sel = match edit::backspace(&mut s, &sel, now) {
                         Ok(sel) => sel,
-                        // A cut that would put a combining character next to the mark of a footnote or math
-                        // is not possible. The document does not change
-                        Err(_) if pw_model::text::graphemes(&gone).into_iter().any(on_object) => {
-                            prop_assert_eq!(s.doc().blocks(), &before[..]);
-                            continue;
-                        }
                         Err(e) => return Err(TestCaseError::fail(format!("切り取れない: {e:?} {sel:?} {:#?}", shape(s.doc())))),
                     };
                 }
@@ -303,11 +297,8 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 prop_assert_eq!(&edit::clamp_sel(s.doc(), &next), &next, "{:?} のあとのカーソル", act);
                 sel = next;
             }
-            // What is typed or pasted is not dropped. Only a combining character cannot be put right after
-            // the mark of a footnote or math
-            Err(e) if want.is_some() && matches!(act, Act::Type(..) | Act::Move(..)) => {
-                prop_assert!([want.as_ref().unwrap(), &gone].into_iter().any(|t| pw_model::text::graphemes(t).into_iter().any(on_object)), "{:?} が失敗: {:?}", act, e);
-            }
+            // Typed and pasted text is never dropped
+            Err(e) if want.is_some() && matches!(act, Act::Type(..) | Act::Move(..)) => return Err(TestCaseError::fail(format!("{act:?} が失敗: {e:?}"))),
             Err(_) => prop_assert_eq!(s.doc().blocks(), &before[..], "失敗した {:?} が文書を変えた", act),
         }
         prop_assert!(s.doc().check_invariants().is_ok(), "{:?} のあと {:?}", act, s.doc().check_invariants());
@@ -376,9 +367,32 @@ fn any_range_can_be_deleted() {
     }
 }
 
-/// Whether a combining character is attached to the mark of a footnote or math.
-fn on_object(g: &str) -> bool {
-    g.contains(pw_model::OBJECT) && g.chars().count() > 1
+/// Text that is only a combining mark or a variation selector can go right after the mark of a footnote or a
+/// formula. It is still there after saving and opening again.
+#[test]
+fn a_lone_mark_can_follow_a_note_or_a_formula() {
+    for src in ["前<footnote>注</footnote>後", "前$x^2$後"] {
+        for t in ["\u{3099}", "\u{fe0f}", "\u{1f3fd}", "\u{200d}", "\u{3099}か\u{3099}"] {
+            let mut m = Document::with_id_gen(IdGen::fixed(1));
+            let (text, marks) = pw_model::read_source(src);
+            let b = m.new_block(BlockAttrs::new(BlockKind::Paragraph), &text).with_marks(marks);
+            let mut s = Session::new(Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap());
+            let first = s.doc().blocks().to_vec();
+            let at = Selection::caret(Position::new(first[0].id.clone(), 2));
+            let after = edit::insert_text(&mut s, &at, t, &[], 0).unwrap();
+            let typed = s.doc().blocks().to_vec();
+            assert_eq!(typed[0].text(), format!("前\u{fffc}{t}後"));
+            assert_eq!(typed[0].marks(), first[0].marks(), "印は 1 字のまま");
+            let mut d = Document::from_blocks(typed.clone(), IdGen::fixed(3)).unwrap();
+            let bytes = pw_export::save(&mut d, &Default::default()).unwrap();
+            assert_eq!(shape(&pw_export::load(&bytes).unwrap().doc), shape(&d));
+            let mut sel = after;
+            for _ in 0..pw_model::text::grapheme_len(t) {
+                sel = edit::backspace(&mut s, &sel, 0).unwrap();
+            }
+            assert_eq!(s.doc().blocks(), &first[..]);
+        }
+    }
 }
 
 fn cases(usual: u32) -> u32 {

@@ -483,11 +483,34 @@ fn style_at(para: &Paragraph, at: usize) -> (Option<usize>, TextStyle, f32, u32)
     }
 }
 
+/// The characters, and where they start. An inline object ([`OBJECT`]) is never merged into one character
+/// with a combining mark right after it.
+fn letters(s: &str) -> impl Iterator<Item = (usize, &str)> {
+    let mut at = 0;
+    s.split_inclusive(OBJECT).flat_map(move |part| {
+        let start = at;
+        at += part.len();
+        let (head, object) = part.split_at(part.strip_suffix(OBJECT).map_or(part.len(), str::len));
+        let object = (!object.is_empty()).then_some((start + head.len(), object));
+        head.grapheme_indices(true).map(move |(i, g)| (start + i, g)).chain(object)
+    })
+}
+
 /// Divides the range `range` of a paragraph into units. If `ruby` is false, ruby is ignored (when laying out
 /// the inside of base characters).
 fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<usize>, ruby: bool) -> Vec<Unit> {
     let text = &para.text[..range.end];
-    let graphemes: Vec<(usize, &str)> = text[range.start..].grapheme_indices(true).map(|(i, g)| (i + range.start, g)).collect();
+    // A combining mark right after raised or lowered text (such as a footnote number) is not merged with the
+    // number
+    let raised: Vec<usize> = para.spans.iter().filter(|s| s.shift != 0.0).map(|s| s.range.end).collect();
+    let graphemes: Vec<(usize, &str)> = letters(&text[range.start..])
+        .map(|(i, g)| (i + range.start, g))
+        .flat_map(|(at, g)| match raised.iter().find(|r| (at + 1..at + g.len()).contains(r)) {
+            Some(r) => [Some((at, &g[..r - at])), Some((*r, &g[r - at..]))],
+            None => [Some((at, g)), None],
+        })
+        .flatten()
+        .collect();
     let rules = &*opts.rules;
     let kinds = rules.kinds(&graphemes);
     let rubies: &[Ruby] = if ruby { &para.ruby } else { &[] };
@@ -1623,6 +1646,12 @@ mod tests {
         let u = units(text);
         assert_eq!(u.len(), 2, "{text}");
         glue_between(&u[0], &u[1], &Rules::default()).natural / EM
+    }
+
+    #[test]
+    fn objects_do_not_join_marks() {
+        let got: Vec<_> = letters("か\u{3099}\u{fffc}\u{3099}い\u{fffc}").collect();
+        assert_eq!(got, [(0, "か\u{3099}"), (6, "\u{fffc}"), (9, "\u{3099}"), (12, "い"), (15, "\u{fffc}")]);
     }
 
     #[test]

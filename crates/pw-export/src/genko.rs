@@ -121,8 +121,14 @@ impl GridText {
                 }
                 None => {
                     for (i, g) in pw_model::text::graphemes(&seg.text).into_iter().enumerate() {
-                        out.from.push((out.text.len(), seg.at + i));
+                        let at = out.text.len();
+                        out.from.push((at, seg.at + i));
                         out.text.extend(g.chars().filter(|c| !matches!(*c, '\n' | yk::OBJECT)));
+                        // A combining mark right after a footnote number or a formula gets its own cell, and
+                        // is not put on the character before the number
+                        if i == 0 && !pw_model::text::is_boundary(&out.text, at) {
+                            out.text.insert(at, '\u{3000}');
+                        }
                     }
                 }
             }
@@ -459,8 +465,21 @@ impl GridFonts {
 mod tests {
     use super::*;
 
-    /// Long readings next to each other do not overlap. Without furigana on the neighbor, a reading extends
-    /// up to half a cell.
+    /// Long readings next to each other do not overlap. If the neighbour has no ruby, they stick out by up to
+    /// half a cell.
+    /// A combining mark right after a footnote number or a formula is not put on the character before the
+    /// number or on the formula.
+    #[test]
+    fn a_mark_after_a_note_has_its_own_cell() {
+        for (src, want) in [("前<footnote>注</footnote>", "前\u{3000}\u{3099}後"), ("前$x$", "前x\u{3000}\u{3099}後")] {
+            let (text, marks) = pw_model::read_source(src);
+            let b = pw_model::Block::new(pw_model::BlockId::new("a").unwrap(), pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), &format!("{text}\u{3099}後")).with_marks(marks);
+            let g = GridText::of(&b);
+            assert_eq!(g.text, want);
+            assert_eq!(g.offset(g.text.find('\u{3000}').unwrap()), 2);
+        }
+    }
+
     #[test]
     fn long_readings_of_neighbours_do_not_overlap() {
         let mut m = Document::new();
