@@ -15,11 +15,11 @@ use postword::clients::{Panel, Status, def};
 use postword::proof_kinds::{Kind, Own};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
-use pw_core::proofread::{CHECKS, HOWS, Sample, Steps, guide};
+use pw_core::proofread::{CHECKS, HOWS, LARGE_CHARS, Sample, Steps, guide};
 use pw_core::{AiPolicy, CommandId, DeleteGuard, Edit, EditKind, ids};
 use pw_i18n::tr;
 use pw_mcp::ListenState;
-use pw_model::{Document, Position, Selection};
+use pw_model::{BlockAttrs, BlockKind, Document, IdGen, Position, Selection};
 
 struct Test {
     h: Harness<'static, App>,
@@ -823,4 +823,89 @@ fn a_field_reached_by_tab_is_shown() {
     }
     let after = field(&t, "proof-steps-how").top();
     assert!(before > 330.0 && after < 330.0, "{before} {after}");
+}
+
+/// Divides a text of `chars` characters into paragraphs of ordinary length.
+fn text(chars: usize) -> Vec<String> {
+    (0..chars).step_by(500).map(|i| "あ".repeat(500.min(chars - i))).collect()
+}
+
+/// Two chapters with text, and a chapter with only a heading (`last`). `chars` is the total of the text to
+/// proofread.
+fn book(chars: usize, last: &str) -> Document {
+    let heads = ["第一章 春", "第二章 夏", last];
+    let taken = heads.iter().map(|h| h.chars().count()).sum::<usize>() + 200;
+    let kinds = [BlockKind::Paragraph, BlockKind::Heading(1)];
+    let (a, b) = ("あ".repeat(200), text(chars - taken));
+    let mut lines = vec![(1, heads[0]), (0, &a), (1, heads[1])];
+    lines.extend(b.iter().map(|s| (0, s.as_str())));
+    lines.extend([(1, heads[2]), (0, "")]);
+    let mut make = Document::with_id_gen(IdGen::fixed(3));
+    let blocks = lines.iter().map(|(k, s)| make.new_block(BlockAttrs::new(kinds[*k]), s)).collect();
+    Document::from_blocks(blocks, IdGen::fixed(4)).unwrap()
+}
+
+/// In a large document, asks whether only this chapter or the whole document.
+#[test]
+fn a_large_document_asks_what_to_proofread() {
+    // One character below the limit it does not ask
+    let mut t = start(book(LARGE_CHARS - 1, ""), "ja", Status::Registered, None);
+    t.run(ids::PROOFREAD);
+    assert!(t.dialog("proof-pick-title") && !t.dialog("proof-choose"));
+    // It does not ask in a document without headings either
+    let mut t = start(common::paragraphs(&text(LARGE_CHARS).iter().map(String::as_str).collect::<Vec<_>>()), "ja", Status::Registered, None);
+    t.run(ids::PROOFREAD);
+    assert!(t.dialog("proof-pick-title") && !t.dialog("proof-choose"));
+
+    let mut t = start(book(LARGE_CHARS, "第三章 秋"), "ja", Status::Registered, None);
+    t.click("tab-review");
+    assert!(t.h.query_by_label("範囲: 押して選ぶ").is_some());
+    // After cancelling, nothing remains
+    t.run(ids::PROOFREAD);
+    assert!(t.dialog("proof-choose") && !t.dialog("proof-pick-title"));
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(4);
+    assert!(!t.dialog("proof-choose") && !t.dialog("proof-pick-title") && t.opened.borrow().is_empty());
+    // Enter chooses only this chapter
+    t.select((1, 3), (1, 3));
+    t.run(ids::PROOFREAD);
+    assert!(t.sees_part("この章だけ、第一章 春、約 200 字") && t.sees_part("文書全体、約 20,000 字") && t.sees("proof-choose-chapter-note"));
+    t.h.key_press(Key::Enter);
+    t.h.run_steps(4);
+    t.click("proof-open-claude");
+    assert!(t.sees_part("「第一章 春」。") && t.prompts()[0].contains("doc-1-s1"), "{:?}", t.prompts());
+    // When the whole document is asked for from the card, it does not ask again
+    t.click("proof-ask-all");
+    assert!(!t.dialog("proof-choose") && t.sees_part("文書全体。") && !t.prompts()[1].contains("doc-1-s"));
+    // The down arrow goes to the whole document
+    t.run(ids::PROOFREAD);
+    t.h.key_press(Key::ArrowDown);
+    t.h.run_steps(3);
+    t.h.key_press(Key::Enter);
+    t.h.run_steps(4);
+    assert!(!t.dialog("proof-choose") && t.prompts().len() == 3 && !t.prompts()[2].contains("doc-1-s"), "{:?}", t.prompts());
+    // If text is selected, it does not ask
+    t.select((1, 0), (1, 5));
+    t.run(ids::PROOFREAD);
+    assert!(!t.dialog("proof-choose") && t.sees_part("選んだ所 5 字。"));
+    // When started after deciding in "How to proofread", it does not ask either
+    t.select((1, 0), (1, 0));
+    t.click("cmd-review-proofread_options");
+    t.click("proof-range-all");
+    t.click("proof-start");
+    assert!(!t.dialog("proof-choose") && t.prompts().len() == 5);
+}
+
+/// A chapter without text to proofread cannot be chosen, and it does not silently become the whole document.
+#[test]
+fn an_empty_chapter_cannot_be_chosen() {
+    let mut t = start(book(LARGE_CHARS, ""), "ja", Status::Registered, None);
+    let last = t.h.state().session().doc().blocks().len() - 1;
+    t.select((last, 0), (last, 0));
+    t.run(ids::PROOFREAD);
+    assert!(t.sees_part("この章だけ、（題のない見出し）、0 字") && t.sees("proof-choose-chapter-empty"));
+    t.h.key_press(Key::Enter);
+    t.h.run_steps(4);
+    t.click("proof-open-claude");
+    assert!(t.sees_part("文書全体。"));
 }

@@ -1204,6 +1204,58 @@ pub fn menu_button(ui: &mut Ui, text: &str) -> Response {
     resp
 }
 
+/// A large choice that starts as soon as it is pressed.
+pub struct Choice<'a> {
+    pub enabled: bool,
+    pub title: &'a str,
+    /// The name of the thing to choose, shown under the title (not shown if empty). If it does not fit on one
+    /// line, its end becomes "…".
+    pub name: &'a str,
+    /// A short text shown at the top right.
+    pub tail: &'a str,
+    pub note: &'a str,
+}
+
+impl Choice<'_> {
+    /// `framed` is the look of the one that starts with Enter.
+    pub fn show(&self, ui: &mut Ui, framed: bool) -> Response {
+        let framed = framed && self.enabled;
+        let (ink, soft) = if self.enabled { (theme::INK, theme::INK_SOFT) } else { (theme::DISABLED, theme::DISABLED) };
+        let body = || egui::FontId::proportional(14.0);
+        // Puts the sign for going on at the right end
+        let room = ui.available_width() - 32.0 - 28.0;
+        let p = ui.painter().clone();
+        let tail = p.layout_no_wrap(self.tail.into(), body(), ink);
+        let title = p.layout(self.title.into(), theme::bold(14.0), ink, room - tail.size().x - 12.0);
+        let name = (!self.name.is_empty()).then(|| {
+            let mut job = egui::text::LayoutJob::simple_singleline(self.name.into(), body(), ink);
+            job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+            p.layout_job(job)
+        });
+        let note = p.layout(self.note.into(), egui::FontId::proportional(13.0), soft, room);
+        let lines: Vec<_> = [Some(title), name, Some(note)].into_iter().flatten().collect();
+        let height = 24.0 + lines.iter().map(|g| g.size().y).sum::<f32>() + 4.0 * (lines.len() - 1) as f32;
+        let sense = if self.enabled { Sense::click() } else { Sense::hover() };
+        let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), height), sense);
+        let label = [self.title, self.name, self.tail].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(pw_i18n::t!("list-separator").as_str());
+        resp.widget_info(|| WidgetInfo::labeled(Role::Button, self.enabled, label.as_str()));
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(self.note));
+        let edge = if framed { Stroke::new(2.0, theme::AI_BLUE) } else { Stroke::new(1.0, if self.enabled { theme::RULE_STRONG } else { theme::RULE }) };
+        let fill = if framed || (self.enabled && resp.hovered()) { theme::AI_TINT } else { theme::PAPER };
+        p.rect(rect, CornerRadius::same(8), fill, edge, StrokeKind::Inside);
+        let at = rect.min + vec2(16.0, 12.0);
+        p.galley(pos2(rect.right() - 44.0 - tail.size().x, at.y), tail, ink);
+        let mut y = at.y;
+        for (i, g) in lines.iter().enumerate() {
+            p.galley(pos2(at.x, y), g.clone(), if i + 1 == lines.len() { soft } else { ink });
+            y += g.size().y + 4.0;
+        }
+        let c = pos2(rect.right() - 22.0, rect.center().y);
+        p.line(vec![c + vec2(-3.0, -5.0), c + vec2(2.0, 0.0), c + vec2(-3.0, 5.0)], Stroke::new(1.6, soft));
+        if self.enabled { resp.on_hover_cursor(egui::CursorIcon::PointingHand) } else { resp }
+    }
+}
+
 /// One item of a menu. `hint` is the pale text on the right. `danger` is an action that deletes.
 pub fn menu_item(ui: &mut Ui, enabled: bool, danger: bool, text: &str, hint: &str) -> bool {
     let sense = if enabled { Sense::click() } else { Sense::hover() };

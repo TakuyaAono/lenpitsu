@@ -50,7 +50,7 @@ pub struct ProofRange {
     /// The description of "Ask AI to proofread". The usual one if empty.
     pub tip: String,
     /// The longest text that may appear (its width is reserved).
-    pub widest: [String; 2],
+    pub widest: [String; 3],
 }
 
 /// One button of the ribbon.

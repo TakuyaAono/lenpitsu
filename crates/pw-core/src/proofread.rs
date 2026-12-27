@@ -338,6 +338,46 @@ pub struct Scope {
     pub blocks: Vec<BlockId>,
 }
 
+/// From this number of characters, asks whether the whole document or only the chapter with the cursor.
+pub const LARGE_CHARS: usize = 20_000;
+
+/// A chapter as a range for proofreading. Unlike [`Scope::section`], small headings do not divide it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Chapter {
+    /// The text of the heading of the chapter. `None` if it is before the first heading.
+    pub name: Option<String>,
+    /// Empty if there is no text to proofread.
+    pub scope: Scope,
+}
+
+impl Chapter {
+    /// The chapter that contains `at`. `None` if there are no headings.
+    ///
+    /// Divides at the highest level of heading that splits the document into two or more (if the only large
+    /// heading is the title, at the medium ones). A chapter of `max` characters or more is divided again at
+    /// the next lower level of heading in it, if there is one.
+    pub fn at(doc: &Document, at: &BlockId, max: usize) -> Option<Self> {
+        let blocks = doc.blocks();
+        let here = doc.index_of(at)?;
+        let heads: Vec<(usize, u8)> = blocks.iter().enumerate().filter_map(|(i, b)| if let BlockKind::Heading(n) = b.kind() { Some((i, n)) } else { None }).collect();
+        let mut levels: Vec<u8> = heads.iter().map(|h| h.1).collect();
+        levels.sort_unstable();
+        let mut level = *levels.get(1).or(levels.first())?;
+        loop {
+            let cuts = || heads.iter().filter(|h| h.1 <= level).map(|h| h.0);
+            let start = cuts().take_while(|i| *i <= here).last();
+            let first = start.unwrap_or(0);
+            let end = cuts().find(|i| *i > here).unwrap_or(blocks.len());
+            let scope = Scope::of(&blocks[first..end]);
+            let below = heads.iter().filter(|h| (first..end).contains(&h.0) && h.1 > level).map(|h| h.1).min();
+            match below {
+                Some(n) if scope.chars(doc) >= max => level = n,
+                _ => return Some(Self { name: start.map(|i| blocks[i].text().trim().to_string()), scope }),
+            }
+        }
+    }
+}
+
 fn can_ask(b: &Block) -> bool {
     !b.attrs.protected && b.picture().is_none() && b.display_math().is_none() && !b.text().trim().is_empty()
 }
@@ -370,6 +410,11 @@ impl Scope {
         let top = level(&blocks[i]);
         let z = blocks[i + 1..].iter().position(|b| level(b).is_some_and(|n| Some(n) <= top)).map_or(blocks.len(), |n| i + 1 + n);
         Some(Self::of(&blocks[i..z]))
+    }
+
+    /// Number of characters asked about.
+    pub fn chars(&self, doc: &Document) -> usize {
+        self.blocks.iter().filter_map(|id| doc.block(id)).map(|b| chars_in(b, 0..b.len())).sum()
     }
 
     /// Whether the document has any text to proofread.
@@ -824,5 +869,46 @@ mod tests {
         let ops = vec![d.insert_text_op(&id, 0, "あ", &[])];
         d.apply(pw_model::Transaction { ops, ..pw_model::Transaction::user() }).unwrap();
         assert!(p.pieces(&d).is_none());
+    }
+
+    /// How chapters are divided. Lists the digits of the heading levels and the numbers of characters of the
+    /// text (`-` is only a heading), and looks at the name and the range of paragraphs at paragraph `at`.
+    #[test]
+    fn chapters() {
+        let chapter = |lines: &[(u8, &str)], at: usize, max: usize| {
+            let kind = |n: u8| if n == 0 { BlockKind::Paragraph } else { BlockKind::Heading(n) };
+            let d = doc(&lines.iter().map(|(n, s)| (kind(*n), *s)).collect::<Vec<_>>());
+            Chapter::at(&d, &d.blocks()[at].id, max).map(|c| {
+                let i = |id: &BlockId| d.index_of(id).unwrap();
+                (c.name, c.scope.blocks.first().map(i), c.scope.blocks.last().map(i))
+            })
+        };
+        let named = |n: &str, a, z| Some((Some(n.to_string()), Some(a), Some(z)));
+        const BIG: usize = 1000;
+        // An ordinary book. Small headings do not divide it. The line of the heading, and the last chapter
+        let book = [(0, "前"), (1, "一"), (0, "本文"), (1, "二"), (0, "本文"), (2, "小"), (0, "本文"), (1, "終"), (0, "本文")];
+        for at in 3..=6 {
+            assert_eq!(chapter(&book, at, BIG), named("二", 3, 6), "{at}");
+        }
+        assert_eq!(chapter(&book, 8, BIG), named("終", 7, 8));
+        assert_eq!(chapter(&book, 0, BIG), Some((None, Some(0), Some(0))));
+        // The only large heading is the title. Right after the title is the chapter of the title
+        let titled = [(1, "題"), (0, "前書き"), (2, "春"), (0, "本文"), (3, "四月"), (0, "本文"), (2, "夏"), (0, "本文")];
+        assert_eq!(chapter(&titled, 5, BIG), named("春", 2, 5));
+        assert_eq!(chapter(&titled, 1, BIG), named("題", 0, 1));
+        // A part that is too large is divided at its chapters. If there is no lower level, it stays large
+        let long = "あ".repeat(30);
+        let parts = [(1, "一部"), (0, "扉"), (2, "一章"), (0, &*long), (2, "二章"), (0, &*long), (1, "二部"), (0, &*long)];
+        assert_eq!(chapter(&parts, 3, 50), named("一章", 2, 3));
+        assert_eq!(chapter(&parts, 1, 50), named("一部", 0, 1));
+        assert_eq!(chapter(&parts, 3, BIG), named("一部", 0, 5));
+        assert_eq!(chapter(&parts, 7, 20), named("二部", 6, 7));
+        // One heading
+        let one = [(0, "前"), (2, "ただ 1 つ"), (0, "後ろ")];
+        assert_eq!(chapter(&one, 2, BIG), named("ただ 1 つ", 1, 2));
+        assert_eq!(chapter(&one, 0, BIG), Some((None, Some(0), Some(0))));
+        assert_eq!(chapter(&[(0, "あ")], 0, BIG), None);
+        // A heading without a title, and no text to proofread either
+        assert_eq!(chapter(&[(1, ""), (0, ""), (1, "次"), (0, "あ")], 1, BIG), Some((Some(String::new()), None, None)));
     }
 }

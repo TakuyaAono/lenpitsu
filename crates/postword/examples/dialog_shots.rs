@@ -1771,8 +1771,8 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     use postword::clients::{Panel, Status, def};
     use pw_core::ids;
     use pw_i18n::tr;
-    let start = |claude: Status, opens: bool, size: Option<Vec2>| {
-        let mut a = App::new(sample_document(), None);
+    let start_with = |doc: pw_model::Document, claude: Status, opens: bool, size: Option<Vec2>| {
+        let mut a = App::new(doc, None);
         a.set_autosave_root(None);
         a.set_link_opener(Box::new(move |_| if opens { Ok(()) } else { Err(std::io::ErrorKind::NotFound.into()) }));
         let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
@@ -1784,6 +1784,7 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.run_steps(3);
         h
     };
+    let start = |claude, opens, size| start_with(sample_document(), claude, opens, size);
     let run = |h: &mut Harness<'static, App>, id| {
         let ctx = h.ctx.clone();
         h.state_mut().run(id, &ctx);
@@ -1792,6 +1793,32 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     let click = |h: &mut Harness<'static, App>, key: &str| {
         h.query_all_by_label(&tr(key)).last().unwrap().click_accesskit();
         h.run_steps(5);
+    };
+    // A large document (the last chapter has no text)
+    let book = || {
+        use pw_model::{BlockAttrs, BlockKind, Document, IdGen};
+        let heads = match lang {
+            "ja" => ["第一章 図書館の一年", "第二章 本を選ぶ", "第三章 夏休み"],
+            "en" => ["Chapter 1: A year at the library, from the first day of spring to the last day of winter", "Chapter 2: Choosing books", "Chapter 3: Summer holidays"],
+            _ => ["第一章 图书馆的一年", "第二章 选书", "第三章 暑假"],
+        };
+        let line = match lang {
+            "ja" => "夏休みになると、子どもたちが朝から並びます。冷房のきいた部屋で、好きな本を読みます。",
+            "en" => "When the summer holidays begin, children line up from the morning. ",
+            _ => "一到暑假，孩子们从早上就排起了队。大家在凉爽的房间里读喜欢的书。",
+        };
+        let para = line.repeat(400 / line.chars().count());
+        let mut make = Document::with_id_gen(IdGen::fixed(3));
+        let mut blocks = Vec::new();
+        for (i, head) in heads.into_iter().enumerate() {
+            let head = if i == 2 { "" } else { head };
+            blocks.push(make.new_block(BlockAttrs::new(BlockKind::Heading(1)), head));
+            for _ in 0..[16, 60, 0][i] {
+                blocks.push(make.new_block(BlockAttrs::new(BlockKind::Paragraph), &para));
+            }
+        }
+        blocks.push(make.new_block(BlockAttrs::new(BlockKind::Paragraph), ""));
+        Document::from_blocks(blocks, IdGen::fixed(4)).unwrap()
     };
     let small = Some(Vec2::new(640.0, 400.0));
     for (name, size) in [("", None), ("-small", small)] {
@@ -1805,6 +1832,20 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
             h.run_steps(3);
             shot(&mut h, what);
         }
+        let mut h = start_with(book(), Status::Registered, true, size);
+        click(&mut h, "tab-review");
+        shot(&mut h, "large");
+        run(&mut h, ids::PROOFREAD);
+        shot(&mut h, "choose");
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        click(&mut h, "proof-open-claude");
+        shot(&mut h, "sent-chapter");
+        let doc = h.state().session().doc().clone();
+        let at = pw_model::Selection::caret(pw_model::Position::new(doc.blocks().last().unwrap().id.clone(), 0));
+        h.state_mut().canvas_mut().set_selection(&doc, at);
+        run(&mut h, ids::PROOFREAD);
+        shot(&mut h, "choose-empty");
         let mut h = start(Status::Registered, true, size);
         run(&mut h, ids::PROOFREAD);
         shot(&mut h, "pick");
