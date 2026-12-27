@@ -2122,6 +2122,8 @@ fn main() {
             }
             if only.is_none() || only.as_deref() == Some("proofread") {
                 proofread_shots(&dir, lang, scale, suffix);
+            }
+            if only.is_none() || only.as_deref() == Some("chatgpt") {
                 chatgpt_shots(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("footnote") {
