@@ -74,15 +74,15 @@ fn process_alive(_pid: u32, _written: u64) -> bool {
     false
 }
 
-/// Looks under `root` for autosaves left by processes that are not running (newest first).
-pub fn find(root: &Path, own_pid: u32) -> Vec<Recoverable> {
+/// Looks under `root` for autosaved files left by processes that are no longer running (newest first).
+///
+/// The process may have the same number as a Lenpitsu that crashed earlier, so files are not left out by the
+/// number alone (those written by this process count as running).
+pub fn find(root: &Path) -> Vec<Recoverable> {
     let mut out = Vec::new();
     let Ok(dirs) = std::fs::read_dir(root) else { return out };
     for d in dirs.flatten() {
         let Some(pid) = d.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
-        if pid == own_pid {
-            continue;
-        }
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
         let files: Vec<_> = files.flatten().collect();
         let time = |f: &std::fs::DirEntry| {
@@ -146,7 +146,7 @@ impl App {
     /// found.
     pub fn find_recoverable(&mut self) -> usize {
         self.recoverable = match &self.autosave_root {
-            Some(root) => find(root, std::process::id()),
+            Some(root) => find(root),
             None => Vec::new(),
         };
         self.recoverable.len()
@@ -194,13 +194,16 @@ impl App {
         // Keep it marked as having unsaved changes until it is saved
         self.saved_rev = u64::MAX;
         // From now on, autosave goes to the folder of this process
-        let copied = self.autosave_now().is_some();
+        let copied = self.autosave_now();
         self.recoverable.remove(i);
         self.title_changed = true;
-        if copied {
+        if let Some(now) = copied {
             self.autosaved_rev = self.session.doc().rev();
             self.autosaved_format = self.format();
-            remove(&r);
+            // If a process with the same number left it, it is the same as the place just written to
+            if now != r.file {
+                remove(&r);
+            }
             self.notify(t!("recover-done", name = r.name()));
         } else {
             // Until a new copy can be written, do not delete the only copy (it is reported again at the next
@@ -360,7 +363,7 @@ mod tests {
             std::fs::write(d.join("a.epub"), b"x").unwrap();
         }
         std::fs::write(root.join("4000000001").join("a.path"), Path::new("文書").join("原稿.epub").to_str().unwrap()).unwrap();
-        let found = find(&root, own);
+        let found = find(&root);
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].name(), "原稿.epub");
         remove(&found[0]);
@@ -378,13 +381,13 @@ mod tests {
         let d = root.join(std::process::id().to_string());
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("a.epub"), b"x").unwrap();
-        assert_eq!(find(&root, 1), [], "書いたのは、いま動いているプロセス");
+        assert_eq!(find(&root), [], "書いたのは、いま動いているプロセス");
         let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
         std::fs::File::options().write(true).open(d.join("a.epub")).unwrap().set_modified(old).unwrap();
-        assert_eq!(find(&root, 1).len(), 1);
+        assert_eq!(find(&root).len(), 1);
         let empty = root.join("4000000001");
         std::fs::create_dir_all(&empty).unwrap();
-        find(&root, 1);
+        find(&root);
         assert!(!empty.exists());
         let _ = std::fs::remove_dir_all(&root);
     }

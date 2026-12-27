@@ -535,6 +535,7 @@ file-saved-pages = { " " }({ $count ->
    *[other] { $count } author-layout pages
 })
 file-saved-reflow-only = { " " }(reflowable only)
+file-saved-layout-failed = { " " }(reflowable only, because the pages could not be laid out. Everything in the document is saved)
 file-exported = Written out: { $path }
 file-export-failed = Cannot write out: { $error }
 file-export-onto-self = Cannot write out over the file this document is saved in. Choose another name
@@ -839,6 +840,8 @@ loss-metadata = Information such as the publisher and dates
 loss-vertical = Vertical writing (it becomes horizontal)
 loss-chapters = Chapters that are not text
 loss-links = Links to places inside the document
+loss-newer = Things made by a newer version of Lenpitsu that this version cannot read
+loss-settings = Settings that could not be read (paper, protection, AI permission and so on)
 
 # Tables
 
@@ -1209,6 +1212,7 @@ footnote-placeholder = Write the footnote
 footnote-ok = Done
 footnote-remove = Remove footnote
 footnote-removed = Footnote removed. Press Ctrl+Z to undo
+cut-failed = Nothing was cut, because the clipboard is in use. Wait a moment and try again
 footnote-place-changed = The paragraph changed while you were writing. Check where the footnote will go.
 footnote-need-text = Place the cursor in text.
 footnote-in-proposal = (footnote: { $text })

@@ -42,9 +42,9 @@ pub struct Losses {
 }
 
 /// Names of the kinds of things that would be lost.
-const LOSS_KEYS: [&str; 12] =
+const LOSS_KEYS: [&str; 14] =
     ["loss-image", "loss-math", "loss-aside", "loss-rule", "loss-text", "loss-format",
-     "loss-style", "loss-media", "loss-metadata", "loss-vertical", "loss-chapters", "loss-links"];
+     "loss-style", "loss-media", "loss-metadata", "loss-vertical", "loss-chapters", "loss-links", "loss-newer", "loss-settings"];
 
 impl Losses {
     pub(super) fn new(file: &Path, notes: &pw_export::ReadNotes) -> Option<Self> {
@@ -65,8 +65,9 @@ impl Losses {
             P::Vertical => 9,
             P::Chapters => 10,
             P::Links => 11,
+            P::Newer => 12,
         });
-        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).chain(package).collect();
+        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).chain(notes.settings_lost.then_some(13)).chain(package).collect();
         kinds.sort_unstable();
         kinds.dedup();
         (!kinds.is_empty()).then(|| Self { file: file.to_path_buf(), kinds })
@@ -242,10 +243,24 @@ pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp)?;
-        f.write_all(bytes)?;
-        f.sync_all()?;
+        let done = f.write_all(bytes).and_then(|()| f.sync_all());
+        drop(f);
+        // Do not leave a partly written file (such as when there is not enough space)
+        done.inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
     }
-    std::fs::rename(&tmp, path).inspect_err(|_| {
+    // The file cannot be replaced while an antivirus or sync program is reading it. Wait a little and try
+    // again
+    let mut done = std::fs::rename(&tmp, path);
+    for _ in 0..10 {
+        if done.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        done = std::fs::rename(&tmp, path);
+    }
+    done.inspect_err(|_| {
         let _ = std::fs::remove_file(&tmp);
     })
 }
@@ -401,8 +416,9 @@ impl App {
                 self.layout_cache = l.layout;
                 // Keep the form of the opened file. If it has only a reflowable version, keep it reflowable
                 // even if another tool made it (a fixed version is added only when the user switches to fixed
-                // and saves)
-                self.reflow_only = !l.has_fixed;
+                // and saves) A file that has only a reflowable version because its pages could not be laid
+                // out goes back to its former form
+                self.reflow_only = !l.has_fixed && !l.manifest.as_ref().is_some_and(|m| m.layout_failed);
                 // Automatic approval applies only to files known to have been given it on this PC.
                 // Permissions that restrict are taken as they are
                 let untrusted = policy == Some(AiPolicy::Auto) && !self.is_trusted(&self.session.doc().meta.identifier, path);
@@ -572,6 +588,8 @@ impl App {
                 self.title_changed = true;
                 let pages = if self.reflow_only {
                     t!("file-saved-reflow-only")
+                } else if self.layout_cache.failed() {
+                    t!("file-saved-layout-failed")
                 } else {
                     self.layout_cache.pages().map(|n| t!("file-saved-pages", count = n)).unwrap_or_default()
                 };

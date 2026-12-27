@@ -1188,3 +1188,51 @@ fn keys_win_over_the_rest_of_the_wheel() {
         assert!(seen(&h), "{i}: {:?}", h.state().canvas().caret_rect());
     }
 }
+
+/// Even with the same process number as a Lenpitsu that crashed, the document it left is found and can be
+/// recovered, and the copy is not deleted either.
+#[test]
+fn recovers_files_left_under_the_same_process_number() {
+    let root = std::env::temp_dir().join(format!("lenpitsu-same-pid-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    text(&mut h, "書きかけ");
+    let file = h.state_mut().autosave_now().unwrap();
+    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
+    std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+    drop(h);
+    let mut h = harness();
+    h.state_mut().set_autosave_root(Some(root.clone()));
+    assert_eq!(h.state_mut().find_recoverable(), 1);
+    h.state_mut().recover(0).unwrap();
+    assert_eq!(h.state().session().doc().plain_text(), "書きかけ");
+    assert!(file.exists(), "復元したあとの、ただ 1 つの写し");
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// Saves after waiting, even if another app holds the file for a short time.
+#[cfg(windows)]
+#[test]
+fn saves_after_waiting_for_a_busy_file() {
+    use std::os::windows::fs::OpenOptionsExt;
+    let dir = std::env::temp_dir().join(format!("lenpitsu-busy-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("文書.epub");
+    std::fs::write(&path, b"old").unwrap();
+    let held = std::fs::File::options().read(true).share_mode(1).open(&path).unwrap();
+    let mut h = harness();
+    h.state_mut().set_autosave_root(None);
+    text(&mut h, "新しい文");
+    assert!(h.state_mut().save_to(&path).is_err(), "つかんだままなら、置き換えられない");
+    assert_eq!(std::fs::read(&path).unwrap(), b"old");
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1, "途中のファイルを残さない");
+    let t = std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(150));
+        drop(held);
+    });
+    h.state_mut().save_to(&path).unwrap();
+    t.join().unwrap();
+    assert_eq!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().doc.plain_text(), "新しい文");
+    let _ = std::fs::remove_dir_all(&dir);
+}

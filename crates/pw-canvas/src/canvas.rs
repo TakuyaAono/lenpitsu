@@ -312,6 +312,8 @@ pub struct CanvasOutput {
     pub open: Option<OpenObject>,
     /// A footnote number was removed with Backspace or Delete.
     pub note_removed: bool,
+    /// It was not cut, because it could not be put on the clipboard.
+    pub cut_failed: bool,
     /// Insert and overwrite were switched with the Insert key.
     pub overwrite_key: bool,
     /// An image was pasted (the pixels of the copied image).
@@ -1289,8 +1291,9 @@ impl Canvas {
                 }
                 egui::Event::Cut => {
                     if self.has_selection(session.doc()) {
-                        self.copy(ui.ctx(), session.doc());
-                        if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
+                        if !self.copy(ui.ctx(), session.doc()) {
+                            out.cut_failed = true;
+                        } else if let Ok(s) = edit::backspace(session, &self.sel, now_ms) {
                             self.after_edit(s);
                             changed = true;
                         }
@@ -1514,8 +1517,9 @@ impl Canvas {
         self.hold_caret = on;
     }
 
-    /// Copies the selection (pasting within Lenpitsu keeps marks, math and furigana).
-    pub fn copy(&mut self, ctx: &egui::Context, doc: &Document) {
+    /// Copies the selection (pasting it inside Lenpitsu also brings formatting, math and furigana).
+    /// False if it cannot be put on the clipboard (so that cutting does not remove what was not copied).
+    pub fn copy(&mut self, ctx: &egui::Context, doc: &Document) -> bool {
         let blocks = edit::copy_blocks(doc, &self.sel);
         let mut t = edit::selected_text(doc, &self.sel);
         if t.is_empty() {
@@ -1526,10 +1530,17 @@ impl Canvas {
         if t.is_empty() && blocks.iter().any(|b| !b.is_blank()) {
             t = " ".into();
         }
-        if !self.clip.is_some_and(|c| (c.write)(&t, &blocks)) {
-            ctx.copy_text(t.clone());
+        let done = match self.clip {
+            Some(c) => (c.write)(&t, &blocks),
+            None => {
+                ctx.copy_text(t.clone());
+                true
+            }
+        };
+        if done {
+            self.copied = Some((t, blocks));
         }
-        self.copied = Some((t, blocks));
+        done
     }
 
     /// Takes out and puts back what was copied (when the document is replaced).

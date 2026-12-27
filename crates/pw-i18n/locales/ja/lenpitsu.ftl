@@ -500,6 +500,7 @@ file-open-failed = 開けません: { $error }
 file-saved = 保存しました: { $path }{ $pages }
 file-saved-pages = （筆者レイアウト { $count } ページ）
 file-saved-reflow-only = （リフロー版だけ）
+file-saved-layout-failed = （ページを組めなかったので、リフロー版だけを保存しました。文書の中身はすべて入っています）
 file-exported = 書き出しました: { $path }
 file-export-failed = 書き出せません: { $error }
 file-export-onto-self = いまの文書の保存先には書き出せません。別の名前を付けてください
@@ -776,6 +777,8 @@ loss-metadata = 出版社や日付などの情報
 loss-vertical = 縦書き（横書きになります）
 loss-chapters = 文章ではない章
 loss-links = 文書の中へのリンク
+loss-newer = 新しい版の連筆で作ったもの（この版では読めないもの）
+loss-settings = 読めなかった設定（用紙、保護、AI の権限など）
 
 # Tables
 
@@ -1098,6 +1101,7 @@ footnote-placeholder = 脚注の文を書く
 footnote-ok = 決定
 footnote-remove = 脚注を消す
 footnote-removed = 脚注を消しました。Ctrl+Z で戻せます
+cut-failed = クリップボードを使えないため、切り取りませんでした。少し待って、もう一度お試しください
 footnote-place-changed = 書いている間に段落が変わりました。脚注を付ける所を確かめてください。
 footnote-need-text = 文字の所にカーソルを置いてください。
 footnote-in-proposal = （脚注: { $text }）

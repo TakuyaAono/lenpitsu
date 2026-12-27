@@ -811,6 +811,9 @@ impl App {
                 if let Some(p) = out.pasted {
                     self.table_pasted(p);
                 }
+                if out.cut_failed {
+                    self.warn(t!("cut-failed"));
+                }
                 if out.note_removed {
                     self.notify(t!("footnote-removed"));
                 }
@@ -1227,7 +1230,10 @@ impl App {
                 return;
             }
             ids::CUT => {
-                self.canvas.copy(ctx, self.session.doc());
+                if !self.canvas.copy(ctx, self.session.doc()) {
+                    self.warn(t!("cut-failed"));
+                    return;
+                }
                 edit::backspace(&mut self.session, &sel, now)
             }
             ids::PASTE => {

@@ -24,7 +24,10 @@ use sha2::{Digest, Sha256};
 
 use crate::flow::{self, ReadNotes};
 
-/// Version of the file format this application writes.
+/// The version of the format of the files this app saves.
+///
+/// Raise it when adding something that earlier versions would drop when reading (new kinds of paragraphs,
+/// marks and so on). A file with a larger number is confirmed before it is overwritten.
 pub const FORMAT_VERSION: u32 = 1;
 const FLOW_OPF: &str = "flow/package.xml";
 const LAYOUT_OPF: &str = "layout/package.opf";
@@ -82,6 +85,10 @@ pub struct AppManifest {
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
+    /// The pages could not be laid out, so only the reflowable version was written (not the form the user
+    /// chose).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub layout_failed: bool,
 }
 
 /// Record of paper and margins. All lengths are in units of 0.1mm.
@@ -194,6 +201,10 @@ pub struct LayoutCache {
     builds: usize,
     /// Fonts that were in the opened file (so that fonts not on this PC remain when saving again).
     carried: Vec<EmbeddedFont>,
+    /// The pages could not be laid out at the last save.
+    failed: bool,
+    #[cfg(test)]
+    break_layout: bool,
 }
 
 #[derive(Clone, Debug)]
@@ -216,6 +227,11 @@ impl LayoutCache {
     /// Names of the fonts that were in the opened file.
     pub fn carried_fonts(&self) -> Vec<String> {
         self.carried.iter().map(|f| f.family.clone()).collect()
+    }
+
+    /// Whether the pages could not be laid out at the last save (the text is saved as a reflowable version).
+    pub fn failed(&self) -> bool {
+        self.failed
     }
 
     /// Number of pages of the author's layout version laid out last.
@@ -406,6 +422,7 @@ fn inherit_layout<R: std::io::Read + std::io::Seek>(
         }),
         builds: 0,
         carried: Vec::new(),
+        ..LayoutCache::default()
     }
 }
 
@@ -543,6 +560,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
 
     // The author's layout version
     let mut layout_rootfile = None;
+    cache.failed = false;
     if !opts.reflow_only && !opts.draft {
         let fresh = cache
             .built
@@ -554,10 +572,21 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
                     && b.engine == crate::layout::engine_name(doc.mode)
             });
         if !fresh {
-            cache.built = Some(build_layout(doc, &title, &lang, &flow_hash, &fonts)?);
+            // Always save the text, even if the pages cannot be laid out (a font that cannot be read, a bug
+            // in the typesetting and so on)
+            #[cfg(test)]
+            let break_layout = cache.break_layout;
+            let build = || {
+                #[cfg(test)]
+                assert!(!break_layout, "試験のために失敗させる");
+                build_layout(doc, &title, &lang, &flow_hash, &fonts)
+            };
+            cache.built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).ok().and_then(Result::ok);
             cache.builds += 1;
+            cache.failed = cache.built.is_none();
         }
-        let built = cache.built.as_mut().expect("組んだ");
+    }
+    if let Some(built) = cache.built.as_mut().filter(|_| !opts.reflow_only && !opts.draft) {
         built.package.modified = modified.clone();
         for (path, data) in &built.files {
             w.add_file(path, data).map_err(|e| e.to_string())?;
@@ -585,6 +614,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         flow_hash,
         ai_policy: opts.ai_policy.clone(),
         reflow_only: opts.reflow_only,
+        layout_failed: cache.failed,
         title_from_file: Some(opts.title_from_file),
         page: doc.page.map(PageRecord::from),
         other_page: doc.other_page.map(PageRecord::from),
@@ -686,6 +716,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     }
     // Even with a record by Lenpitsu, other software may have added something
     notes.package = lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty(), manifest.as_ref());
+    if manifest.as_ref().is_some_and(|m| m.format_version > FORMAT_VERSION) {
+        notes.package.push(PackagePart::Newer);
+    }
     let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let mut layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
     let fonts = manifest.as_ref().map(|m| m.embedded_fonts.clone()).unwrap_or_default();
@@ -1120,6 +1153,51 @@ mod tests {
 
     /// Both versions use one file per picture, and data, width and description are the same after reopening.
     #[cfg(windows)]
+    /// The text can be saved even if the pages cannot be laid out. Once they can, it goes back to its former
+    /// form.
+    #[test]
+    fn the_manuscript_is_saved_even_if_the_layout_fails() {
+        let mut d = Document::new();
+        let id = d.blocks()[0].id.clone();
+        let op = d.insert_text_op(&id, 0, "本文", &[]);
+        d.apply(pw_model::Transaction { ops: vec![op], ..pw_model::Transaction::user() }).unwrap();
+        let opts = SaveOptions::default();
+        let mut cache = LayoutCache { break_layout: true, ..LayoutCache::default() };
+        let l = load(&save_with(&mut d, &opts, &mut cache).unwrap()).unwrap();
+        assert!(cache.failed() && cache.pages().is_none());
+        assert_eq!(l.doc.plain_text(), "本文");
+        let m = l.manifest.unwrap();
+        assert!(!l.has_fixed && m.layout_failed && !m.reflow_only);
+        cache.break_layout = false;
+        let l = load(&save_with(&mut d, &opts, &mut cache).unwrap()).unwrap();
+        assert!(l.has_fixed && !l.manifest.unwrap().layout_failed && !cache.failed());
+    }
+
+    /// It can be told that a file made by a newer Lenpitsu may contain things this version cannot read.
+    #[test]
+    fn files_from_newer_versions_are_noticed() {
+        let mut d = Document::new();
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let newer = |v: u32| {
+            let mut from = zip::ZipArchive::new(Cursor::new(&bytes)).unwrap();
+            let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
+            for i in 0..from.len() {
+                use std::io::{Read, Write};
+                let mut f = from.by_index(i).unwrap();
+                let mut data = Vec::new();
+                f.read_to_end(&mut data).unwrap();
+                if f.name().unwrap() == MANIFEST {
+                    data = String::from_utf8(data).unwrap().replace("\"format_version\": 1", &format!("\"format_version\": {v}")).into_bytes();
+                }
+                to.start_file(f.name().unwrap().to_string(), zip::write::SimpleFileOptions::default().compression_method(f.compression())).unwrap();
+                to.write_all(&data).unwrap();
+            }
+            load(&to.finish().unwrap().into_inner()).unwrap().notes.package
+        };
+        assert_eq!(newer(FORMAT_VERSION), []);
+        assert_eq!(newer(FORMAT_VERSION + 1), [PackagePart::Newer]);
+    }
+
     #[test]
     fn pictures_round_trip() {
         use crate::images::image_data;

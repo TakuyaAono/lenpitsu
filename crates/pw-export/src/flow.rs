@@ -590,6 +590,8 @@ pub enum PackagePart {
     Chapters,
     /// Links between chapters.
     Links,
+    /// Made by a newer Lenpitsu (it may contain things this version cannot read).
+    Newer,
 }
 
 /// The table being read.

@@ -500,6 +500,7 @@ file-open-failed = 无法打开：{ $error }
 file-saved = 已保存：{ $path }{ $pages }
 file-saved-pages = （作者版式 { $count } 页）
 file-saved-reflow-only = （仅流式版本）
+file-saved-layout-failed = （无法排版页面，因此仅保存了流式版本。文档内容已全部保存）
 file-exported = 已导出：{ $path }
 file-export-failed = 无法导出：{ $error }
 file-export-onto-self = 不能导出到当前文档所在的文件。请换一个名称
@@ -775,6 +776,8 @@ loss-metadata = 出版社、日期等信息
 loss-vertical = 竖排（将变为横排）
 loss-chapters = 非文字的章节
 loss-links = 指向文档内部的链接
+loss-newer = 由较新版本的 Lenpitsu 创建、此版本无法读取的内容
+loss-settings = 无法读取的设置（纸张、保护、AI 权限等）
 
 # Tables
 
@@ -1097,6 +1100,7 @@ footnote-placeholder = 输入脚注内容
 footnote-ok = 确定
 footnote-remove = 删除脚注
 footnote-removed = 脚注已删除。按 Ctrl+Z 可恢复
+cut-failed = 剪贴板正被占用，因此未剪切。请稍后再试
 footnote-place-changed = 编写期间段落已更改。请确认添加脚注的位置。
 footnote-need-text = 请将光标放在文字处。
 footnote-in-proposal = （脚注：{ $text }）
