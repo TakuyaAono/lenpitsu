@@ -35,7 +35,7 @@ It has been tried on few systems, all of them virtual environments with Ubuntu 2
 - Vertical writing on Japanese manuscript paper: you write on the grid, and can set the characters per line, lines per sheet and text size. Horizontal-in-vertical text is supported
 - Page breaks and footnotes
 - Find and replace
-- **Ask AI to proofread**: one button opens Claude Desktop with the request filled in, for the whole document or only the text you selected. Corrections arrive in a list with reasons, and you accept them one by one. You can read and change the instructions given to the AI
+- **Ask AI to proofread**: one button opens Claude Desktop with the request filled in, for the whole document or only the text you selected. You can also use ChatGPT (Plus or Pro; beta). Corrections arrive in a list with reasons, and you accept them one by one. You can read and change the instructions given to the AI, and choose a set for letters, fiction or papers, or one of your own
 - Version history: keep the current text as a version, then compare or go back later. The history stays on your PC
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
@@ -47,9 +47,9 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 ## What it does not do yet
 
 - Table of contents and columns
-- On Linux: downloading fonts from inside Lenpitsu (fonts installed on your system work), the notice of a new version, and connecting through the Claude Desktop extension or a URL (HTTP). Use "Connect" instead
+- On Linux: downloading fonts from inside Lenpitsu (fonts installed on your system work), proofreading with ChatGPT, the notice of a new version, and connecting through the Claude Desktop extension or a URL (HTTP). Use "Connect" instead
 - Changing the theme, color set or styles
-- Using the "Ask AI to proofread" button with an AI other than Claude Desktop (you can ask for proofreading from other AI apps)
+- Using the "Ask AI to proofread" button with an AI other than Claude Desktop and ChatGPT (beta) (you can ask for proofreading from other AI apps)
 - Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
 - Right-to-left languages. Documents in languages other than Japanese, Simplified Chinese and English are currently laid out by Japanese rules
@@ -83,12 +83,22 @@ Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Stu
 
 ## Network use and privacy
 
-- Lenpitsu itself goes online in two cases only. Your document is never sent
-  - When you choose to download a font
-  - When it starts, to check GitHub for a new version (Windows only, at most once a day). It sends only a request for the list of versions. You can turn this off under Lenpitsu updates in Settings
+- Lenpitsu itself goes online in three cases only
+  - When you choose to download a font. Your document is not sent
+  - When it starts, to check GitHub for a new version (Windows only, at most once a day). It sends only a request for the list of versions, never your document. You can turn this off under Lenpitsu updates in Settings
+  - When you choose ChatGPT for Ask AI to proofread, and when you sign in, sign out or load the list of models in Settings (Windows only; see Proofreading with ChatGPT below)
 - It accepts connections from AI apps on the same PC only
 - **What an AI app reads from your document may be sent to the company behind that app.** Check the terms of the AI app you use
 - With "Ask AI to proofread", Claude receives the title, the text, your notes to the AI and the proofreading instructions. If you ask about a selection, the text is limited to the selection and one paragraph on each side. You press Send yourself in Claude Desktop
+
+### Proofreading with ChatGPT (beta)
+
+- **This is in beta.** With the real ChatGPT, it has been tested only partway through sign-in. It requires ChatGPT Plus or Pro; the free plan does not work. Please report problems in [Issues](https://github.com/TakuyaAono/lenpitsu/issues)
+- **What is sent**: the text to proofread, your notes to the AI and the proofreading instructions. If you ask about a selection, the text is limited to the selection and one paragraph on each side. The title, file name, author name and other documents are not sent. Nothing goes to the developer of Lenpitsu
+- **Where it goes**: OpenAI. It counts toward the usage of your own ChatGPT plan. See the [OpenAI privacy policy](https://openai.com/policies/privacy-policy/)
+- **What is kept on your PC**: your sign-in (the tokens received from signing in with your browser, and the email address of the account), encrypted by Windows, in `%LOCALAPPDATA%\PostWord\chatgpt.bin`. Lenpitsu never receives your password. It keeps no record of the text sent or the answers
+- **How to delete it**: choose Sign out under AI for proofreading in Settings. This deletes the sign-in and asks OpenAI to revoke it. You can also remove the connection in ChatGPT’s settings
+- Do not send text that contains personal information about children under 13
 
 ## Source code
 
