@@ -197,7 +197,7 @@ pub(super) fn title_is_from_file(title: &str, manifest: Option<&pw_export::AppMa
 
 /// Turns a title into a form usable as a Windows file name (characters not allowed become full-width ones or
 /// `_`).
-fn file_stem_for(title: &str) -> String {
+pub(super) fn file_stem_for(title: &str) -> String {
     let s: String = title
         .chars()
         .map(|c| match c {

@@ -11,7 +11,7 @@ use std::sync::mpsc::{Receiver, TryRecvError, channel};
 use egui::vec2;
 use pw_ask::{AskError, Asker, Cancel, Page, Question, WAITS, ask_patiently};
 use pw_core::AiPolicy;
-use pw_core::proofread::{Asked, Part as Selected, Scope, Wish, parts, read_answer};
+use pw_core::proofread::{Asked, Part as Selected, Scope, Steps, Wish, parts, read_answer};
 use pw_i18n::t;
 use pw_model::{BlockId, Document};
 use pw_ui::theme;
@@ -59,6 +59,10 @@ pub(super) struct Run {
     range: Range,
     /// The range when only the selection is asked for.
     part: Option<Selected>,
+    /// The proofreading instructions, and the name of the preset if it is not the standard one. They stay as
+    /// at the start even if the preset is changed partway.
+    steps: Steps,
+    kind: Option<String>,
     rest: VecDeque<Vec<BlockId>>,
     total: usize,
     done: usize,
@@ -106,7 +110,7 @@ impl Run {
         let scope = Scope { blocks, protected: self.protected };
         // If it is partway through a whole document, asks only for the remaining paragraphs
         let part = self.part.clone().or_else(|| Selected::of(doc, &scope).filter(|_| self.started()));
-        Order { chars: part.as_ref().map_or(0, |p| p.chars(doc)), part, scope, range: self.range }
+        Order { chars: part.as_ref().map_or(0, |p| p.chars(doc)), part, scope, range: self.range, steps: self.kind.clone() }
     }
 
     pub(super) fn stop(&mut self) {
@@ -123,6 +127,10 @@ impl Run {
 
     /// The contents of the card.
     pub(super) fn face(&self) -> Face {
+        Face { beta: self.ai == Helper::ChatGpt && matches!(self.stage, Stage::Done | Stage::Failed(_)), ..self.words() }
+    }
+
+    fn words(&self) -> Face {
         let close = || (ButtonKind::Normal, t!("dialog-close"), CardAct::Close);
         let stop = || (ButtonKind::Normal, t!("confirm-cancel"), CardAct::Stop);
         let range = self.range.name();
@@ -142,7 +150,7 @@ impl Run {
             Stage::Asking(_) => Face {
                 title: t!("proof-running"),
                 progress: Some((self.done, self.total)),
-                notes: vec![t!("proof-running-note", range = range, ai = self.ai.name())],
+                notes: vec![self.kind.as_ref().map_or(String::new(), |k| t!("proof-card-kind", name = k.as_str())) + &t!("proof-running-note", range = range, ai = self.ai.name())],
                 buttons: vec![stop()],
                 plan: self.ai == Helper::ChatGpt,
                 ..Face::default()
@@ -262,6 +270,8 @@ impl App {
             ai,
             range: order.range,
             part: order.part,
+            steps: self.proof.prefs.kinds.steps(self.proof_kind()),
+            kind: order.steps,
             total: rest.len(),
             rest,
             done: 0,
@@ -321,7 +331,7 @@ impl App {
 
     /// Asks for one part. False if no paragraph that can be asked for is left.
     fn ask_part(&mut self, run: &mut Run, ids: Vec<BlockId>, again: bool) -> bool {
-        let wish = Wish { steps: self.proof.prefs.steps.clone().unwrap_or_default(), readability: self.proof.prefs.readability, note: self.request().map(String::as_str) };
+        let wish = Wish { steps: run.steps.clone(), readability: self.proof.prefs.readability, note: self.request().map(String::as_str) };
         let nonce = pw_export::new_uuid_urn().replace("urn:uuid:", "");
         let Some(asked) = Asked::new(self.session.doc(), &ids, run.part.as_ref(), wish, &nonce) else {
             run.changed += ids.len();

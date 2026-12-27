@@ -327,6 +327,11 @@ pub fn wrapped_button(ui: &mut Ui, kind: ButtonKind, text: &str) -> Response {
     resp
 }
 
+/// The width of a [`link`] when it does not wrap.
+pub fn link_width(ui: &Ui, text: &str) -> f32 {
+    text_width(ui, text, 13.0)
+}
+
 /// A small underlined link.
 pub fn link(ui: &mut Ui, text: &str) -> Response {
     let galley = ui.painter().layout(text.to_string(), egui::FontId::proportional(13.0), Color32::PLACEHOLDER, ui.available_width());
@@ -884,11 +889,19 @@ pub fn keep_above(ctx: &egui::Context, parent: egui::LayerId, list: egui::LayerI
 
 /// Combo box (pressing it opens a list). Returns the chosen number.
 pub fn select(ui: &mut Ui, id: &str, width: f32, shown: &str, name: &str, items: &[(bool, String)]) -> Option<usize> {
+    select_grouped(ui, id, width, shown, name, items, items.len())
+}
+
+/// A [`select`] with a line before the item number `split`.
+pub fn select_grouped(ui: &mut Ui, id: &str, width: f32, shown: &str, name: &str, items: &[(bool, String)], split: usize) -> Option<usize> {
     let mut picked = None;
     let window = ui.layer_id();
     let r = egui::ComboBox::from_id_salt(id).width(width).selected_text(shown).show_ui(ui, |ui| {
         keep_above(ui.ctx(), window, ui.layer_id());
         for (i, (on, text)) in items.iter().enumerate() {
+            if i == split && i > 0 {
+                menu_rule(ui);
+            }
             if ui.selectable_label(*on, text).clicked() {
                 picked = Some(i);
             }
@@ -955,17 +968,24 @@ pub fn padded(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
 /// The body of a window whose height follows its contents ([`crate::dialog::Dialog::body`] is `None`). What
 /// does not fit on the screen scrolls vertically.
 pub fn fitted(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) {
+    fitted_seen(ui, id, add);
+}
+
+/// The same as [`fitted`], but returns the lower edge in view and the height of the contents (for knowing
+/// whether it was seen to the end).
+pub fn fitted_seen(ui: &mut Ui, id: &str, add: impl FnOnce(&mut Ui)) -> (f32, f32) {
     // The height without the title (56), the margins of the body (40), the buttons at the bottom (61) and the
     // margins outside the window (32)
     let room = (ui.ctx().content_rect().height() - 189.0).max(80.0);
     let width = ui.available_width();
-    egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
+    let out = egui::ScrollArea::vertical().id_salt(id).max_height(room).auto_shrink([false, true]).show(ui, |ui| {
         ui.set_max_width(width);
         // Keep the frame of the selected widget from being cut off at the sides
         ui.set_clip_rect(ui.clip_rect().expand2(vec2(8.0, 0.0)));
         ui.spacing_mut().item_spacing.y = 0.0;
         add(ui);
     });
+    (out.state.clamped_offset().y + out.inner_rect.height(), out.content_size.y)
 }
 
 /// Width of the list on the left.
@@ -1135,8 +1155,17 @@ pub fn choice_card(ui: &mut Ui, size: Vec2, selected: bool, icon: Icon, name: &s
 
 /// One item of the list on the left of a dialog.
 pub fn nav_item(ui: &mut Ui, selected: bool, text: &str) -> Response {
+    nav_item_with(ui, selected, text, "")
+}
+
+/// A [`nav_item`] with a short sign at its right end. A long name is cut with "…", and shown in full on
+/// hover.
+pub fn nav_item_with(ui: &mut Ui, selected: bool, text: &str, tail: &str) -> Response {
     let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), 36.0), Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::Tab, true, selected, text));
+    if !tail.is_empty() {
+        ui.ctx().accesskit_node_builder(resp.id, |n| n.set_description(tail));
+    }
     if selected || resp.hovered() {
         let fill = if selected { theme::AI_TINT } else { theme::RULE.gamma_multiply(0.5) };
         ui.painter().rect_filled(rect, CornerRadius::same(theme::RADIUS), fill);
@@ -1146,11 +1175,60 @@ pub fn nav_item(ui: &mut Ui, selected: bool, text: &str) -> Response {
     } else {
         (egui::FontId::proportional(14.0), theme::INK)
     };
-    ui.painter().text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, font, ink);
+    let mut room = rect.width() - 24.0;
+    if !tail.is_empty() {
+        let at = ui.painter().text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, tail, egui::FontId::proportional(13.0), theme::INK_SOFT);
+        room -= at.width() + 8.0;
+    }
+    let mut job = egui::text::LayoutJob::simple_singleline(text.into(), font, ink);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let g = ui.painter().layout_job(job);
+    let cut = g.elided;
+    ui.painter().galley(pos2(rect.left() + 12.0, rect.center().y - g.size().y / 2.0), g, ink);
     if resp.has_focus() {
         focus_ring(ui, rect.shrink(2.0));
     }
+    if cut { resp.on_hover_text(text) } else { resp }
+}
+
+/// A button that opens a menu (with a downward sign after it).
+pub fn menu_button(ui: &mut Ui, text: &str) -> Response {
+    let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(14.0), theme::INK);
+    let (rect, resp) = ui.allocate_exact_size(vec2(g.size().x.ceil() + 48.0, theme::CONTROL_HEIGHT), Sense::click());
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, true, text));
+    let open = egui::Popup::is_id_open(ui.ctx(), egui::Popup::default_response_id(&resp));
+    ui.ctx().accesskit_node_builder(resp.id, |n| n.set_expanded(open));
+    paint_button(ui, rect, &resp, true, ButtonKind::Normal, "");
+    ui.painter().galley(pos2(rect.left() + 16.0, rect.center().y - g.size().y / 2.0), g, theme::INK);
+    Icon::Unfolded.paint(ui.painter(), pos2(rect.right() - 24.0, rect.center().y - 5.0), theme::INK_SOFT);
     resp
+}
+
+/// One item of a menu. `hint` is the pale text on the right. `danger` is an action that deletes.
+pub fn menu_item(ui: &mut Ui, enabled: bool, danger: bool, text: &str, hint: &str) -> bool {
+    let sense = if enabled { Sense::click() } else { Sense::hover() };
+    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT), sense);
+    resp.widget_info(|| WidgetInfo::labeled(Role::Button, enabled, text));
+    let p = ui.painter();
+    if enabled && (resp.hovered() || resp.has_focus()) {
+        p.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
+    }
+    let ink = match (enabled, danger) {
+        (false, _) => theme::DISABLED,
+        (true, true) => theme::DELETE_RED,
+        (true, false) => theme::INK,
+    };
+    p.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), ink);
+    p.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, hint, egui::FontId::proportional(13.0), theme::INK_SOFT);
+    resp.clicked()
+}
+
+/// The dividing line of a menu.
+pub fn menu_rule(ui: &mut Ui) {
+    ui.add_space(4.0);
+    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
+    ui.painter().rect_filled(r, 0.0, theme::RULE);
+    ui.add_space(4.0);
 }
 
 /// A framed sequence of rows. Call [`row`] repeatedly inside.

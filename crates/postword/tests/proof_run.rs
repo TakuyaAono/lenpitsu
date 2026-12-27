@@ -181,7 +181,7 @@ impl Test {
     /// Chooses ChatGPT and starts the first proofreading.
     fn first(&mut self) {
         self.run(ids::PROOFREAD);
-        self.click("ChatGPT");
+        self.click("ChatGPT（試験中）");
         self.press("proof-start");
     }
 
@@ -213,7 +213,7 @@ fn nothing_is_sent_before_consent_and_sign_in() {
     let mut t = start(doc(&["ここに誤りがある。"]), false, Some(file.clone()));
     t.run(ids::PROOFREAD);
     assert!(t.sees(&tr("proof-note-choose")));
-    t.click("ChatGPT");
+    t.click("ChatGPT（試験中）");
     assert!(t.sees(&tr("proof-to-openai")) && t.sees(&tr("proof-not-sent-list")));
     t.press("proof-continue-chatgpt");
     assert!(t.sees(&tr("training-chatgpt-note")));
@@ -368,12 +368,57 @@ fn failures_say_what_to_do() {
     let mut t = start(doc(&["誤り"]), false, None);
     t.ai.world(|w| w.sign_in = [AskError::Declined].into());
     t.run(ids::PROOFREAD);
-    t.click("ChatGPT");
+    t.click("ChatGPT（試験中）");
     t.press("proof-continue-chatgpt");
     t.press("training-sign-in");
     t.wait_for(&tr("proof-err-declined"));
     t.press("proof-open-again");
     t.wait("提案", |t| t.pending() == 1);
+}
+
+/// However broken the answer is, and if it fails or is stopped partway, not a single letter of the document
+/// changes until it is approved.
+#[test]
+fn nothing_changes_the_document_until_accepted() {
+    let fixes = |s: &str| Ok(format!(r#"{{"fixes":[{s}]}}"#));
+    let replies: Vec<Result<String, AskError>> = vec![
+        fixes(r#"{"paragraph":1,"before":"誤り","after":"直し","reason":"x"}"#),
+        fixes(r#"{"paragraph":1,"before":"一の誤り","after":"","reason":"x"}"#),
+        fixes(r#"{"paragraph":99,"before":"誤り","after":"直し","reason":"x"},{"paragraph":-1,"before":"","after":"足す","reason":""}"#),
+        fixes(r#"{"paragraph":2,"before":"ない文","after":"直し","reason":"x"}"#),
+        fixes(r#"{"paragraph":1,"before":"誤り","after":"改\n行\u0000","reason":"x"},{"paragraph":1,"before":"の誤り","after":"重なる","reason":"x"}"#),
+        Ok(r#"{"fixes":[{"paragraph":1,"before":"誤"#.into()),
+        Ok(String::new()),
+        Ok("[".repeat(20_000)),
+        Err(AskError::Limit),
+        Err(AskError::Session),
+        Err(AskError::Offline("x".into())),
+        Err(AskError::Other("x".into())),
+    ];
+    let paras = ["一の誤り", "二の誤り", "そのままの文"];
+    for reply in replies {
+        let mut t = start(doc(&paras), true, None);
+        let before = format!("{:?}", t.h.state().session().doc());
+        t.ai.world(|w| w.answers = [reply.clone(), reply.clone()].into());
+        t.first();
+        t.wait("終わり", |t| t.sees(&tr("proof-beta-card")));
+        assert!(format!("{:?}", t.h.state().session().doc()) == before, "{reply:?}");
+    }
+    // While asking, and after stopping
+    let mut t = start(long(2), true, None);
+    let before = format!("{:?}", t.h.state().session().doc());
+    t.ai.world(|w| w.hold = true);
+    t.first();
+    t.press("confirm-cancel");
+    t.wait_for(&tr("proof-stopped"));
+    assert!(format!("{:?}", t.h.state().session().doc()) == before);
+    // When approved, only that correction goes in
+    let mut t = start(doc(&paras), true, None);
+    t.ai.world(|w| w.answers = [fixes(r#"{"paragraph":1,"before":"誤り","after":"直し","reason":"x"}"#)].into());
+    t.first();
+    t.wait("提案", |t| t.pending() == 1);
+    t.run(ids::ACCEPT);
+    assert_eq!(t.text(), "一の直し\n二の誤り\nそのままの文");
 }
 
 /// Closing the document stops it silently. If it was made read-only, the rest is not asked for.

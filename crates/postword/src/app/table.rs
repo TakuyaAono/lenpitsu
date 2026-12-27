@@ -1,7 +1,7 @@
 //! Table UI: the small window for choosing a size and inserting, and the bar above the table that has the
 //! cursor.
 
-use egui::{Align2, CornerRadius, Id, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
+use egui::{CornerRadius, Id, Key, Modifiers, Rect, Sense, Stroke, StrokeKind, Vec2, pos2, vec2};
 use pw_canvas::table::{self, MAX_COLS, MAX_ROWS, TableOp};
 use pw_canvas::{Pasted, edit};
 use pw_i18n::t;
@@ -155,14 +155,11 @@ impl App {
                             ui.spacing_mut().item_spacing.y = 0.0;
                             for (o, key) in MENU {
                                 let Some(o) = o else {
-                                    ui.add_space(4.0);
-                                    let (r, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                                    ui.painter().rect_filled(r, 0.0, theme::RULE);
-                                    ui.add_space(4.0);
+                                    widgets::menu_rule(ui);
                                     continue;
                                 };
                                 let hint = if *o == TableOp::RowBelow { "Tab" } else { "" };
-                                if menu_item(ui, &pw_i18n::tr(key), hint) {
+                                if widgets::menu_item(ui, true, false, &pw_i18n::tr(key), hint) {
                                     op = Some(*o);
                                     ui.close();
                                 }
@@ -286,18 +283,4 @@ pub(super) fn bar_button_with(ui: &mut egui::Ui, icon: Option<(widgets::Icon, eg
         widgets::focus_ring(ui, rect.shrink(2.0));
     }
     resp
-}
-
-/// One menu item. `hint` is faint text on the right.
-fn menu_item(ui: &mut egui::Ui, text: &str, hint: &str) -> bool {
-    let (rect, resp) = ui.allocate_exact_size(vec2(ui.available_width(), theme::CONTROL_HEIGHT), Sense::click());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, text));
-    let p = ui.painter();
-    if resp.hovered() || resp.has_focus() {
-        p.rect_filled(rect, CornerRadius::same(theme::RADIUS), theme::AI_TINT);
-    }
-    let font = egui::FontId::proportional;
-    p.text(rect.left_center() + vec2(12.0, 0.0), Align2::LEFT_CENTER, text, font(14.0), theme::INK);
-    p.text(rect.right_center() - vec2(12.0, 0.0), Align2::RIGHT_CENTER, hint, font(13.0), theme::INK_SOFT);
-    resp.clicked()
 }
