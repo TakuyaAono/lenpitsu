@@ -485,7 +485,7 @@ pub fn icon_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) 
 }
 
 /// [`icon_text`] with only the mark colored.
-pub fn marked_text(ui: &mut Ui, icon: Icon, color: Color32, text: egui::RichText) -> Response {
+pub fn marked_text(ui: &mut Ui, icon: Icon, color: Color32, text: impl Into<egui::WidgetText>) -> Response {
     ui.horizontal_top(|ui| {
         ui.spacing_mut().item_spacing.x = 8.0;
         let (rect, _) = ui.allocate_exact_size(vec2(icon.size().x, 18.0), Sense::hover());

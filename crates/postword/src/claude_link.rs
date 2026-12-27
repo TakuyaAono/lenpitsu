@@ -30,6 +30,12 @@ pub fn open(url: &str) -> std::io::Result<()> {
     if !handler_exists() {
         return Err(std::io::ErrorKind::NotFound.into());
     }
+    open_web(url)
+}
+
+/// Opens a web page in the usual browser.
+#[cfg(windows)]
+pub fn open_web(url: &str) -> std::io::Result<()> {
     use windows::Win32::UI::Shell::ShellExecuteW;
     use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
     use windows::core::{HSTRING, PCWSTR, w};

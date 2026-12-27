@@ -140,6 +140,8 @@ pub(super) struct PageView {
     turn: u64,
     book: Option<Book>,
     making: Option<Making>,
+    /// The height to scroll at the next drawing.
+    shift: f32,
     failed: Option<String>,
     target: Option<Target>,
     /// Current page (from 0. In a spread, the lower number of the pair).
@@ -355,6 +357,14 @@ pub(super) fn painter(ctx: egui::Context) -> (Sender<Job>, Receiver<Drawn>) {
 }
 
 impl PageView {
+    /// The top of the area of the pages moved down by `down` (up if negative). Scrolls so that what is
+    /// visible does not move.
+    pub(super) fn keep_place(&mut self, down: f32) {
+        if self.offset.y > 0.0 {
+            self.shift += down;
+        }
+    }
+
     pub(super) fn new(ctx: &egui::Context, prefs: PagePrefs, at: Position) -> Self {
         let (jobs, drawn) = painter(ctx.clone());
         Self {
@@ -365,6 +375,7 @@ impl PageView {
             turn: 0,
             book: None,
             making: None,
+            shift: 0.0,
             failed: None,
             target: Some(Target::Place(at, false)),
             current: 0,
@@ -921,6 +932,12 @@ impl PageView {
             }
             Some(t) if !done => self.target = Some(t),
             _ => {}
+        }
+        // Scroll only by the height of the notices that appeared or went away, so that what is visible does
+        // not move
+        let shift = std::mem::take(&mut self.shift);
+        if jump.is_none() && !fresh && shift != 0.0 {
+            jump = Some(self.offset + vec2(0.0, shift));
         }
         // If there are not yet pages below to scroll its top up, adjust again once more pages are there
         if !done && self.target.is_none() && jump.is_some_and(|j| j.y > limit.y) {

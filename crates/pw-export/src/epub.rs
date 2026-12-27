@@ -1151,8 +1151,6 @@ mod tests {
         d
     }
 
-    /// Both versions use one file per picture, and data, width and description are the same after reopening.
-    #[cfg(windows)]
     /// The text can be saved even if the pages cannot be laid out. Once they can, it goes back to its former
     /// form.
     #[test]
@@ -1198,6 +1196,8 @@ mod tests {
         assert_eq!(newer(FORMAT_VERSION + 1), [PackagePart::Newer]);
     }
 
+    /// Both versions use one file per picture, and data, width and description are the same after reopening.
+    #[cfg(windows)]
     #[test]
     fn pictures_round_trip() {
         use crate::images::image_data;
@@ -1217,6 +1217,15 @@ mod tests {
         files.sort();
         assert_eq!(files, ["shared/images/a.png", "shared/images/image-1.png", "shared/images/map.svg"]);
         assert_eq!(r.read_file("shared/images/map.svg").unwrap(), svg, "表示できない画像も、元のデータのまま残す");
+        // Listed in both versions (if it is missing, other readers do not show the picture)
+        let packages: Vec<String> = r.file_names().into_iter().filter(|n| n.ends_with(".opf") || n.ends_with("/package.xml")).collect();
+        assert_eq!(packages.len(), 2, "{packages:?}");
+        for p in &packages {
+            let xml = r.read_string(p).unwrap();
+            for f in &files {
+                assert!(xml.contains(&format!("href=\"../{f}\"")), "{p} に {f} がない: {xml}");
+            }
+        }
         let mut l = load(&bytes).unwrap();
         assert_eq!(l.notes, ReadNotes::default());
         assert_eq!(l.doc.blocks().len(), 6);

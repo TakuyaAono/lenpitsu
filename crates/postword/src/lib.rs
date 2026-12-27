@@ -14,5 +14,6 @@ pub mod no_font;
 pub mod print;
 pub mod save_dialog;
 pub mod settings;
+pub mod update;
 
 pub use app::{App, Export, sample_document, SettingsTab};

@@ -46,6 +46,9 @@ mod about;
 mod status;
 mod table;
 mod trust;
+pub use about::is_release;
+mod strip;
+mod update;
 pub use settings_window::Tab as SettingsTab;
 
 /// How many milliseconds after the last input to hold back proposals for the paragraph a person is typing in.
@@ -109,6 +112,9 @@ pub struct App {
     footnote: Option<footnote::FootnoteWindow>,
     /// "Ask AI to proofread".
     proof: proofread::Proofread,
+    updates: update::Updates,
+    /// The height of the notices above the text (in total).
+    strips_height: f32,
     /// Guidance on "the setting that keeps your input out of training".
     guide: Option<training::Guide>,
     /// The small "Picture description" window.
@@ -292,6 +298,8 @@ impl App {
             ruby: None,
             footnote: None,
             proof: Default::default(),
+            updates: Default::default(),
+            strips_height: 0.0,
             guide: None,
             picture_note: None,
             card: None,
@@ -662,6 +670,7 @@ impl App {
         self.picture_drop(ui.ctx());
         self.ai_frame(ui.ctx());
         self.history_frame();
+        self.updates_frame(ui.ctx());
 
         let mut clicked: Option<CommandId> = None;
         // Compute the command states together before drawing the ribbon
@@ -791,8 +800,7 @@ impl App {
                 self.ai_action(a);
             }
         }
-        self.font_notice_bar(ui);
-        self.connection_strip(ui);
+        self.strips(ui);
         // Center: text
         let mut view = egui::Rect::NOTHING;
         egui::CentralPanel::default()
@@ -931,6 +939,13 @@ impl App {
         }
         // Left and right margins, plus rounding
         (w + 22.0).ceil().min(OUTLINE_MAX)
+    }
+
+    fn is_composing(&self) -> bool {
+        #[cfg(windows)]
+        return self.ime.as_ref().is_some_and(|i| i.is_composing());
+        #[cfg(not(windows))]
+        self.ime.is_composing()
     }
 
     /// If composing, commits the text into the document.

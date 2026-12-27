@@ -100,8 +100,10 @@ pub(super) struct Proofread {
     options: Option<Options>,
     /// The "Proofreading instructions" window.
     pub(super) steps: Option<super::proof_steps::Window>,
-    /// Shows the notice about connections (until closed).
-    tell_connections: bool,
+    /// Show the notices about the connection (until they are closed): Lenpitsu in another place, an older
+    /// version of the extension.
+    tell_elsewhere: bool,
+    tell_extension: bool,
     /// The range asked about if pressed now (remembered per revision number and selection).
     now: std::cell::RefCell<Option<(u64, pw_model::Selection, Now)>>,
 }
@@ -119,7 +121,7 @@ impl Default for Proofread {
     /// Does not open links (the app replaces this with the real one at startup).
     fn default() -> Self {
         let open = Box::new(|_: &str| Err(std::io::ErrorKind::Unsupported.into()));
-        Self { open, prefs: ProofreadPrefs::default(), card: None, pick: None, options: None, steps: None, tell_connections: false, now: Default::default() }
+        Self { open, prefs: ProofreadPrefs::default(), card: None, pick: None, options: None, steps: None, tell_elsewhere: false, tell_extension: false, now: Default::default() }
     }
 }
 
@@ -347,31 +349,36 @@ impl App {
     /// Gives a notice if something about the connections needs fixing (at startup): the Claude Desktop
     /// extension is an earlier version, or an app is connected to Lenpitsu in another place.
     pub fn tell_connections(&mut self) {
-        self.proof.tell_connections = true;
+        (self.proof.tell_elsewhere, self.proof.tell_extension) = (true, true);
     }
 
-    /// The notice about connections above the text. Stays until it is fixed or closed.
-    pub(super) fn connection_strip(&mut self, ui: &mut Ui) {
-        if !self.proof.tell_connections {
-            return;
-        }
-        let old = self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld);
-        let (text, go) = if old {
-            (t!("client-extension-old-notice"), t!("client-extension-how-to-update"))
+    pub(super) fn told_elsewhere(&mut self) -> bool {
+        self.proof.tell_elsewhere && self.clients.elsewhere().is_some()
+    }
+
+    pub(super) fn told_old_extension(&mut self) -> bool {
+        self.proof.tell_extension && self.clients.get(CLAUDE).is_some_and(|(_, s)| *s == Status::ExtensionOld)
+    }
+
+    /// The notice about the connection above the text (`old` is an older version of the extension; false is
+    /// Lenpitsu in another place). It stays until it is fixed or closed.
+    pub(super) fn connection_strip(&mut self, ui: &mut Ui, old: bool) {
+        let (id, text, go) = if old {
+            ("pw-extension-notice", t!("client-extension-old-notice"), t!("client-extension-how-to-update"))
         } else if let Some(name) = self.clients.elsewhere() {
-            (t!("client-elsewhere-notice", client = name), t!("connect-title"))
+            ("pw-connection-notice", t!("client-elsewhere-notice", client = name), t!("connect-title"))
         } else {
             return;
         };
         self.clients.watch_focus(ui.ctx(), true);
-        let (open, close) = super::font_panel::notice_strip(ui, "pw-connection-notice", &text, &go);
+        let (open, close) = super::strip::Strip { id, urgent: !old, bold: "", text: &text, go: &go }.show(ui);
         if open {
             self.open_settings(super::SettingsTab::Connect);
             if old {
                 self.clients.open_guide(CLAUDE);
             }
         } else if close {
-            self.proof.tell_connections = false;
+            *(if old { &mut self.proof.tell_extension } else { &mut self.proof.tell_elsewhere }) = false;
             self.canvas.focus();
         }
     }

@@ -143,6 +143,12 @@ fn shape(d: &Document) -> Vec<String> {
         let note = |i: usize| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Footnote(_)) && m.range.contains(&i));
         let mut marks: Vec<_> = Vec::new();
         for m in b.marks().iter().filter(|m| !matches!(m.kind, MarkKind::Tcy(_))) {
+            // Furigana is compared by range (the mark that keeps it from joining with its neighbor has no
+            // meaning when they are apart, and is dropped on saving)
+            if let MarkKind::Ruby { text, .. } = &m.kind {
+                marks.push(format!("{:?} {text}", m.range));
+                continue;
+            }
             let hidden = |i: &usize| matches!(m.kind, MarkKind::Link(_) | MarkKind::Superscript) && note(*i);
             marks.extend(m.range.clone().filter(|i| !hidden(i)).map(|i| format!("{i} {:?}", m.kind)));
         }

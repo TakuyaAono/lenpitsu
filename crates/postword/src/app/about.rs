@@ -105,6 +105,8 @@ pub(super) struct State {
     tab: Tab,
     os: Option<Os>,
     copied: bool,
+    /// "Check for updates" was pressed.
+    updates: bool,
     find: String,
     /// The item being looked at in detail (number in the list).
     open: Option<usize>,
@@ -122,6 +124,7 @@ impl App {
             tab: Tab::Version,
             os: os_version(),
             copied: false,
+            updates: false,
             find: String::new(),
             open: None,
             top: 0.0,
@@ -166,13 +169,15 @@ impl App {
                 state.go = Some(state.top);
             }
         });
-        if !out.cancelled {
+        if state.updates {
+            self.open_settings(super::SettingsTab::Update);
+        } else if !out.cancelled {
             self.about = Some(state);
         }
     }
 
     fn version_tab(&mut self, ui: &mut Ui, state: &mut State) {
-        ui.horizontal(|ui| {
+        ui.horizontal_top(|ui| {
             let (rect, _) = ui.allocate_exact_size(vec2(64.0, 64.0), Sense::hover());
             let logo = self.logo.get_or_insert_with(|| logo(ui.ctx()));
             ui.painter().image(logo.id(), rect, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), egui::Color32::WHITE);
@@ -185,7 +190,15 @@ impl App {
             });
         });
         ui.add_space(16.0);
-        fact(ui, &t!("about-version"), VERSION);
+        fact_with(ui, &t!("about-version"), |ui| {
+            ui.horizontal_top(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                ui.add(egui::Label::new(theme::body(VERSION)).selectable(true));
+                if super::settings_window::HAS_UPDATES && widgets::link(ui, &t!("about-check-update")).clicked() {
+                    state.updates = true;
+                }
+            });
+        });
         fact(ui, &t!("about-author"), AUTHOR);
         fact(ui, &t!("about-license"), &t!("about-license-mit"));
         ui.add_space(12.0);
@@ -252,6 +265,11 @@ impl App {
         let language = pw_i18n::language();
         format!("Lenpitsu {VERSION}\nBuild: {build}\nOS: {os}\nDisplay language: {language}\nDisplay: {screen}\nGraphics: {graphics}\n")
     }
+}
+
+/// Whether this is a released build (if false, a development build).
+pub fn is_release() -> bool {
+    build().is_some()
 }
 
 /// The date the distribution was made and the short git number (passed by `make-dist`).
@@ -321,7 +339,7 @@ fn logo(ctx: &egui::Context) -> egui::TextureHandle {
 }
 
 /// The name of an item, and a value that can be selected and copied.
-fn fact(ui: &mut Ui, name: &str, value: &str) {
+pub(super) fn fact(ui: &mut Ui, name: &str, value: &str) {
     fact_with(ui, name, |ui| {
         ui.add(egui::Label::new(theme::body(value)).wrap().selectable(true));
     });

@@ -1,7 +1,10 @@
 //! Permissions and autosave when opening, replacing and recovering documents.
 
+mod common;
+
 use std::path::{Path, PathBuf};
 
+use egui_kittest::kittest::Queryable;
 use postword::{App, sample_document};
 use pw_core::{AiPolicy, Edit, EditKind};
 use pw_model::{Coalesce, Transaction};
@@ -108,6 +111,28 @@ fn recovery_keeps_the_only_copy_and_the_permission() {
     assert!(b.session().doc().blocks()[0].text().starts_with('あ'));
     assert!(left.is_file(), "ただ 1 つの写しを消した");
     assert_eq!(b.ai().policy, AiPolicy::ReadOnly);
+}
+
+/// A recovered document remembers its name, the chosen form of saving and where it was saved.
+#[test]
+fn recovery_remembers_the_name_the_form_and_the_place() {
+    let t = Tmp::new("recover-name");
+    let p = t.0.join("手紙.epub");
+    let mut a = app(&t.0);
+    assert!(a.save_as(&p, true));
+    type_one(&mut a);
+    let file = a.autosave_now().unwrap();
+    let dead = leave_behind(&t.0, &file);
+    std::fs::rename(file.with_extension("path"), dead.with_extension("path")).unwrap();
+    let mut b = app(&t.0);
+    assert_eq!(b.find_recoverable(), 1);
+    assert_eq!(b.recoverable()[0].original.as_deref(), Some(p.as_path()));
+    b.recover(0).unwrap();
+    assert!(b.reflow_only() && b.is_dirty());
+    // Where to save is not decided for the user (the original file is not overwritten silently)
+    assert_eq!(b.path(), None);
+    let h = common::show(b, (1280.0, 800.0), 0.25, 3);
+    assert!(h.query_by_label("手紙").is_some(), "題名の帯に、元の名前を出す");
 }
 
 /// A recovered document also keeps embedded fonts that are not on this PC when saved again.

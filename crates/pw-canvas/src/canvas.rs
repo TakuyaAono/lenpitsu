@@ -234,6 +234,12 @@ pub struct Canvas {
     spots: (Vec<(BlockId, std::ops::Range<usize>)>, Option<usize>),
     preferred_x: Option<f32>,
     drag_anchor: Option<Position>,
+    /// The vertical scroll position.
+    scroll_y: f32,
+    /// The scroll position to set next, and the number of tries left.
+    keep: Option<(f32, u8)>,
+    /// The height scrolled to follow the notices above the text.
+    lift: f32,
     scroll_to_caret: bool,
     /// Waiting for the wheel momentum to stop in order to adjust again.
     chasing: bool,
@@ -368,6 +374,9 @@ impl Canvas {
             spots: Default::default(),
             preferred_x: None,
             drag_anchor: None,
+            scroll_y: 0.0,
+            keep: None,
+            lift: 0.0,
             scroll_to_caret: false,
             chasing: false,
             reveal: None,
@@ -437,6 +446,19 @@ impl Canvas {
 
     pub fn focus(&mut self) {
         self.request_focus = true;
+    }
+
+    /// The top of the text area moved down by `down` (up if negative). Scrolls so that the visible text does
+    /// not move. Does not scroll when the document has just been opened and its beginning is shown (so that
+    /// the first line is not hidden).
+    pub fn keep_place(&mut self, doc: &Document, down: f32) {
+        let start = doc.blocks().first().is_some_and(|b| self.sel == Selection::caret(Position::new(b.id.clone(), 0)));
+        if down > 0.0 && self.scroll_y == 0.0 && start {
+            return;
+        }
+        self.lift = (self.lift + down).max(0.0);
+        let from = self.keep.map_or(self.scroll_y, |k| k.0);
+        self.keep = Some(((from + down).max(0.0), 3));
     }
 
     /// Cancels the request of [`Canvas::focus`] when moving to another text box.
@@ -624,6 +646,8 @@ impl Canvas {
             let y = self.place(session.doc(), text_w, side, pad);
             vec2(avail.x, (y + pad).max(avail.y))
         };
+        // Even a short document can be scrolled by the height of the notices
+        let size = vec2(size.x, size.y.max(avail.y + self.lift));
         let place = |c: &mut Self, doc: &Document| {
             if genko {
                 c.place_genko(doc, avail);
@@ -638,7 +662,10 @@ impl Canvas {
             // When the sheet does not fit, starts from the right edge, where writing begins
             area = area.horizontal_scroll_offset(size.x - avail.x);
         }
-        area.id_salt(if genko { "pw-canvas-sheets" } else { "pw-canvas-scroll" })
+        if let Some((y, _)) = self.keep {
+            area = area.vertical_scroll_offset(y);
+        }
+        let shown = area.id_salt(if genko { "pw-canvas-sheets" } else { "pw-canvas-scroll" })
             .auto_shrink(false)
             .show_viewport(ui, |ui, vp| {
                 let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
@@ -766,6 +793,13 @@ impl Canvas {
                     }
                 }
             });
+        self.scroll_y = shown.state.clamped_offset().y;
+        // The scroll widget clamps the position to the content size of the previous frame, so if it falls
+        // short, adjust again next time
+        self.keep = self.keep.take().filter(|(y, left)| *left > 0 && (y - self.scroll_y).abs() > 0.5).map(|(y, left)| (y, left - 1));
+        if self.keep.is_some() {
+            ui.ctx().request_repaint();
+        }
         out.focused = self.focused;
         out.open = self.open.take();
         out.note_removed = std::mem::take(&mut self.note_removed);

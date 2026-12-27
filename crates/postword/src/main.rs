@@ -117,6 +117,14 @@ fn main() -> eframe::Result {
                 app.notify(pw_i18n::t!("log-write-failed", error = e.to_string()));
             }
             app.tell_connections();
+            // A development build does not check at startup
+            #[cfg(windows)]
+            {
+                app.set_updates(std::sync::Arc::new(postword::fetch::get), Box::new(postword::claude_link::open_web));
+                if postword::app::is_release() {
+                    app.tell_updates();
+                }
+            }
             // Shown last, so that no other notice covers it
             #[cfg(not(windows))]
             if !font_ok {

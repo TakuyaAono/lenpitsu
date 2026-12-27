@@ -5,6 +5,7 @@
 //! kept when saving again.
 
 use crate::print::Placing;
+use crate::update::{Found, Version};
 use pw_core::proofread::{Line, Steps};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,25 @@ pub struct Settings {
     /// the document).
     pub print: BTreeMap<String, PrintPref>,
     pub proofread: ProofreadPrefs,
+    pub updates: UpdatePrefs,
+}
+
+/// How to check for a new version, and the result of the last check.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct UpdatePrefs {
+    /// Check at startup.
+    pub auto: bool,
+    /// The time of the last check (seconds since 1970).
+    pub checked: Option<u64>,
+    pub found: Found,
+    /// The version whose notice was closed, and when.
+    pub closed: Option<(Version, u64)>,
+}
+
+impl Default for UpdatePrefs {
+    fn default() -> Self {
+        Self { auto: true, checked: None, found: Found::default(), closed: None }
+    }
 }
 
 /// The choices for "Ask AI to proofread".
@@ -125,6 +145,7 @@ impl Settings {
             font_classes: classes(&table),
             print: print_prefs(&table),
             proofread: proofread_prefs(&table),
+            updates: update_prefs(&table),
         }
     }
 
@@ -227,6 +248,25 @@ impl Settings {
         if !p.is_empty() {
             table.insert("proofread".into(), toml::Value::Table(p));
         }
+        let mut u = table.remove("updates").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
+        let (up, time) = (&self.updates, |s: u64| i64::try_from(s).ok().map(toml::Value::Integer));
+        let version = |v: Option<Version>| v.map(|v| toml::Value::String(v.to_string()));
+        for (key, v) in [
+            ("auto", (!up.auto).then_some(toml::Value::Boolean(false))),
+            ("checked", up.checked.and_then(time)),
+            ("latest", version(up.found.latest)),
+            ("guard", version(up.found.guard)),
+            ("closed", version(up.closed.map(|c| c.0))),
+            ("closed_at", up.closed.and_then(|c| time(c.1))),
+        ] {
+            match v {
+                Some(v) => u.insert(key.into(), v),
+                None => u.remove(key),
+            };
+        }
+        if !u.is_empty() {
+            table.insert("updates".into(), toml::Value::Table(u));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -267,6 +307,19 @@ fn proofread_prefs(table: &toml::Table) -> ProofreadPrefs {
         readability: p.get("readability").and_then(|v| v.as_bool()).unwrap_or(false),
         requests: requests.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
         steps,
+    }
+}
+
+/// How to check for a new version. A value that cannot be read counts as missing.
+fn update_prefs(table: &toml::Table) -> UpdatePrefs {
+    let Some(u) = table.get("updates").and_then(|v| v.as_table()) else { return UpdatePrefs::default() };
+    let time = |key| u.get(key).and_then(|v| u64::try_from(v.as_integer()?).ok());
+    let version = |key| u.get(key).and_then(|v| Version::parse(v.as_str()?));
+    UpdatePrefs {
+        auto: u.get("auto").and_then(|v| v.as_bool()).unwrap_or(true),
+        checked: time("checked"),
+        found: Found { latest: version("latest"), guard: version("guard") },
+        closed: version("closed").zip(time("closed_at")),
     }
 }
 
@@ -318,6 +371,16 @@ mod tests {
         assert_eq!(Settings::load_from(&p), with);
         let print = BTreeMap::from([("A5".to_string(), PrintPref { paper: "A4".into(), placing: Some(Placing::TwoUp) })]);
         let with = Settings { print, ..Settings::default() };
+        with.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), with);
+        let v = |s| Version::parse(s);
+        let updates = UpdatePrefs {
+            auto: false,
+            checked: Some(1_798_000_000),
+            found: Found { latest: v("2026.12.28.01"), guard: v("2026.12.27.09") },
+            closed: v("2026.12.28.01").map(|v| (v, 5)),
+        };
+        let with = Settings { updates, ..Settings::default() };
         with.save_to(&p).unwrap();
         assert_eq!(Settings::load_from(&p), with);
         // The edited proofreading instructions. Unknown numbers are dropped, and nothing is remembered if

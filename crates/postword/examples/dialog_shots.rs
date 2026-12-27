@@ -1691,6 +1691,80 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     std::fs::remove_dir_all(&root).unwrap();
 }
 
+/// The notice of a new version, and "Lenpitsu updates" in Settings. Does not connect to GitHub.
+#[cfg(windows)]
+fn update_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use postword::clients::{Panel, Status, def};
+    use postword::fetch::FetchError;
+    use postword::{SettingsTab, update};
+    use pw_i18n::tr;
+    use std::sync::Arc;
+    let list = |guard: bool| {
+        let body = if guard { update::GUARD_MARK } else { "" };
+        Ok(format!(r#"[{{"tag_name":"v2026.12.28.01","draft":false,"body":"{body}","assets":[{{"name":"Lenpitsu-2026.12.28.01-windows-x64.zip"}}]}}]"#).into_bytes())
+    };
+    let start = |reply: Result<Vec<u8>, FetchError>, claude: Status, small: bool, told: bool| {
+        let mut a = App::new(sample_document(), None);
+        a.set_autosave_root(None);
+        let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
+        a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+        let get = move |_: &str, sink: &mut dyn FnMut(&[u8]) -> bool| reply.clone().map(|b| {
+            sink(&b);
+        });
+        a.set_updates(Arc::new(get), Box::new(|_| Ok(())));
+        a.set_update_clock("2026.12.27.04", || std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs());
+        if told {
+            a.tell_connections();
+            a.tell_updates();
+        }
+        let mut h = harness(a, scale);
+        if small {
+            h.set_size(Vec2::new(640.0, 400.0));
+        }
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+        h
+    };
+    let click = |h: &mut Harness<'static, App>, key: &str| {
+        h.query_all_by_label(&tr(key)).last().unwrap().click_accesskit();
+        for _ in 0..10 {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+            h.run_steps(1);
+        }
+    };
+    for small in [false, true] {
+        if small && scale != 1.0 {
+            continue;
+        }
+        let name = |what: &str| format!("{lang}-update-{what}{}{suffix}.png", if small { "-small" } else { "" });
+        let mut h = start(list(false), Status::ExtensionOld, small, true);
+        save(&mut h, dir, &name("notice"));
+        click(&mut h, "update-open");
+        save(&mut h, dir, &name("opened"));
+        let mut h = start(list(true), Status::Elsewhere("D:/old/lenpitsu-mcp.exe".into()), small, true);
+        save(&mut h, dir, &name("guard"));
+        h.state_mut().open_settings(SettingsTab::Update);
+        h.run_steps(4);
+        save(&mut h, dir, &name("settings-guard"));
+        for (what, reply) in [("none", Ok(b"[]".to_vec())), ("failed", Err(FetchError::Network(String::new()))), ("found", list(false))] {
+            let mut h = start(reply, Status::Registered, small, false);
+            h.state_mut().open_settings(SettingsTab::Update);
+            h.run_steps(4);
+            if what == "none" {
+                save(&mut h, dir, &name("settings-never"));
+            }
+            click(&mut h, "update-check");
+            save(&mut h, dir, &name(&format!("settings-{what}")));
+        }
+    }
+    let mut h = start(list(false), Status::Registered, false, false);
+    h.state_mut().open_about();
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-update-about{suffix}.png"));
+}
+
 /// The windows and cards of "Ask AI to proofread". Claude Desktop is not opened, and the settings of this PC
 /// are neither read nor written.
 fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
@@ -1854,6 +1928,10 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("ruby") {
                 ruby_shots(&dir, lang, scale, suffix);
             }
+            #[cfg(windows)]
+            if only.is_none() || only.as_deref() == Some("update") {
+                update_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("proofread") {
                 proofread_shots(&dir, lang, scale, suffix);
             }
@@ -1898,7 +1976,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "update" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {
