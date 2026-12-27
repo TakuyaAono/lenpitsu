@@ -3,7 +3,9 @@
 # forked. No GPL/AGPL/LGPL/MPL.
 
 [graph]
-targets = ["x86_64-pc-windows-msvc"]
+# Checks the systems that versions are released for. With only one of them, notices about dependencies used
+# only on the other would go unseen
+targets = ["x86_64-pc-windows-msvc", "x86_64-unknown-linux-gnu"]
 all-features = false
 
 [licenses]
@@ -38,4 +40,14 @@ allow-registry = ["https://github.com/rust-lang/crates.io-index"]
 [advisories]
 # Notices of discontinued maintenance are failures, including indirect dependencies
 unmaintained = "all"
+# When one is no longer needed, the warning `advisory-not-detected` appears; remove it then
+ignore = [
+    # Indirect dependencies on Linux only. All three were merged into zbus 6 and are no longer maintained on
+    # their own (not a vulnerability; checked on 2026-12-27). They cannot be removed while the accessibility
+    # parts (accesskit_unix and atspi) use zbus 5. When those move to zbus 6, raise the zbus of Lenpitsu to 6
+    # too and remove these
+    { id = "RUSTSEC-2026-0370", reason = "zvariant: until accesskit_unix and atspi move to zbus 6" },
+    { id = "RUSTSEC-2026-0371", reason = "zbus_names: same" },
+    { id = "RUSTSEC-2026-0372", reason = "zvariant_derive: same" },
+]
 yanked = "warn"
