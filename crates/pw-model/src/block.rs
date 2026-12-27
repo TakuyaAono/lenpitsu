@@ -275,7 +275,9 @@ impl Block {
         let b = text::byte_offset(&self.text, at)?;
         let n = text::grapheme_len(s);
         self.text.insert_str(b, s);
-        if text::grapheme_len(&self.text) != self.len + n {
+        // The number of letters alone is not enough: with halves of flags in a row, for example, it can stay
+        // the same although the borders have shifted
+        if !text::is_boundary(&self.text, b) || !text::is_boundary(&self.text, b + s.len()) {
             self.text.replace_range(b..b + s.len(), "");
             return None;
         }
@@ -290,12 +292,11 @@ impl Block {
     pub(crate) fn remove(&mut self, r: Range<usize>) -> Option<(String, Vec<Mark>)> {
         let br = text::byte_range(&self.text, r.clone())?;
         let removed: String = self.text.drain(br.clone()).collect();
-        let len = text::grapheme_len(&self.text);
-        if len + (r.end - r.start) != self.len {
+        if !text::is_boundary(&self.text, br.start) {
             self.text.insert_str(br.start, &removed);
             return None;
         }
-        self.len = len;
+        self.len -= r.end - r.start;
         let marks = self.marks.remove(r);
         Some((removed, marks))
     }

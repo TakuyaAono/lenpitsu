@@ -39,6 +39,11 @@ pub fn grapheme_index(s: &str, b: usize) -> usize {
     s.grapheme_indices(true).take_while(|(i, _)| *i < b).count()
 }
 
+/// Whether the byte position `b` is a border between letters (including both ends).
+pub fn is_boundary(s: &str, b: usize) -> bool {
+    b == s.len() || s.grapheme_indices(true).any(|(i, _)| i == b)
+}
+
 /// Turns a range of graphemes into a range of bytes.
 pub fn byte_range(s: &str, r: Range<usize>) -> Option<Range<usize>> {
     if r.start > r.end {

@@ -853,7 +853,6 @@ impl App {
         }
 
         if let Some(c) = clicked {
-            self.commit_ime();
             self.run(c, ui.ctx());
             // Let typing continue in the text after a button is pressed
             if !matches!(c, ids::COMMAND_SEARCH | ids::FIND | ids::REPLACE | ids::KEEP_VERSION) && !self.popup_open() {
@@ -1010,8 +1009,6 @@ impl App {
                 m |= Modifiers::ALT;
             }
             if ctx.input_mut(|i| i.consume_key(m, key)) {
-                // If composing, commit first (as Word does)
-                self.commit_ime();
                 self.run(id, ctx);
             }
         }
@@ -1163,6 +1160,8 @@ impl App {
 
     /// Executes a command.
     pub fn run(&mut self, c: CommandId, ctx: &egui::Context) {
+        // If composing, commit first (as Word does)
+        self.commit_ime();
         if self.ribbon.handle_builtin(c) {
             return;
         }
@@ -1229,9 +1228,6 @@ impl App {
             ids::HEADING2 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(2), now),
             ids::HEADING3 => edit::set_kind(&mut self.session, &sel, BlockKind::Heading(3), now),
             ids::PAGE_BREAK => {
-                // Commits the characters being converted first, also when it came from the button
-                self.commit_ime();
-                let sel = self.canvas.selection().clone();
                 edit::insert_page_break(&mut self.session, &sel, now).map(|(s, before)| {
                     match before {
                         Some(edit::BrokeBefore::Table) => self.notify(t!("page-break-before-table")),

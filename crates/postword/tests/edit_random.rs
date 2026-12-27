@@ -201,7 +201,16 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                     prop_assert_eq!(through.map(|t| look(&t)), Some(look(&blocks)));
                 }
                 if *cut && !sel.is_caret() {
-                    sel = edit::backspace(&mut s, &sel, now).unwrap();
+                    sel = match edit::backspace(&mut s, &sel, now) {
+                        Ok(sel) => sel,
+                        // A cut that would put a combining character next to the mark of a footnote or math
+                        // is not possible. The document does not change
+                        Err(_) if pw_model::text::graphemes(&gone).into_iter().any(on_object) => {
+                            prop_assert_eq!(s.doc().blocks(), &before[..]);
+                            continue;
+                        }
+                        Err(e) => return Err(TestCaseError::fail(format!("切り取れない: {e:?} {sel:?} {:#?}", shape(s.doc())))),
+                    };
                 }
                 let rest = flat(s.doc().blocks());
                 prop_assert_eq!(&rest, if *cut { &gone } else { &old });
@@ -291,8 +300,7 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
             // What is typed or pasted is not dropped. Only a combining character cannot be put right after
             // the mark of a footnote or math
             Err(e) if want.is_some() && matches!(act, Act::Type(..) | Act::Move(..)) => {
-                let on_object = |g: &str| g.contains(pw_model::OBJECT) && g.chars().count() > 1;
-                prop_assert!(pw_model::text::graphemes(want.as_ref().unwrap()).into_iter().any(on_object), "{:?} が失敗: {:?}", act, e);
+                prop_assert!([want.as_ref().unwrap(), &gone].into_iter().any(|t| pw_model::text::graphemes(t).into_iter().any(on_object)), "{:?} が失敗: {:?}", act, e);
             }
             Err(_) => prop_assert_eq!(s.doc().blocks(), &before[..], "失敗した {:?} が文書を変えた", act),
         }
@@ -325,7 +333,48 @@ proptest! {
 }
 
 /// The number of documents to try. To check more deeply, raise it with the environment variable
-/// `LENPITSU_CASES`.
+/// `LENPITSU_CASES`. In every combination of tables in a row and page breaks, any selection can be deleted,
+/// and the deletion undone.
+#[test]
+fn any_range_can_be_deleted() {
+    let base = start();
+    for first in [1, 4, 10] {
+        let mut s = Session::new(base.clone());
+        let caret = |s: &Session, i: usize| Selection::caret(Position::new(s.doc().blocks()[i].id.clone(), 0));
+        let rows = |r, c| vec![vec!["升".to_string(); c]; r];
+        let sel = caret(&s, first);
+        let Ok(sel) = table::insert_table(&mut s, &sel, &rows(2, 2), true, 0) else { continue };
+        let _ = table::insert_table(&mut s, &sel, &rows(2, 1), true, 1);
+        for brk in 0..s.doc().blocks().len() {
+            let mut s = Session::new(s.doc().clone());
+            let sel = caret(&s, brk);
+            let _ = edit::insert_page_break(&mut s, &sel, 0);
+            let mut s = Session::new(s.doc().clone());
+            let before = s.doc().blocks().to_vec();
+            let ends: Vec<Position> = before.iter().flat_map(|b| [0, b.len()].map(|o| Position::new(b.id.clone(), o))).collect();
+            for (i, a) in ends.iter().enumerate() {
+                for z in &ends[i + 1..] {
+                    let sel = Selection { anchor: a.clone(), focus: z.clone() };
+                    if sel.is_caret() {
+                        continue;
+                    }
+                    if let Err(e) = edit::backspace(&mut s, &sel, 0) {
+                        panic!("{e:?} {sel:?} {:#?}", shape(s.doc()));
+                    }
+                    s.doc().check_invariants().unwrap();
+                    s.undo();
+                    assert_eq!(s.doc().blocks(), &before[..]);
+                }
+            }
+        }
+    }
+}
+
+/// Whether a combining character is attached to the mark of a footnote or math.
+fn on_object(g: &str) -> bool {
+    g.contains(pw_model::OBJECT) && g.chars().count() > 1
+}
+
 fn cases(usual: u32) -> u32 {
     std::env::var("LENPITSU_CASES").ok().and_then(|n| n.parse().ok()).unwrap_or(usual)
 }

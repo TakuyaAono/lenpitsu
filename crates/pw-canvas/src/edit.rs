@@ -392,30 +392,26 @@ struct Line {
 /// Ops that delete the selection (empty if there is no selection). Also returns the caret position after
 /// deleting. Page breaks the range spans are deleted too. The one before the starting paragraph is kept.
 pub(crate) fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
-    let (ops, at) = range_and_break_ops(doc, sel)?;
+    let (mut ops, mut at) = range_ops(doc, sel, false)?;
     // When both sides of the deleted part join into one letter
-    if !ops.is_empty()
-        && let Err(e @ ModelError::GraphemeMerge(_)) = after_ops(doc, &ops, &at.block)
-    {
-        let (ops, sel) = regrouped(doc, &ops, Selection::caret(at)).ok_or(e)?;
-        return Ok((ops, sel.focus));
+    if let Err(e @ ModelError::GraphemeMerge(_)) = after_ops(doc, &ops, &at.block) {
+        let (o, sel) = regrouped(doc, &ops, Selection::caret(at)).ok_or(e)?;
+        (ops, at) = (o, sel.focus);
     }
-    Ok((ops, at))
-}
-
-fn range_and_break_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
-    let (mut ops, at) = range_ops(doc, sel, false)?;
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else { return Ok((ops, at)) };
     if i0 == i1 {
         return Ok((ops, at));
     }
-    for i in (i0 + 1..=i1).filter(|i| doc.page_break_at(*i)) {
-        let id = &doc.blocks()[i].id;
-        let deleted = ops.iter().any(|o| matches!(o, Op::DeleteBlock { block, .. } if block.id == *id));
-        // The attributes of remaining paragraphs do not change by the Ops that delete the range (only the
-        // starting paragraph turns from a picture into an empty paragraph)
-        ops.extend(if deleted { None } else { doc.set_page_break_op(id, false)? });
+    let breaks: Vec<usize> = (i0 + 1..=i1).filter(|i| doc.page_break_at(*i)).collect();
+    if !breaks.is_empty() {
+        // A paragraph that remains may also have become an empty paragraph, so look at the document after the
+        // deletion
+        let mut now = doc.clone();
+        now.apply(Transaction { ops: ops.clone(), ..Transaction::user() })?;
+        for id in breaks.into_iter().map(|i| &doc.blocks()[i].id).filter(|id| now.block(id).is_some()) {
+            ops.extend(now.set_page_break_op(id, false)?);
+        }
     }
     doc.keep_page_breaks_in(i0..i0 + 1, &mut ops)?;
     Ok((ops, at))
@@ -1991,6 +1987,18 @@ mod tests {
         let part = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 1, 1) };
         let part: Vec<String> = copy_blocks(s.doc(), &part).iter().map(look).collect();
         assert_eq!(part, ["<ruby>漢字<rt>かんじ</rt></ruby>", "[00見]甲"]);
+    }
+
+    /// Even if inserting between the halves of flags shifts the borders between letters, undo restores it
+    /// (before, the whole undo history was lost).
+    #[test]
+    fn letters_that_regroup_can_be_undone() {
+        let mut s = session(&["🇯🇯あ"]);
+        let sel = Selection::caret(pos(&s, 0, 0));
+        insert_text(&mut s, &sel, "🇯", &[], 0).unwrap();
+        assert_eq!(s.doc().blocks()[0].text(), "🇯🇯🇯あ");
+        assert!(s.undo().is_some());
+        assert_eq!(s.doc().blocks()[0].text(), "🇯🇯あ");
     }
 
     /// Pasting text with footnotes or math into the middle of base characters does not put the reading over
