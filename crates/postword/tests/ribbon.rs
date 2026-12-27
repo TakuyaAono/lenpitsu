@@ -147,11 +147,12 @@ fn picking_a_font_keeps_the_selection_and_typing() {
     assert!(h.query_by_label(&tr("font-follow-body")).is_none() && fonts(&h).is_empty());
 }
 
-/// Pressing the button of a command that is not made yet does nothing, and hovering says so. The same in the
-/// list of the command search.
+/// Of the commands that are not made yet, only the table of contents has a button (the others are not on the
+/// ribbon). Pressing it does nothing, and hovering says so. The command search shows all of them, and says
+/// the same.
 #[test]
 fn commands_not_made_yet_say_so() {
-    let not_yet = [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
+    let hidden = [ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
     for lang in ["ja", "en", "zh-Hans"] {
         let mut h = harness(Document::new(), lang, 1280.0);
         let why = tr("not-yet");
@@ -161,7 +162,7 @@ fn commands_not_made_yet_say_so() {
             h.run_steps(3);
             for cmd in t.groups.iter().flat_map(|g| &g.items).map(|i| i.cmd) {
                 let says = h.state().cmd_state(cmd).why == Some("not-yet");
-                assert_eq!(says, not_yet.contains(&cmd), "{cmd:?}");
+                assert_eq!(says, cmd == ids::INSERT_TOC, "{cmd:?}");
                 if !says {
                     continue;
                 }
@@ -175,6 +176,9 @@ fn commands_not_made_yet_say_so() {
                 assert!(h.query_by_label(&why).is_some(), "{lang} {name}");
             }
         }
+        for cmd in hidden {
+            assert_eq!(h.state().cmd_state(cmd).why, Some("not-yet"));
+        }
         // It does not say "works in the writing view" even while looking at the pages
         let ctx = h.ctx.clone();
         h.state_mut().run(ids::VIEW_PAGE, &ctx);
@@ -185,7 +189,7 @@ fn commands_not_made_yet_say_so() {
         h.run_steps(3);
         h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("command-search")).click();
         h.run_steps(3);
-        let name = command::info(ids::INSERT_TOC).unwrap().label();
+        let name = command::info(ids::COLUMNS).unwrap().label();
         h.event(egui::Event::Text(name.clone()));
         h.run_steps(4);
         h.get_by_role_and_label(egui::accesskit::Role::Button, &name).hover();

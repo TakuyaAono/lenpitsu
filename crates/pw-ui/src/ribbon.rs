@@ -230,9 +230,9 @@ pub fn default_tabs() -> Vec<Tab> {
             "design",
             "tab-design",
             vec![
-                g("group-design-theme", vec![l(ids::THEME)]),
-                g("group-design-look", vec![l(ids::COLORS), l(ids::FONTS), l(ids::USED_FONTS)]),
-                g("group-design-styles", vec![l(ids::EDIT_STYLES)]),
+                // Themes, color sets and styles are not shown until they are made (they appear in the command
+                // search)
+                g("group-design-look", vec![l(ids::FONTS), l(ids::USED_FONTS)]),
             ],
         ),
         tab(
@@ -247,7 +247,6 @@ pub fn default_tabs() -> Vec<Tab> {
                     "group-layout-direction",
                     vec![l(ids::YOKOGAKI), l(ids::GENKO), s(ids::GRID)],
                 ),
-                g("group-layout-columns", vec![l(ids::COLUMNS)]),
                 g("group-layout-document", vec![l(ids::DOCUMENT_FORMAT)]),
             ],
         ),
