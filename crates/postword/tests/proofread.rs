@@ -439,7 +439,7 @@ fn open_kind(t: &mut Test, name: &str) {
 }
 
 fn chosen(t: &Test) -> String {
-    t.h.query_all_by_role(Role::Tab).filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)).next_back().and_then(|n| n.accesskit_node().label()).unwrap_or_default()
+    t.h.query_all_by_role(Role::Tab).rfind(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)).and_then(|n| n.accesskit_node().label()).unwrap_or_default()
 }
 
 fn name_box(t: &Test) -> String {
