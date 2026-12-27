@@ -4,6 +4,7 @@
 //! It is an EPUB with only the copied paragraphs (written in the same way as when saving). Other apps see
 //! only the text. Nothing is written to disk.
 
+#[cfg(windows)]
 use pw_canvas::ClipLink;
 use pw_export::SaveOptions;
 use pw_model::{Block, Document, IdGen};
