@@ -72,7 +72,9 @@ Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Stu
 
 ## Network use and privacy
 
-- Lenpitsu itself goes online only when you choose to download a font
+- Lenpitsu itself goes online in two cases only. Your document is never sent
+  - When you choose to download a font
+  - When it starts, to check GitHub for a new version (Windows only, at most once a day). It sends only a request for the list of versions. You can turn this off under Lenpitsu updates in Settings
 - It accepts connections from AI apps on the same PC only
 - **What an AI app reads from your document may be sent to the company behind that app.** Check the terms of the AI app you use
 - With "Ask AI to proofread", Claude receives the title, the text, your notes to the AI and the proofreading instructions. If you ask about a selection, the text is limited to the selection and one paragraph on each side. You press Send yourself in Claude Desktop
