@@ -465,8 +465,6 @@ impl GridFonts {
 mod tests {
     use super::*;
 
-    /// Long readings next to each other do not overlap. If the neighbour has no ruby, they stick out by up to
-    /// half a cell.
     /// A combining mark right after a footnote number or a formula is not put on the character before the
     /// number or on the formula.
     #[test]
@@ -480,6 +478,8 @@ mod tests {
         }
     }
 
+    /// Long readings next to each other do not overlap. Without furigana on the neighbor, a reading extends
+    /// up to half a cell.
     #[test]
     fn long_readings_of_neighbours_do_not_overlap() {
         let mut m = Document::new();
