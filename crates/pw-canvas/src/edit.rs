@@ -1897,6 +1897,18 @@ mod tests {
         assert_eq!(part, ["<ruby>漢字<rt>かんじ</rt></ruby>", "[00見]甲"]);
     }
 
+    /// Pasting line breaks inside a paragraph of a word processor, or other line break characters, does not
+    /// join the lines.
+    #[test]
+    fn every_kind_of_line_break_is_pasted_as_a_break() {
+        for c in ["\n", "\r\n", "\r", "\u{B}", "\u{85}", "\u{2028}", "\u{2029}"] {
+            let mut s = rich("");
+            let at = Selection::caret(pos(&s, 0, 0));
+            insert_text(&mut s, &at, &format!("一{c}二"), &[], 0).unwrap();
+            assert_eq!(s.doc().plain_text(), "一\n二", "{c:?}");
+        }
+    }
+
     /// Copying part of a table does not lose formatting, furigana or footnotes.
     #[test]
     fn parts_of_tables_keep_everything() {
