@@ -181,7 +181,7 @@ impl Mock {
             assert!(go("/auth/callback?state=x&code=stolen").starts_with("HTTP/1.1 404"));
             go(&path)
         });
-        let page = Page { language: "ja".into(), done: "終わり<b>".into(), failed: "だめ".into() };
+        let page = Page { language: "ja".into(), done: "終わり<b>".into(), failed: "だめ".into(), plan: "プラン".into() };
         let r = w.finish(&page, &Cancel::new());
         (r, q, browser.join().unwrap())
     }
@@ -308,11 +308,17 @@ fn a_sign_in_that_is_not_right_is_refused() {
     let (r, _, page) = m.sign_in(&ai, "error=access_denied");
     assert_eq!(r, Err(AskError::Declined));
     assert!(page.contains("だめ"));
-    assert!(matches!(m.sign_in(&ai, "code=C").0, Err(AskError::Other(_))), "登録の名前がない");
+    // Shows where it stopped and the name of the error. The description is not shown
+    let (r, _, page) = m.sign_in(&ai, "error=server_error&error_description=a%40example.com");
+    assert_eq!(r, Err(AskError::SignIn("authorize: server_error".into())));
+    assert!(page.contains("だめ (authorize: server_error)") && !page.contains("example.com"));
+    let (r, _, page) = m.sign_in(&ai, "error=subscription_sharing_user_not_eligible");
+    assert!(r == Err(AskError::Plan) && page.contains("プラン"));
+    assert!(matches!(m.sign_in(&ai, "code=C").0, Err(AskError::SignIn(_))), "登録の名前がない");
     for (claim, v) in [("iss", json!("https://example.com")), ("aud", json!("oaiapp_2")), ("nonce", json!("old")), ("exp", json!(1)), ("sub", json!(""))] {
         m.world(|w| w.claims = vec![(claim, v)]);
         let r = m.sign_in(&ai, "code=C&client_id=oaiapp_1").0;
-        assert!(matches!(&r, Err(AskError::Other(s)) if s.starts_with("ID token")), "{claim}: {r:?}");
+        assert!(matches!(&r, Err(AskError::SignIn(s)) if s.starts_with("ID token")), "{claim}: {r:?}");
         assert_eq!(ai.account(), None);
     }
     // Without permission to use the plan, only the registration is remembered, and next time permission is
@@ -322,7 +328,7 @@ fn a_sign_in_that_is_not_right_is_refused() {
     assert_eq!(ai.account(), None);
     m.world(|w| w.scope = None);
     let (r, q, _) = m.sign_in(&ai, "code=C&client_id=oaiapp_2");
-    assert!(matches!(r, Err(AskError::Other(_))), "違う登録の名前");
+    assert!(matches!(r, Err(AskError::SignIn(_))), "違う登録の名前");
     assert!(q["client_id"] == "oaiapp_1" && !q.contains_key("agent_name_hint"));
     assert_eq!(m.sign_in(&ai, "code=C").0, Ok(()));
 }

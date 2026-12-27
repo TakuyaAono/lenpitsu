@@ -18,6 +18,8 @@ pub struct Page {
     pub done: String,
     /// When it did not finish.
     pub failed: String,
+    /// When the current plan cannot use it.
+    pub plan: String,
 }
 
 /// A login in progress.
@@ -104,10 +106,15 @@ fn first_line(s: &mut TcpStream) -> Option<String> {
 pub(crate) struct Browser(TcpStream);
 
 impl Browser {
-    /// Shows whether it finished.
-    pub fn show(mut self, page: &Page, ok: bool) {
+    /// Shows whether it finished. If there is a name of an error, adds it so that it can be reported.
+    pub fn show(mut self, page: &Page, failed: Option<&AskError>) {
         let safe = |s: &str| s.replace('&', "&amp;").replace('<', "&lt;").replace('"', "&quot;");
-        let text = safe(if ok { &page.done } else { &page.failed });
+        let text = safe(&match failed {
+            None => page.done.clone(),
+            Some(AskError::Plan) => page.plan.clone(),
+            Some(AskError::SignIn(why)) => format!("{} ({why})", page.failed),
+            Some(_) => page.failed.clone(),
+        });
         let body = format!(
             "<!DOCTYPE html><html lang=\"{}\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>Lenpitsu</title>\
 <style>body{{font-family:system-ui,sans-serif;max-width:32em;margin:20vh auto;padding:0 1em;line-height:1.7}}</style></head><body><p>{text}</p></body></html>",

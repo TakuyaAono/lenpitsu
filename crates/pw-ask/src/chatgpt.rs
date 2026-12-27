@@ -134,6 +134,11 @@ fn refused(status: u32, code: &str) -> AskError {
 fn code_of(v: &Value) -> String {
     let e = &v["error"];
     let code = [&e["code"], &v["code"], &e["type"], e].into_iter().find_map(|c| c.as_str()).unwrap_or("");
+    plain(code)
+}
+
+/// Leaves only the letters used in names.
+fn plain(code: &str) -> String {
     code.chars().filter(|c| c.is_ascii_alphanumeric() || "._-".contains(*c)).take(80).collect()
 }
 
@@ -455,9 +460,14 @@ impl Pending {
             if ["invalid_client", "unauthorized_client"].contains(&e) {
                 self.forget_client()?;
             }
-            return Err(AskError::Declined);
+            // Tells only the name of the error (there is no knowing what is in the description)
+            return Err(match (e, refused(0, &plain(e))) {
+                ("access_denied", _) => AskError::Declined,
+                (_, AskError::Other(why)) => AskError::SignIn(format!("authorize: {why}")),
+                (_, known) => known,
+            });
         }
-        let code = back.get("code").ok_or(AskError::Declined)?;
+        let code = back.get("code").ok_or_else(|| AskError::SignIn("no code".into()))?;
         let client = match (&self.client, back.get("client_id")) {
             (Some(mine), Some(theirs)) if mine != theirs => return Err(AskError::Other("another client".into())),
             (Some(mine), _) => mine.as_str(),
@@ -478,7 +488,11 @@ impl Pending {
             if serde_json::from_slice::<Value>(&body).is_ok_and(|v| code_of(&v) == "invalid_client") {
                 self.forget_client()?;
             }
-            return Err(if e == AskError::Session { AskError::Declined } else { e });
+            return Err(match e {
+                AskError::Session => AskError::SignIn(format!("token: HTTP {status}")),
+                AskError::Other(why) => AskError::SignIn(format!("token: {why}")),
+                e => e,
+            });
         }
         let new: Issued = serde_json::from_slice(&body).map_err(|_| AskError::Other("the answer is not a token".into()))?;
         let id = new.id_token.ok_or_else(|| AskError::Other("no ID token".into()))?;
@@ -521,8 +535,11 @@ impl Waiting for Pending {
 
     fn finish(self: Box<Self>, page: &Page, cancel: &Cancel) -> Result<(), AskError> {
         let (back, browser) = login::wait(&self.listener, &self.state, cancel)?;
-        let out = self.exchange(&back, cancel);
-        browser.show(page, out.is_ok());
+        let out = self.exchange(&back, cancel).map_err(|e| match e {
+            AskError::Other(why) => AskError::SignIn(why),
+            e => e,
+        });
+        browser.show(page, out.as_ref().err());
         out
     }
 }

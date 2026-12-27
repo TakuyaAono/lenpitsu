@@ -217,6 +217,7 @@ impl Trouble {
                 AskError::Plan => (t!("proof-err-plan"), t!("proof-err-plan-note"), (t!("proof-other-ai"), CardAct::OtherAi)),
                 AskError::Scope => (t!("proof-err-scope"), t!("proof-err-scope-note"), (t!("proof-allow"), CardAct::Resume)),
                 AskError::Declined => (t!("proof-err-declined"), t!("proof-err-declined-note"), (t!("proof-open-again"), CardAct::Resume)),
+                AskError::SignIn(why) => (t!("proof-err-declined"), t!("proof-err-sign-in-why", error = why.as_str()), (t!("proof-login"), CardAct::Resume)),
                 AskError::Session => (t!("proof-err-session"), t!("proof-err-session-note"), (t!("proof-login"), CardAct::Resume)),
                 AskError::Busy => (t!("proof-err-busy"), t!("proof-err-busy-note"), again()),
                 AskError::Offline(_) => (t!("proof-err-offline"), t!("proof-err-offline-note"), again()),
@@ -409,7 +410,7 @@ impl App {
         let (tx, news) = channel();
         let (cancel, wake) = (Cancel::new(), self.ai.context());
         let stop = cancel.clone();
-        let page = Page { language: pw_i18n::language(), done: t!("proof-login-page-done"), failed: t!("proof-login-page-failed") };
+        let page = Page { language: pw_i18n::language(), done: t!("proof-login-page-done"), failed: t!("proof-login-page-failed"), plan: t!("proof-login-page-plan") };
         std::thread::spawn(move || {
             let tell = |n| {
                 let _ = tx.send(n);

@@ -51,6 +51,9 @@ pub enum AskError {
     Session,
     /// The login was declined.
     Declined,
+    /// Declined partway through the login, or the reply was wrong (where it stopped, and the name of the
+    /// error given by the other side; without the login information).
+    SignIn(String),
     /// The answer was too long and ended partway.
     TooLong,
     /// There is no model that can be used.
