@@ -293,3 +293,27 @@ fn overwriting_replaces_when_committed() {
         assert!(h.state().canvas().overwrite(), "上書きのまま");
     }
 }
+
+/// Text that arrives during a composition without going through the IME (tools that type canned text and so
+/// on) is not lost. It goes in in the order it arrived.
+#[test]
+fn text_that_bypasses_the_ime_is_kept_while_composing() {
+    for (event, want) in [(Event::Text("目".into()), "二つの目"), (Event::Paste("目".into()), "二つの目")] {
+        let mut h = harness();
+        text(&mut h, "二");
+        h.run_steps(1);
+        let _c = h.state().ime().unwrap().tsf().compose_for_test("つの").unwrap();
+        h.run_steps(2);
+        assert!(h.state().ime().unwrap().is_composing());
+        h.event(event);
+        h.run_steps(2);
+        assert_eq!(plain(&h), want);
+        assert!(!h.state().ime().unwrap().is_composing());
+        // Composing can go on afterwards
+        let _c = h.state().ime().unwrap().tsf().compose_for_test("が").unwrap();
+        h.run_steps(2);
+        text(&mut h, "痛");
+        h.run_steps(1);
+        assert_eq!(plain(&h), format!("{want}が痛"));
+    }
+}

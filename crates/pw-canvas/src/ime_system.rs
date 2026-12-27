@@ -94,7 +94,6 @@ impl ImeBridge {
         let composing = last.is_some();
         self.preedit = last;
         let mut typed = Vec::new();
-        let committed = events.iter().any(|e| matches!(e, Event::Ime(ImeEvent::Commit(_))));
         events.retain_mut(|e| match e {
             Event::Ime(ImeEvent::Commit(t)) => {
                 let t = std::mem::take(t);
@@ -106,7 +105,9 @@ impl ImeBridge {
                 true
             }
             Event::Ime(_) => false,
-            Event::Text(t) if composing && committed => {
+            // Text that arrives during a composition without going through the IME is also inserted here (the
+            // canvas takes no keys during a composition)
+            Event::Text(t) if composing => {
                 typed.push(std::mem::take(t));
                 false
             }
@@ -266,6 +267,10 @@ mod tests {
         // If the next composition starts right after committing, they are put in here
         let mut e = vec![text("a"), commit("花"), preedit("k")];
         assert_eq!(b.take(&mut e), ["a", "花"]);
+        assert!(e.is_empty() && b.is_composing());
+        // Text that arrives during a composition is not lost either
+        let mut e = vec![text("目")];
+        assert_eq!(b.take(&mut e), ["目"]);
         assert!(e.is_empty() && b.is_composing());
         // Nothing is entered when it is canceled
         let mut e = vec![preedit("")];

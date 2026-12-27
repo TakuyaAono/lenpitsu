@@ -224,6 +224,16 @@ impl DebugLog {
     }
 }
 
+/// Whether text for the document has arrived (typed or pasted).
+#[cfg(windows)]
+fn typed(e: &egui::Event) -> bool {
+    match e {
+        egui::Event::Text(t) => t.chars().any(|c| !c.is_control()),
+        egui::Event::Paste(_) => true,
+        _ => false,
+    }
+}
+
 impl App {
     /// Prepares the egui context (UI fonts and colors). True if a UI font was found.
     pub fn setup_context(ctx: &egui::Context) -> bool {
@@ -628,6 +638,13 @@ impl App {
     /// The screen of one frame.
     pub fn ui(&mut self, ui: &mut Ui) {
         let now = self.now_ms();
+        // Text that does not go through the IME can also arrive during a composition (tools that type canned
+        // text, handwriting and emoji input and so on). The canvas takes no keys during a composition, so to
+        // avoid losing the text, the composition is committed first and the text is inserted after it
+        #[cfg(windows)]
+        if self.canvas.is_focused() && ui.input(|i| i.events.iter().any(typed)) {
+            self.commit_ime();
+        }
         #[cfg(windows)]
         if let Some(ime) = &mut self.ime {
             ime.before(&mut self.canvas, &mut self.session, now);
