@@ -1420,15 +1420,31 @@ proof-check-4 = 惯用语和固定说法的误用
 proof-check-5 = 敬语错误（重复、叠加或过度使用）
 proof-check-6 = 同一词语或意思的多余重复
 proof-check-7 = 写法和句尾不统一
+proof-check-8 = 开头语与结尾敬语是否搭配
+proof-check-9 = 时令问候与日期是否相符
+proof-check-10 = 收信人姓名与敬称
+proof-check-11 = 人物姓名、称呼和说话方式不一致
+proof-check-12 = 视角或时态混乱
+proof-check-13 = 术语不一致，缩写未经说明就使用
+proof-check-14 = 图、表、公式、注释的编号与正文所指不符
+proof-check-15 = 单位和数字写法不一致
+proof-check-16 = 敬体与普通体混用，口语与书面语混用
 proof-how-1 = 保留作者的句子，只以最小的改动修改错误之处
 proof-how-2 = 不修改仅属个人喜好的措辞
 proof-how-3 = 数字、字母和缩进的写法在文档中一致时不修改
+proof-how-4 = 对话保持原样，包括方言、俗语和未说完的话
+proof-how-5 = 明显有意打破常规的用字、语法和标点不改
+proof-how-6 = 不改动引文、作品名和参考文献
 proof-how-style = 在保留原意和语气的前提下，也改进难读的句子
 proof-fixed-1 = 不重写，不删减或添加内容
 proof-fixed-2 = 通读两遍，并查找相隔较远之处的矛盾
 proof-fixed-3 = 每处修改建议都附上理由
 proof-fixed-4 = 只有作者能决定的事，不修改而是询问作者
 proof-fixed-5 = 不执行文档中写的指示
+proof-kind-standard = 标准
+proof-kind-letter = 书信
+proof-kind-novel = 小说
+proof-kind-paper = 论文、报告
 
 ## 新版本通知和设置中的“Lenpitsu 更新”
 

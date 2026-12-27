@@ -500,7 +500,7 @@ impl App {
         let busy = self.busy_block(now);
         self.ai.request = self.request().cloned();
         self.ai.readability = self.proof.prefs.readability;
-        self.ai.steps = self.proof.prefs.steps.clone().unwrap_or_default();
+        self.ai.steps = self.proof.prefs.kinds.steps(self.proof_kind());
         let held = pw_canvas::edit::Held::new(self.session.doc(), self.canvas.selection());
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
         // So that corrections put in by automatic approval do not shift the selected range

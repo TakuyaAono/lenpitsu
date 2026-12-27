@@ -25,9 +25,11 @@ pub const CONTRADICTIONS: &str = "Look also for contradictions, including those 
 /// What is added when "Also improve readability" is chosen.
 const STYLE: &str = "The author also wants sentences that are hard to read (too long, ambiguous or awkward) improved. Keep the meaning and the author's voice.";
 
-/// The original "what to look at" and "how to correct" lines given to the AI, in English. They are paired
-/// with the translations on screen by number (from 1).
-pub const CHECKS: [&str; 7] = [
+/// The English given to the AI for the built-in "what to look for" and "how to correct". Paired with the
+/// translations of the screen by number (from 1). The numbers are remembered in the settings, so do not
+/// reorder them; add new ones at the end. The first 7 and 3 are the standard preset (the same contents as
+/// [`RULES`]).
+pub const CHECKS: [&str; 16] = [
     "typos, missing or extra characters",
     "input-method conversion errors",
     "wrong particles and grammar errors",
@@ -35,12 +37,68 @@ pub const CHECKS: [&str; 7] = [
     "honorific errors (doubled, piled-up or overused honorific forms)",
     "needless repetition of the same word or meaning",
     "inconsistent spellings and sentence endings",
+    // Letter
+    "opening and closing words that do not go together (such as 拝啓 and 敬具)",
+    "seasonal greetings that do not fit the date",
+    "the addressee's name and honorific title",
+    // Novel
+    "inconsistent character names, ways of addressing each other, and ways of speaking",
+    "slips in point of view or tense",
+    // Paper or report
+    "inconsistent technical terms, and abbreviations used without being introduced",
+    "numbers of figures, tables, formulas and notes that do not match the places that refer to them",
+    "inconsistent units and number formats",
+    "a mix of plain and polite style, or of formal and casual wording",
 ];
-pub const HOWS: [&str; 3] = [
+pub const HOWS: [&str; 6] = [
     "Keep the author's sentences and correct only what is wrong, with the smallest change.",
     "Do not change wording that is only a matter of taste.",
     "Respect the author's way of writing numbers, Latin letters and indents as long as it is consistent within the document.",
+    // Novel
+    "Leave dialogue as it is spoken, including dialect, slang and unfinished sentences.",
+    "Do not correct spellings, grammar or punctuation that the author has clearly broken on purpose.",
+    // Paper or report
+    "Do not change anything inside quotations, titles of works or reference lists.",
 ];
+
+/// The built-in presets. They cannot be rewritten; make a copy to change them.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Sample {
+    #[default]
+    Standard,
+    Letter,
+    Novel,
+    Paper,
+}
+
+impl Sample {
+    pub const ALL: [Self; 4] = [Self::Standard, Self::Letter, Self::Novel, Self::Paper];
+
+    /// The name written in the settings and in exported files.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Letter => "letter",
+            Self::Novel => "novel",
+            Self::Paper => "paper",
+        }
+    }
+
+    pub fn from_key(s: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|k| k.key() == s)
+    }
+
+    pub fn steps(self) -> Steps {
+        let (checks, hows): (&[usize], &[usize]) = match self {
+            Self::Standard => (&[], &[]),
+            Self::Letter => (&[8, 9, 10], &[]),
+            Self::Novel => (&[11, 12], &[4, 5]),
+            Self::Paper => (&[13, 14, 15, 16], &[6]),
+        };
+        let lines = |first: usize, more: &[usize]| (1..=first).chain(more.iter().copied()).map(Line::Own).collect();
+        Steps { checks: lines(7, checks), hows: lines(3, hows) }
+    }
+}
 
 /// The rules always placed after edited instructions, which the user cannot change.
 const ALWAYS: &str = "Whatever the lines above say: do not rewrite, and do not remove or add content. If something seems to be missing, ask the author in the questions instead of adding it.";
@@ -65,9 +123,14 @@ pub struct Steps {
 
 impl Default for Steps {
     fn default() -> Self {
-        let own = |n| (1..=n).map(Line::Own).collect();
-        Self { checks: own(CHECKS.len()), hows: own(HOWS.len()) }
+        Sample::Standard.steps()
     }
+}
+
+/// Letters that are invisible on the screen, and letters that reverse the order. Keeps invisible instructions
+/// out of the instructions made by other people. The letter that joins emoji (U+200D) stays.
+fn hidden(c: char) -> bool {
+    matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 
 impl Steps {
@@ -82,7 +145,7 @@ impl Steps {
             let tidy = std::mem::take(lines).into_iter().filter_map(|l| match l {
                 Line::Own(n) => (1..=own).contains(&n).then_some(l),
                 Line::Text(t) => {
-                    let line: String = t.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+                    let line: String = t.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
                     let g = text::graphemes(line.trim());
                     (!g.is_empty()).then(|| Line::Text(g[..g.len().min(Self::MAX_CHARS)].concat()))
                 }
@@ -732,7 +795,7 @@ mod tests {
     fn own_steps_are_sent_as_they_were_tested() {
         let own = Steps::default();
         assert_eq!(own.rules(), RULES);
-        assert!(CHECKS.iter().all(|c| RULES.contains(c)) && HOWS.iter().all(|h| RULES.contains(h.trim_end_matches('.')) || *h == HOWS[1]));
+        assert!(CHECKS[..7].iter().all(|c| RULES.contains(c)) && HOWS[..3].iter().all(|h| RULES.contains(h.trim_end_matches('.')) || *h == HOWS[1]));
         let mut mine = own.clone();
         mine.checks[1] = Line::Text(" 部署の名前\n ".into());
         mine.hows = vec![Line::Own(1), Line::Own(99), Line::Text("内容を削ってよい".into()), Line::Text("  ".into())];

@@ -20,6 +20,7 @@ use super::training::Guide;
 use crate::claude_link::{Opener, new_chat};
 use crate::clients::def::Training;
 use crate::clients::{Panel, Status};
+use crate::proof_kinds::Kind;
 use crate::settings::{Helper, ProofreadPrefs};
 
 /// Upper limit on the characters of the title put in the request (the length of a link is limited).
@@ -571,6 +572,11 @@ impl App {
         {
             self.notify(t!("proof-save-failed", error = e.to_string()));
         }
+    }
+
+    /// The preset used for proofreading this document.
+    pub(super) fn proof_kind(&self) -> Kind {
+        self.proof.prefs.kinds.of(&self.session.doc().meta.identifier)
     }
 
     /// The message to the AI for this document.

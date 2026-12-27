@@ -12,6 +12,7 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::claude_link::MAX_URL;
 use postword::clients::{Panel, Status, def};
+use postword::proof_kinds::Kinds;
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
 use pw_core::proofread::{CHECKS, HOWS, Steps, guide};
@@ -477,11 +478,11 @@ fn the_steps_can_be_seen_changed_and_reset() {
     assert!(t.dialog("proof-steps-title") && t.sees("proof-steps-edited") && t.sees("proof-steps-translated-edited"));
     let sent = raw(&t);
     assert!(sent.contains("敬語をそろえる") && !sent.contains(&tr("proof-check-1")), "{sent}");
-    for c in CHECKS.iter().chain(&HOWS) {
+    for c in CHECKS[..7].iter().chain(&HOWS[..3]) {
         assert!(sent.contains(c), "{c}");
     }
     let kept = std::fs::read_to_string(&file).unwrap();
-    assert!(kept.contains("[[proofread.sets]]") && kept.contains("敬語をそろえる"), "{kept}");
+    assert!(kept.contains("[[proofread.kinds]]") && kept.contains("敬語をそろえる"), "{kept}");
 
     // It stays after a restart, and when the UI language changes
     let mut u = start(postword::sample_document(), "en", Status::Registered, Some(&file));
@@ -490,14 +491,14 @@ fn the_steps_can_be_seen_changed_and_reset() {
     let _ja = pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja"));
 
     t.click("proof-steps-reset");
-    assert!(t.sees("proof-steps-reset-done") && raw(&t) == first && Settings::load_from(&file).proofread.steps.is_none());
+    assert!(t.sees("proof-steps-reset-done") && raw(&t) == first && Settings::load_from(&file).proofread.kinds == Kinds::default());
     t.click("proof-steps-reset-undo");
     assert!(!t.sees("proof-steps-reset-done") && raw(&t) == sent);
     t.click("proof-steps-reset");
     t.h.key_press(Key::Escape);
     t.h.run_steps(3);
     assert!(!t.dialog("proof-steps-title") && t.sees("proof-start"), "頼み方に戻る");
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("sets"));
+    assert!(!std::fs::read_to_string(&file).unwrap().contains("kind"));
 
     // It can be opened from the settings too
     t.h.state_mut().open_settings(SettingsTab::Proofread);

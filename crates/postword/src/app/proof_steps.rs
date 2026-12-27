@@ -6,7 +6,7 @@
 
 use egui::{Id, Key, Modifiers, Ui, vec2};
 use pw_core::AiPolicy;
-use pw_core::proofread::{CHECKS, HOWS, Line, Steps, guide};
+use pw_core::proofread::{CHECKS, HOWS, Line, Sample, Steps, guide};
 use pw_i18n::{t, tr};
 use pw_model::text;
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
@@ -14,6 +14,7 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
+use crate::proof_kinds::{Kind, Own};
 
 /// The fields being edited (one item per line).
 struct Draft {
@@ -34,7 +35,7 @@ pub(super) struct Window {
     raw: bool,
     draft: Option<Draft>,
     /// The instructions before restoring the original ("Undo").
-    before_reset: Option<Steps>,
+    before_reset: Option<Own>,
 }
 
 fn shown(l: &Line, key: &str) -> String {
@@ -140,7 +141,7 @@ impl App {
         ui.horizontal_wrapped(|ui| {
             ui.spacing_mut().item_spacing.x = 8.0;
             let hit = widgets::link(ui, &t!("proof-steps-link")).clicked();
-            if self.proof.prefs.steps.is_some() {
+            if matches!(self.proof_kind(), Kind::Own(_)) {
                 edited_mark(ui);
             }
             hit
@@ -163,7 +164,8 @@ impl App {
             return;
         }
         let Some(mut w) = self.proof.steps.take() else { return };
-        let steps = self.proof.prefs.steps.clone().unwrap_or_default();
+        let kind = self.proof_kind();
+        let steps = self.proof.prefs.kinds.steps(kind);
         let close = t!("dialog-close");
         let (save, cancel, yes, no) = (t!("proof-steps-save"), t!("confirm-cancel"), t!("proof-steps-discard-yes"), t!("proof-steps-discard-no"));
         let button = |kind, text, enabled| FooterButton { kind, text, enabled };
@@ -211,7 +213,7 @@ impl App {
                 None => {
                     wrapped(ui, theme::body(t!("proof-steps-lead")));
                     ui.add_space(12.0);
-                    let edited = self.proof.prefs.steps.is_some();
+                    let edited = matches!(kind, Kind::Own(_));
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         let names = [t!("proof-steps-view"), t!("proof-steps-raw")];
@@ -263,7 +265,25 @@ impl App {
                 }
             });
         });
-        let set = |s: Steps| Some(s).filter(|s| *s != Steps::default());
+        // Until there is a screen with the list of presets, what was rewritten is one preset without a name,
+        // and the default
+        let put = |app: &mut Self, o: Own| {
+            app.update_proofread(|p| {
+                if p.kinds.put(o.clone()) {
+                    p.kinds.usual = Kind::Own(o.id);
+                }
+            });
+        };
+        let remove = |app: &mut Self, o: &Own| {
+            app.update_proofread(|p| {
+                p.kinds.own.retain(|x| x.id != o.id);
+                p.kinds.usual = Kind::Sample(o.base);
+            });
+        };
+        let own = match kind {
+            Kind::Own(id) => self.proof.prefs.kinds.find(id).cloned(),
+            Kind::Sample(_) => None,
+        };
         if let Some(d) = &mut w.draft {
             match out.button {
                 Some(0) if leaving => w.draft = None,
@@ -271,7 +291,16 @@ impl App {
                 _ if leaving && out.cancelled => d.leaving = false,
                 b if ctrl_enter || b == Some(0) => {
                     if let Some(s) = ready {
-                        self.update_proofread(|p| p.steps = set(s.clone()));
+                        let base = match (&own, kind) {
+                            (Some(o), _) => o.base,
+                            (None, Kind::Sample(s)) => s,
+                            (None, Kind::Own(_)) => Sample::Standard,
+                        };
+                        let o = own.unwrap_or_else(|| Own { id: self.proof.prefs.kinds.new_id(), name: String::new(), base, steps: base.steps() });
+                        match s == base.steps() {
+                            true => remove(self, &o),
+                            false => put(self, Own { steps: s, ..o }),
+                        }
                         (w.draft, w.before_reset) = (None, None);
                     }
                 }
@@ -290,10 +319,12 @@ impl App {
         if edit {
             w.draft = Some(Draft::new(&steps));
         } else if reset {
-            w.before_reset = Some(steps);
-            self.update_proofread(|p| p.steps = None);
-        } else if undo && let Some(s) = w.before_reset.take() {
-            self.update_proofread(|p| p.steps = set(s.clone()));
+            if let Some(o) = own {
+                remove(self, &o);
+                w.before_reset = Some(o);
+            }
+        } else if undo && let Some(o) = w.before_reset.take() {
+            put(self, o);
         }
         if out.button.is_none() && !out.cancelled {
             self.proof.steps = Some(w);

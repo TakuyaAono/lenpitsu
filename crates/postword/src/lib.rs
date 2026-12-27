@@ -13,6 +13,7 @@ pub mod lang;
 pub mod no_font;
 pub mod print;
 pub mod save_dialog;
+pub mod proof_kinds;
 pub mod settings;
 pub mod update;
 

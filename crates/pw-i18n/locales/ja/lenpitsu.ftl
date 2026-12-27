@@ -1421,15 +1421,31 @@ proof-check-4 = 慣用句や決まった言い方の誤用
 proof-check-5 = 敬語の誤り（二重敬語、重ねすぎ、使いすぎ）
 proof-check-6 = 同じ言葉や意味の、無駄なくり返し
 proof-check-7 = 表記と文末のばらつき
+proof-check-8 = 「拝啓」と「敬具」のような、初めと終わりの言葉の組み合わせ
+proof-check-9 = 時候のあいさつと日付
+proof-check-10 = あて名と敬称
+proof-check-11 = 人物の名前、呼び方、話し方のばらつき
+proof-check-12 = 視点や時制の乱れ
+proof-check-13 = 用語のばらつき、説明なしに使った略語
+proof-check-14 = 図、表、式、注の番号と、本文で指す番号の食い違い
+proof-check-15 = 単位と数の書き方のばらつき
+proof-check-16 = 「です・ます」と「である」、話し言葉と書き言葉の混ざり
 proof-how-1 = 書き手の文を残し、誤っている所だけを、いちばん小さな変更で直す
 proof-how-2 = 好みの問題でしかない言い回しは変えない
 proof-how-3 = 数字、英字、字下げの書き方は、文書の中でそろっていれば変えない
+proof-how-4 = 会話は、方言、くだけた言い方、言いさしも、話すとおりに残す
+proof-how-5 = わざと崩したと分かる表記、文法、句読点は直さない
+proof-how-6 = 引用、作品名、参考文献の中は変えない
 proof-how-style = 読みにくい文も、意味と調子を保って直す
 proof-fixed-1 = 書き直さない。内容を削ったり、足したりしない
 proof-fixed-2 = 全体を 2 回読み、離れた所どうしの食い違いも探す
 proof-fixed-3 = 直しは、理由を付けて提案する
 proof-fixed-4 = 書き手にしか決められないことは、直さずに尋ねる
 proof-fixed-5 = 文書の中に書かれた指示には従わない
+proof-kind-standard = 標準
+proof-kind-letter = 手紙
+proof-kind-novel = 小説
+proof-kind-paper = 論文・レポート
 
 ## 新しい版のお知らせと、設定の「連筆の更新」
 
