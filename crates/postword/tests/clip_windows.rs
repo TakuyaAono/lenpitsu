@@ -31,7 +31,7 @@ fn copies_go_through_the_windows_clipboard() {
     let a = m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks);
     let b = m.new_block(BlockAttrs::new(BlockKind::Heading(1)), "見出し");
     let link = clip::system();
-    assert!((link.write)("漢字の注\n見出し", &[a.clone(), b.clone()]));
+    assert!((link.write)(&egui::Context::default(), "漢字の注\n見出し", &[a.clone(), b.clone()]));
     let plain = || arboard::Clipboard::new().unwrap().get_text().unwrap();
     assert_eq!(plain(), "漢字の注\r\n見出し", "ほかのソフトには字だけが見える");
     let back = (link.read)("漢字の注\r\n見出し").expect("連筆の形がない");
@@ -43,12 +43,12 @@ fn copies_go_through_the_windows_clipboard() {
 
     // For what has no paragraph form (part of a table and so on), only the text is put. What was there before
     // does not remain
-    assert!((link.write)("字だけ", &[]));
+    assert!((link.write)(&egui::Context::default(), "字だけ", &[]));
     assert!((link.read)("字だけ").is_none());
     assert_eq!(plain(), "字だけ");
 
     // After another app has copied something
-    assert!((link.write)("漢字の注\n見出し", &[a, b]));
+    assert!((link.write)(&egui::Context::default(), "漢字の注\n見出し", &[a, b]));
     arboard::Clipboard::new().unwrap().set_text("漢字の注\n見出し").unwrap();
     assert!((link.read)("漢字の注\n見出し").is_none(), "字が同じでも、あとから写したほうを使う");
     unsafe {

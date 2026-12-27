@@ -2,9 +2,11 @@
 //! formatting also arrive when pasting into another Lenpitsu window.
 //!
 //! It is an EPUB with only the copied paragraphs (written in the same way as when saving). Other apps see
-//! only the text. Nothing is written to disk.
+//! only the text. On Windows it is put on the clipboard in a form of its own. The clipboard of Linux differs
+//! between X11 and Wayland, so only the text is put there, and the contents are handed over in a temporary
+//! place that only the user can read (`$XDG_RUNTIME_DIR`; it is in memory and goes away on logout). Neither
+//! is written to disk.
 
-#[cfg(windows)]
 use pw_canvas::ClipLink;
 use pw_export::SaveOptions;
 use pw_model::{Block, Document, IdGen};
@@ -27,7 +29,94 @@ pub fn unpack(bytes: &[u8]) -> Option<Vec<Block>> {
 /// The clipboard of this PC.
 #[cfg(windows)]
 pub fn system() -> ClipLink {
-    ClipLink { write: |text, blocks| windows_clip::write(text, pack(blocks).as_deref()), read: |text| unpack(&windows_clip::read(text)?) }
+    ClipLink { write: |_, text, blocks| windows_clip::write(text, pack(blocks).as_deref()), read: |text| unpack(&windows_clip::read(text)?) }
+}
+
+/// The clipboard of this PC.
+#[cfg(not(windows))]
+pub fn system() -> ClipLink {
+    ClipLink {
+        write: |ctx, text, blocks| {
+            if let Some(d) = shared::dir() {
+                shared::write(&d, text, pack(blocks).as_deref());
+            }
+            ctx.copy_text(text.to_string());
+            true
+        },
+        read: |text| unpack(&shared::read(&shared::dir()?, text)?),
+    }
+}
+
+/// Hands over the last copy in a place that exists only while the user is logged in.
+#[cfg(any(not(windows), test))]
+mod shared {
+    use std::path::{Path, PathBuf};
+
+    /// A place that only the user can enter (provided by the OS). Without it, only the text is handed over.
+    #[cfg(not(windows))]
+    pub fn dir() -> Option<PathBuf> {
+        std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|p| p.is_absolute() && p.is_dir())
+    }
+
+    fn file(dir: &Path) -> PathBuf {
+        dir.join("lenpitsu-copied")
+    }
+
+    fn plain(text: &str) -> String {
+        text.replace("\r\n", "\n")
+    }
+
+    /// Written in the order length of the text, text, contents. If there are no contents or they cannot be
+    /// written, what was there before does not remain.
+    pub fn write(dir: &Path, text: &str, own: Option<&[u8]>) {
+        let put = |own: &[u8]| {
+            let text = plain(text);
+            let len = u64::try_from(text.len()).unwrap_or(u64::MAX).to_le_bytes();
+            // Write under another name and then swap, so that the reader does not see a partly written file
+            let part = dir.join(format!("lenpitsu-copied-{}", std::process::id()));
+            let ok = std::fs::write(&part, [&len[..], text.as_bytes(), own].concat()).and_then(|()| std::fs::rename(&part, file(dir)));
+            if ok.is_err() {
+                let _ = std::fs::remove_file(&part);
+            }
+            ok.is_ok()
+        };
+        if !own.is_some_and(put) {
+            let _ = std::fs::remove_file(file(dir));
+        }
+    }
+
+    /// The contents of the last copy made in Lenpitsu, if its text is the same as `text`.
+    pub fn read(dir: &Path, text: &str) -> Option<Vec<u8>> {
+        let v = std::fs::read(file(dir)).ok()?;
+        let (len, rest) = v.split_first_chunk::<8>()?;
+        let (was, own) = rest.split_at_checked(usize::try_from(u64::from_le_bytes(*len)).ok()?)?;
+        (was == plain(text).as_bytes()).then(|| own.to_vec())
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::*;
+
+        #[test]
+        fn the_last_copy_is_handed_over() {
+            let d = std::env::temp_dir().join(format!("pw-shared-clip-{}", std::process::id()));
+            std::fs::create_dir_all(&d).unwrap();
+            assert_eq!(read(&d, "字"), None);
+            write(&d, "漢字\n次", Some(b"one"));
+            assert_eq!(read(&d, "漢字\r\n次").as_deref(), Some(&b"one"[..]));
+            assert_eq!(read(&d, "ほかで写した字"), None);
+            write(&d, "二", Some(b"two"));
+            assert_eq!((read(&d, "漢字\n次"), read(&d, "二")), (None, Some(b"two".to_vec())));
+            // After copying something without formatting, the previous one does not remain
+            write(&d, "二", None);
+            assert_eq!(read(&d, "二"), None);
+            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+            // A broken file does not cause a crash
+            std::fs::write(file(&d), [255; 9]).unwrap();
+            assert_eq!(read(&d, "二"), None);
+            std::fs::remove_dir_all(&d).unwrap();
+        }
+    }
 }
 
 #[cfg(windows)]

@@ -335,7 +335,7 @@ pub type Copied = (String, Vec<pw_model::Block>);
 pub struct ClipLink {
     /// Puts the text and the paragraphs on the clipboard. False if that is not possible (only the text is
     /// then given to egui).
-    pub write: fn(&str, &[pw_model::Block]) -> bool,
+    pub write: fn(&egui::Context, &str, &[pw_model::Block]) -> bool,
     /// The paragraphs that are on the clipboard together with the text to paste.
     pub read: fn(&str) -> Option<Vec<pw_model::Block>>,
 }
@@ -1565,7 +1565,7 @@ impl Canvas {
             t = " ".into();
         }
         let done = match self.clip {
-            Some(c) => (c.write)(&t, &blocks),
+            Some(c) => (c.write)(ctx, &t, &blocks),
             None => {
                 ctx.copy_text(t.clone());
                 true

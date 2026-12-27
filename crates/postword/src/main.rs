@@ -90,7 +90,6 @@ fn main() -> eframe::Result {
                 };
                 app.set_graphics(method, &i.name);
             }
-            #[cfg(windows)]
             app.canvas_mut().set_clip_link(Some(postword::app::clip::system()));
             app.set_settings_path(postword::settings::Settings::path());
             #[cfg(windows)]

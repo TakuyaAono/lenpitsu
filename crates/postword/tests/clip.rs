@@ -20,7 +20,7 @@ thread_local! {
 
 fn link() -> ClipLink {
     ClipLink {
-        write: |t, b| {
+        write: |_, t, b| {
             CLIP.set(Some((t.into(), clip::pack(b))));
             true
         },
@@ -146,7 +146,7 @@ fn the_latest_copy_wins() {
 #[test]
 fn nothing_is_cut_when_the_clipboard_is_busy() {
     let mut a = window(common::with_source("大事な文"));
-    a.state_mut().canvas_mut().set_clip_link(Some(ClipLink { write: |_, _| false, read: |_| None }));
+    a.state_mut().canvas_mut().set_clip_link(Some(ClipLink { write: |_, _, _| false, read: |_| None }));
     copy_all(&mut a, Event::Cut);
     assert_eq!(a.state().session().doc().plain_text(), "大事な文");
     assert_eq!(a.state().message(), Some(pw_i18n::tr("cut-failed").as_str()));
