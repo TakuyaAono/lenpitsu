@@ -3875,6 +3875,7 @@ dependencies = [
  "ja-diff",
  "jiff",
  "jsonc-parser",
+ "proptest",
  "pw-canvas",
  "pw-core",
  "pw-dirs",

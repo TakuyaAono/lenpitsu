@@ -392,6 +392,18 @@ struct Line {
 /// Ops that delete the selection (empty if there is no selection). Also returns the caret position after
 /// deleting. Page breaks the range spans are deleted too. The one before the starting paragraph is kept.
 pub(crate) fn delete_range_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
+    let (ops, at) = range_and_break_ops(doc, sel)?;
+    // When both sides of the deleted part join into one letter
+    if !ops.is_empty()
+        && let Err(e @ ModelError::GraphemeMerge(_)) = after_ops(doc, &ops, &at.block)
+    {
+        let (ops, sel) = regrouped(doc, &ops, Selection::caret(at)).ok_or(e)?;
+        return Ok((ops, sel.focus));
+    }
+    Ok((ops, at))
+}
+
+fn range_and_break_ops(doc: &Document, sel: &Selection) -> Result<(Vec<Op>, Position), ModelError> {
     let (mut ops, at) = range_ops(doc, sel, false)?;
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else { return Ok((ops, at)) };
@@ -758,8 +770,81 @@ pub(crate) fn commit(
         ..Transaction::user()
     }
     .with_selection(Some(before.clone()), Some(after.clone()));
-    session.commit(tx, coalesce, now_ms)?;
-    Ok(after)
+    match session.commit(tx.clone(), coalesce, now_ms) {
+        Ok(_) => Ok(after),
+        // The inserted letters, or both sides of the deleted part, join with a neighbor into one letter (such
+        // as when an emoji with a skin tone arrives in two parts)
+        Err(e @ ModelError::GraphemeMerge(_)) => {
+            let Some((ops, after)) = regrouped(session.doc(), &tx.ops, after) else { return Err(e) };
+            let tx = Transaction { ops, ..tx }.with_selection(Some(before.clone()), Some(after.clone()));
+            session.commit(tx, Coalesce::Never, now_ms)?;
+            Ok(after)
+        }
+        Err(e) => Err(e),
+    }
+}
+
+/// Joins pairs of letters and marks. The marks of a letter that joined with its neighbor are those of the
+/// side before. `None` when the letter that stands for math or a footnote would join with another letter.
+fn joined(parts: &[(&str, Vec<Mark>)]) -> Option<(String, Vec<Mark>)> {
+    let t: String = parts.iter().map(|p| p.0).collect();
+    if text::graphemes(&t).iter().any(|g| g.contains(pw_model::OBJECT) && g.chars().count() > 1) {
+        return None;
+    }
+    let mut marks = Vec::new();
+    let mut start = 0;
+    for (s, own) in parts {
+        let place = |i: usize| text::grapheme_index(&t, start + text::byte_offset(s, i).unwrap_or(s.len()));
+        marks.extend(own.iter().map(|m| Mark::new(m.kind.clone(), place(m.range.start)..place(m.range.end))).filter(|m| !m.range.is_empty()));
+        start += s.len();
+    }
+    Some((t, marks))
+}
+
+/// Replaces the Ops that cannot be applied because letters join with Ops that replace all the letters of the
+/// paragraph, and returns them with the adjusted caret.
+fn regrouped(doc: &Document, ops: &[Op], mut after: Selection) -> Option<(Vec<Op>, Selection)> {
+    let mut scratch = doc.clone();
+    let mut out = Vec::new();
+    for op in ops {
+        match scratch.apply_op(op) {
+            Ok(_) => {
+                out.push(op.clone());
+                continue;
+            }
+            Err(ModelError::GraphemeMerge(_)) => {}
+            Err(_) => return None,
+        }
+        let (id, gone, add, marks) = match op {
+            Op::InsertText { block, at, text, marks } => (block, *at..*at, text.as_str(), marks.clone()),
+            Op::DeleteText { block, range, .. } => (block, range.clone(), "", Vec::new()),
+            _ => return None,
+        };
+        let b = scratch.block(id)?.clone();
+        let (head, tail) = (text::slice(b.text(), 0..gone.start)?, text::slice(b.text(), gone.end..b.len())?);
+        let (t, marks) = joined(&[(head, b.marks().slice(0..gone.start)), (add, marks), (tail, b.marks().slice(gone.end..b.len()))])?;
+        let n = text::grapheme_len(add);
+        for p in [&mut after.anchor, &mut after.focus] {
+            if p.block == *id {
+                let byte = |s: &str, i: usize| text::byte_offset(s, i).unwrap_or(s.len());
+                let at = match p.offset {
+                    o if o <= gone.start => byte(head, o),
+                    o if o <= gone.start + n => head.len() + byte(add, o - gone.start),
+                    o => head.len() + add.len() + byte(tail, o - gone.start - n),
+                };
+                p.offset = text::grapheme_index(&t, at);
+            }
+        }
+        let swap = [
+            Op::DeleteText { block: id.clone(), range: 0..b.len(), text: b.text().to_string(), marks: b.marks().slice(0..b.len()) },
+            Op::InsertText { block: id.clone(), at: 0, text: t, marks },
+        ];
+        for op in swap {
+            scratch.apply_op(&op).ok()?;
+            out.push(op);
+        }
+    }
+    Some((out, after))
 }
 
 /// Inserts a string (replacing the selection). Splits into paragraphs if it contains line breaks. `marks` are
@@ -922,8 +1007,17 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         let n = text::grapheme_len(&l.text);
         if n > 0 {
             // When inserting in the middle of a furigana range, merging with that range is right
-            let within = left.marks().iter().any(|m| is_ruby(m) && m.range.start < at.offset && at.offset < m.range.end);
-            let marks = if within { inside(l) } else { apart(&left, at.offset, inside(l)) };
+            let around = left.marks().iter().find(|m| is_ruby(m) && m.range.start < at.offset && at.offset < m.range.end);
+            // Furigana cannot cover math or footnotes (on saving they would move out of the base characters).
+            // The reading stays only on the side before
+            let cut = around.filter(|_| l.marks.iter().any(|m| m.kind.is_object()));
+            if let Some(m) = cut {
+                let before = left.marks().ranges_of(&m.kind);
+                let after = before.iter().map(|r| if *r == m.range { r.start..at.offset } else { r.clone() }).collect();
+                ops.push(Op::SetMarks { block: at.block.clone(), kind: m.kind.clone(), before, after });
+            }
+            let within = around.is_some() && cut.is_none();
+            let marks = if within { inside(l) } else if cut.is_some() { apart(&left, at.offset, l.marks.clone()) } else { apart(&left, at.offset, inside(l)) };
             // Keep the end of the inserted part from merging with the furigana right after it
             let next = left.marks().iter().find(|m| is_ruby(m) && m.range.start == at.offset);
             if marks.iter().any(|m| m.range.end == n && next.is_some_and(|x| x.kind == m.kind)) {
@@ -981,16 +1075,18 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         if let Some(k) = line.kind.filter(|_| !in_cell) {
             attrs.kind = k;
         }
-        let n = text::grapheme_len(&line.text);
+        let mut n = text::grapheme_len(&line.text);
         let mut marks = line.marks;
         let mut t = line.text;
         if i == last {
-            t.push_str(&tail_text);
             // Keep the furigana at the end of the inserted part from merging with that of the following
             // characters even if the readings are equal
             let end = marks.iter().find(|m| is_ruby(m) && m.range.end == n).map(|m| m.kind.clone());
             let kept = apart_from(end, kept_marks.clone());
-            marks.extend(kept.iter().map(|m| Mark::new(m.kind.clone(), m.range.start + n..m.range.end + n)));
+            let len = t.len();
+            let whole = joined(&[(&t, marks), (&tail_text, kept)]);
+            (t, marks) = whole.ok_or_else(|| ModelError::GraphemeMerge(left.id.clone()))?;
+            n = text::grapheme_index(&t, len);
         }
         let nb = session.doc_for_ops().new_block(attrs, &t).with_marks(marks);
         let id = nb.id.clone();
@@ -1895,6 +1991,42 @@ mod tests {
         let part = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 1, 1) };
         let part: Vec<String> = copy_blocks(s.doc(), &part).iter().map(look).collect();
         assert_eq!(part, ["<ruby>漢字<rt>かんじ</rt></ruby>", "[00見]甲"]);
+    }
+
+    /// Pasting text with footnotes or math into the middle of base characters does not put the reading over
+    /// them (if it did, the place of the footnote would change on saving).
+    #[test]
+    fn readings_never_cover_notes_and_formulas() {
+        for object in ["<footnote>注</footnote>", "$x$"] {
+            let mut s = rich("<ruby>図書館<rt>としょかん</rt></ruby>へ");
+            let copied = rich(&format!("あ{object}い"));
+            let sel = Selection::caret(pos(&s, 0, 1));
+            insert_blocks(&mut s, &sel, copied.doc().blocks(), 0).unwrap();
+            assert_eq!(s.doc().blocks()[0].source(), format!("<ruby>図<rt>としょかん</rt></ruby>あ{object}い書館へ"));
+            s.undo();
+            assert_eq!(s.doc().blocks()[0].source(), "<ruby>図書館<rt>としょかん</rt></ruby>へ");
+        }
+    }
+
+    /// Even if one letter arrives in parts (such as an emoji that a tool sent piece by piece), it is not
+    /// dropped but joined with the letter before. Undo also restores it.
+    #[test]
+    fn a_letter_that_arrives_in_pieces_is_kept() {
+        let family = "👨\u{200d}👩\u{200d}👧";
+        for whole in ["👍🏽", family, "か\u{3099}", "葛\u{e0100}", "🇯🇵"] {
+            let mut s = rich("<ruby>前<rt>まえ</rt></ruby>と後<footnote>注</footnote>");
+            let first = s.doc().blocks().to_vec();
+            s = Session::new(s.doc().clone());
+            let mut sel = Selection::caret(pos(&s, 0, 2));
+            for (i, c) in whole.chars().enumerate() {
+                sel = insert_text(&mut s, &sel, &c.to_string(), &[], i as u64).unwrap();
+            }
+            sel = insert_text(&mut s, &sel, "。", &[], 10).unwrap();
+            assert_eq!(s.doc().blocks()[0].source(), format!("<ruby>前<rt>まえ</rt></ruby>と{whole}。後<footnote>注</footnote>"));
+            assert_eq!(sel, Selection::caret(pos(&s, 0, 4)));
+            while s.undo().is_some() {}
+            assert_eq!(s.doc().blocks(), &first[..]);
+        }
     }
 
     /// Pasting line breaks inside a paragraph of a word processor, or other line break characters, does not
