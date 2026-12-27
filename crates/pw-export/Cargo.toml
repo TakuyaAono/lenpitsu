@@ -27,3 +27,4 @@ math-core.workspace = true
 
 [dev-dependencies]
 ja-diff.workspace = true
+proptest.workspace = true

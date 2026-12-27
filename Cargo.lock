@@ -4031,6 +4031,7 @@ dependencies = [
  "genko-grid",
  "ja-diff",
  "math-core",
+ "proptest",
  "pw-i18n",
  "pw-image",
  "pw-model",
