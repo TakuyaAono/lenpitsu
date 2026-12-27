@@ -274,8 +274,6 @@ pub struct Canvas {
     copied: Option<Copied>,
     /// The way to copy to and from Lenpitsu in another window.
     clip: Option<ClipLink>,
-    /// The copy became text only (formatting or pictures were lost).
-    copied_as_text: bool,
     pictures: picture::Pictures,
     picture_geoms: Vec<picture::PictureGeom>,
     resize: Option<picture::Resize>,
@@ -391,7 +389,6 @@ impl Canvas {
             hold_caret: false,
             copied: None,
             clip: None,
-            copied_as_text: false,
             pictures: picture::Pictures::new(),
             picture_geoms: Vec::new(),
             resize: None,
@@ -1250,7 +1247,7 @@ impl Canvas {
                     if let Some(blocks) = self.clip.and_then(|c| (c.read)(&t)) {
                         self.copied = Some((t.clone(), blocks));
                     }
-                    if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && edit::can_insert(session.doc(), &self.sel, &c.1))
+                    if let Some((_, blocks)) = self.copied.as_ref().filter(|c| same(&c.0, &t) && !c.1.is_empty())
                         && let Ok(s) = edit::insert_blocks(session, &self.sel, blocks, now_ms)
                     {
                         self.after_edit(s);
@@ -1529,16 +1526,10 @@ impl Canvas {
         if t.is_empty() && blocks.iter().any(|b| !b.is_blank()) {
             t = " ".into();
         }
-        self.copied_as_text = blocks.is_empty() && edit::has_more_than_text(doc, &self.sel);
         if !self.clip.is_some_and(|c| (c.write)(&t, &blocks)) {
             ctx.copy_text(t.clone());
         }
         self.copied = Some((t, blocks));
-    }
-
-    /// Whether the copy became text only (returns true only once).
-    pub fn take_copied_as_text(&mut self) -> bool {
-        std::mem::take(&mut self.copied_as_text)
     }
 
     /// Takes out and puts back what was copied (when the document is replaced).

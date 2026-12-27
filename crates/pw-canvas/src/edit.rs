@@ -170,10 +170,10 @@ fn plain_part(b: &Block, from: usize, to: usize) -> String {
     out
 }
 
-/// A copy of the selection (including marks, math, furigana and pictures). A table is copied as it is only
-/// when all of it is included. Empty if only part of one is (only the text is copied). Within a single cell,
-/// it is copied as ordinary paragraphs. Furigana cut at an end is removed, so that the reading does not stay
-/// on the remaining base characters.
+/// A copy of the selection (including marks, math, furigana and pictures). If only part of a table is
+/// selected, it becomes a small table of those rows and columns. Within a single cell, it is copied as
+/// ordinary paragraphs.
+/// Furigana cut at an end is removed, so that the reading does not stay on the remaining base characters.
 pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
     let (s, e) = ordered(doc, sel);
     let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
@@ -182,14 +182,6 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
     let blocks = &doc.blocks()[i0..=i1];
     let cell = |b: &Block| b.kind().cell();
     let one_cell = cell(&blocks[0]).zip(cell(&blocks[i1 - i0])).is_some_and(|(a, b)| a.same_cell(b));
-    let whole = |i: usize| {
-        pw_model::table_range(doc.blocks(), i).is_none_or(|r| {
-            (r.start > i0 || r.start == i0 && s.offset == 0) && (r.end <= i1 || r.end == i1 + 1 && e.offset == doc.blocks()[i1].len())
-        })
-    };
-    if !one_cell && !(whole(i0) && whole(i1)) {
-        return Vec::new();
-    }
     let part = |(i, b): (usize, &Block)| {
         let from = if i == 0 { s.offset } else { 0 };
         let to = if i0 + i == i1 { e.offset } else { b.len() };
@@ -206,39 +198,83 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
         }
         Block::new(b.id.clone(), attrs, text::slice(b.text(), from..to).unwrap_or("")).with_marks(marks)
     };
-    blocks.iter().enumerate().map(part).collect()
+    let mut out: Vec<Block> = blocks.iter().enumerate().map(part).collect();
+    if !one_cell {
+        // Start with the table at the end (changing the first one would shift the numbers)
+        let ends = [i1, i0].map(|i| pw_model::table_range(doc.blocks(), i));
+        let same = ends[0] == ends[1];
+        for r in ends.into_iter().flatten().take(if same { 1 } else { 2 }) {
+            if r.start < i0 || r.end > i1 + 1 {
+                let at = r.start.max(i0) - i0..r.end.min(i1 + 1) - i0;
+                let cells = small_table(&doc.blocks()[r], &out[at.clone()]);
+                out.splice(at, cells);
+            }
+        }
+    }
+    out
 }
 
-/// Whether the selection has anything lost when only the text is copied (marks, furigana, math, pictures,
-/// headings, lists).
-pub fn has_more_than_text(doc: &Document, sel: &Selection) -> bool {
-    let (s, e) = ordered(doc, sel);
-    let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block)) else {
-        return false;
-    };
-    doc.blocks()[i0..=i1].iter().enumerate().any(|(i, b)| {
-        let from = if i == 0 { s.offset } else { 0 };
-        let to = if i0 + i == i1 { e.offset } else { b.len() };
-        let marked = b.marks().iter().any(|m| m.range.start < to && from < m.range.end);
-        marked || !matches!(b.kind(), BlockKind::Paragraph | BlockKind::Cell(_))
-    })
+/// Makes the cells `picked` of the table `whole` into a table of only those rows and columns. Cells that are
+/// not selected become empty, and merged cells are kept within the range.
+fn small_table(whole: &[Block], picked: &[Block]) -> Vec<Block> {
+    let cells = || picked.iter().filter_map(|b| b.kind().cell());
+    let rows = cells().map(|c| c.row).min().unwrap_or(0)..cells().map(|c| c.row).max().unwrap_or(0) + 1;
+    let cols = cells().map(|c| c.col).min().unwrap_or(0)..cells().map(|c| c.col.saturating_add(c.cols)).max().unwrap_or(1);
+    let mut out: Vec<Block> = Vec::new();
+    for g in pw_model::Grid::of(whole).cells {
+        let c = g.cell;
+        let (top, left) = (c.row.max(rows.start), c.col.max(cols.start));
+        let (bottom, right) = (c.row.saturating_add(c.rows).min(rows.end), c.col.saturating_add(c.cols).min(cols.end));
+        if top >= bottom || left >= right {
+            continue;
+        }
+        let kind = BlockKind::Cell(pw_model::Cell { row: top - rows.start, col: left - cols.start, rows: bottom - top, cols: right - left, ..c });
+        let before = out.len();
+        out.extend(picked.iter().filter(|b| b.kind().cell().is_some_and(|p| p.same_cell(c))).cloned());
+        if out.len() == before {
+            let b = &whole[g.blocks.start];
+            out.push(Block::new(b.id.clone(), BlockAttrs::new(kind), ""));
+        }
+        out[before..].iter_mut().for_each(|b| b.attrs.kind = kind);
+    }
+    // Cells that continue from a row above are placed again as belonging to the first row of the range
+    out.sort_by_key(|b| b.kind().cell().map(|c| (c.row, c.col)));
+    out
 }
 
 fn is_cell(b: &Block) -> bool {
     b.kind().cell().is_some()
 }
 
-/// Whether [`insert_blocks`] can insert it. A table alone going into a table cell or manuscript paper is
-/// inserted as text.
-pub fn can_insert(doc: &Document, sel: &Selection, blocks: &[Block]) -> bool {
-    let no_table = doc.mode == pw_model::Mode::Genko || doc.block(&ordered(doc, sel).0.block).is_some_and(is_cell);
-    !blocks.is_empty() && !(no_table && blocks.iter().all(is_cell))
+/// The lines used when putting only tables into a table cell or on manuscript paper. Cells of the same row
+/// are joined with tabs (formatting and footnotes stay).
+fn cell_lines(blocks: &[Block]) -> Vec<Line> {
+    let mut lines: Vec<Line> = Vec::new();
+    let mut last: Option<pw_model::Cell> = None;
+    for b in blocks {
+        let c = b.kind().cell();
+        let next_cell = last.zip(c).is_some_and(|(a, c)| a.row == c.row && a.table == c.table && !a.same_cell(c));
+        if !next_cell {
+            lines.push(Line::default());
+        }
+        let Some(l) = lines.last_mut() else { continue };
+        if next_cell {
+            l.text.push('\t');
+        }
+        let at = text::grapheme_len(&l.text);
+        l.text.push_str(b.text());
+        l.marks.extend(b.marks().iter().map(|m| Mark::new(m.kind.clone(), m.range.start + at..m.range.end + at)));
+        last = c;
+    }
+    lines
 }
 
-/// Inserts what [`copy_blocks`] copied (replacing the selection). From the 2nd paragraph on, the kind is
+/// Inserts what [`copy_blocks`] copied (replacing the selection). From the second paragraph on, the kind is
 /// copied too.
 ///
-/// A table becomes a new table. Something with a table inserted into a table cell goes after that table.
+/// A table becomes a new table. When only tables go into a table cell or on manuscript paper, they become
+/// text separated by tabs (formatting and footnotes stay). When a table and other things go into a table
+/// cell, they are placed after that table.
 pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], now_ms: u64) -> Result<Selection, ModelError> {
     let mut blocks = blocks.to_vec();
     // So that characters set side by side do not merge with their neighbors when the same thing is pasted
@@ -251,6 +287,9 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
     if blocks.iter().any(is_cell) {
         let doc = session.doc();
         let genko = doc.mode == pw_model::Mode::Genko;
+        if blocks.iter().all(is_cell) && (genko || doc.block(&ordered(doc, sel).0.block).is_some_and(is_cell)) {
+            return insert_lines(session, sel, cell_lines(&blocks), Coalesce::Never, now_ms);
+        }
         let next = doc.next_table();
         let mut tables: Vec<u32> = Vec::new();
         for b in &mut blocks {
@@ -732,7 +771,9 @@ pub fn insert_text(
     marks: &[MarkKind],
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
-    let mut s = s.replace("\r\n", "\n").replace('\r', "\n");
+    // Line breaks inside a paragraph (Shift+Enter in word processors) and the like are also inserted as line
+    // breaks. Dropping them would join the lines before and after
+    let mut s = s.replace("\r\n", "\n").replace(['\r', '\u{B}', '\u{85}', '\u{2028}', '\u{2029}'], "\n");
     // Do not insert a U+FFFC without content (such as the trace of a picture from another app)
     if !marks.iter().any(MarkKind::is_object) {
         s.retain(|c| c != pw_model::OBJECT);
@@ -1846,16 +1887,66 @@ mod tests {
         // Pasting into a cell puts it after the table. One undo
         let before = shown(&s);
         let cell = Selection::caret(pos(&s, 1, 0));
-        assert!(can_insert(s.doc(), &cell, &copied) && !can_insert(s.doc(), &cell, &copied[1..5]));
         insert_blocks(&mut s, &cell, &copied, 0).unwrap();
         assert!(shown(&s).starts_with("<ruby>漢字<rt>かんじ</rt></ruby>/[00見]甲/[01見]乙/[10]丙/[11]丁/<ruby>漢字<rt>かんじ</rt></ruby>/[00見]甲"), "{}", shown(&s));
         s.undo().unwrap();
         assert_eq!(shown(&s), before);
-        // With only part of a table, only the text is copied (and it is known that something is lost)
-        let part = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 2, 1) };
-        assert!(copy_blocks(s.doc(), &part).is_empty() && has_more_than_text(s.doc(), &part));
-        let cells = Selection { anchor: pos(&s, 1, 0), focus: pos(&s, 2, 1) };
-        assert!(!has_more_than_text(s.doc(), &cells));
+        // Selecting up to the middle of a table gives a table of only those rows
+        let part = Selection { anchor: pos(&s, 0, 0), focus: pos(&s, 1, 1) };
+        let part: Vec<String> = copy_blocks(s.doc(), &part).iter().map(look).collect();
+        assert_eq!(part, ["<ruby>漢字<rt>かんじ</rt></ruby>", "[00見]甲"]);
+    }
+
+    /// Copying part of a table does not lose formatting, furigana or footnotes.
+    #[test]
+    fn parts_of_tables_keep_everything() {
+        let mut s = rich("前");
+        let end = Selection::caret(pos(&s, 0, 1));
+        let row = |v: &[&str]| v.iter().map(|c| c.to_string()).collect::<Vec<_>>();
+        crate::table::insert_table(&mut s, &end, &[row(&["a", "b", "c"]), row(&["d", "e", "f"]), row(&["g", "h", "i"])], true, 0).unwrap();
+        // A footnote on e, furigana on f
+        let at = pos(&s, 5, 1);
+        insert_footnote(&mut s, &Selection::caret(at.clone()), &at, "注", 0).unwrap();
+        let (t, m) = pw_model::read_source("<ruby>漢<rt>かん</rt></ruby>");
+        let at = Selection::caret(pos(&s, 6, 1));
+        insert_lines(&mut s, &at, vec![Line { text: t, marks: m, ..Line::default() }], Coalesce::Never, 0).unwrap();
+        let look = |b: &Block| b.kind().cell().map_or(b.source(), |c| format!("[{}{}]{}", c.row, c.col, b.source()));
+        let shown = |b: &[Block]| b.iter().map(look).collect::<Vec<_>>().join("/");
+        let copied = copy_blocks(s.doc(), &Selection { anchor: pos(&s, 5, 0), focus: pos(&s, 7, 1) });
+        assert_eq!(shown(&copied), "[00]/[01]e<footnote>注</footnote>/[02]f<ruby>漢<rt>かん</rt></ruby>/[10]g/[11]/[12]");
+        // Within one row, only the selected columns
+        let copied = copy_blocks(s.doc(), &Selection { anchor: pos(&s, 5, 0), focus: pos(&s, 6, 2) });
+        assert_eq!(shown(&copied), "[00]e<footnote>注</footnote>/[01]f<ruby>漢<rt>かん</rt></ruby>");
+        // Outside a table it goes in as a table, inside a cell as text separated by tabs
+        let out = Selection::caret(pos(&s, 0, 1));
+        insert_blocks(&mut s, &out, &copied, 0).unwrap();
+        assert!(shown(s.doc().blocks()).starts_with("前/[00]e<footnote>注</footnote>/[01]f<ruby>漢<rt>かん</rt></ruby>/"), "{}", shown(s.doc().blocks()));
+        s.undo().unwrap();
+        let cell = Selection::caret(pos(&s, 1, 1));
+        insert_blocks(&mut s, &cell, &copied, 0).unwrap();
+        assert_eq!(s.doc().blocks()[1].source(), "ae<footnote>注</footnote>\tf<ruby>漢<rt>かん</rt></ruby>");
+    }
+
+    /// Copying from the middle of merged cells does not break the shape of the table.
+    #[test]
+    fn parts_of_merged_tables_stay_whole() {
+        let cell = |row, col, rows, cols| BlockKind::Cell(pw_model::Cell { table: 1, row, col, rows, cols, header: false });
+        let mut m = Document::new();
+        let mut b = |k, t: &str| m.new_block(BlockAttrs::new(k), t);
+        // 「縦」 spans 3 rows, and 「横」 2 columns
+        let v = vec![b(cell(0, 0, 3, 1), "縦"), b(cell(0, 1, 1, 2), "横"), b(cell(1, 1, 1, 1), "い"), b(cell(1, 2, 1, 1), "う"), b(cell(2, 1, 1, 1), "え"), b(cell(2, 2, 1, 1), "お")];
+        let d = Document::from_blocks(v, pw_model::IdGen::fixed(1)).unwrap();
+        let at = |i: usize, o| Position::new(d.blocks()[i].id.clone(), o);
+        for (a, z) in [(1, 2), (2, 4), (3, 5), (0, 3), (2, 3), (4, 5)] {
+            let v = copy_blocks(&d, &Selection { anchor: at(a, 0), focus: at(z, 1) });
+            let g = pw_model::Grid::of(&v);
+            for (r, c) in (0..g.rows).flat_map(|r| (0..g.cols).map(move |c| (r, c))) {
+                assert_eq!(g.cells.iter().filter(|x| x.cell.covers(r, c)).count(), 1, "{a}-{z} の {r},{c}");
+            }
+            let texts: String = v.iter().map(|b| b.text()).collect();
+            let want: String = d.blocks()[a..=z].iter().map(|b| b.text()).collect();
+            assert_eq!(texts, want);
+        }
     }
 
     /// Deleting a selection that goes outside the table deletes the table at the end as well. With only the

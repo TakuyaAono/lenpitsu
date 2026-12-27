@@ -814,7 +814,6 @@ impl App {
                 if out.note_removed {
                     self.notify(t!("footnote-removed"));
                 }
-                self.tell_copied_as_text();
                 if self.session.doc().rev() != rev {
                     self.typed = Some((self.canvas.selection().focus.block.clone(), now));
                 }
@@ -1225,12 +1224,10 @@ impl App {
             ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
             ids::COPY => {
                 self.canvas.copy(ctx, self.session.doc());
-                self.tell_copied_as_text();
                 return;
             }
             ids::CUT => {
                 self.canvas.copy(ctx, self.session.doc());
-                self.tell_copied_as_text();
                 edit::backspace(&mut self.session, &sel, now)
             }
             ids::PASTE => {

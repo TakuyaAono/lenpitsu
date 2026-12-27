@@ -795,7 +795,6 @@ table-delete-col = 删除此列
 table-delete = 删除表格
 table-paste-too-big = 表格太大，已作为文字粘贴
 table-paste-broken = 无法识别为表格，已作为文字粘贴
-copy-text-only = 只选中了表格的一部分，因此仅复制了文字（不含格式、注音和图片）。选中整个表格即可完整复制
 table-not-in-genko = 表格可用于横排文档，不能放在稿纸上。
 
 # Equations
