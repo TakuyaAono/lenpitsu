@@ -51,6 +51,8 @@ pub struct ProofreadPrefs {
     pub ai: Option<Helper>,
     /// The AIs the user agreed to give the text to.
     pub agreed: Vec<Helper>,
+    /// The model of ChatGPT (`None` for automatic).
+    pub model: Option<String>,
     /// Also corrects readability, besides errors.
     pub readability: bool,
     /// The message to the AI (per document identifier).
@@ -64,15 +66,18 @@ pub struct ProofreadPrefs {
 pub enum Helper {
     /// Opens Claude Desktop with the request filled in.
     Claude,
+    /// Asks ChatGPT directly, after a login.
+    ChatGpt,
 }
 
 impl Helper {
-    pub const ALL: [Self; 1] = [Self::Claude];
+    pub const ALL: [Self; 2] = [Self::Claude, Self::ChatGpt];
 
     /// The name written in the settings file.
     fn key(self) -> &'static str {
         match self {
             Self::Claude => "claude-desktop",
+            Self::ChatGpt => "chatgpt",
         }
     }
 
@@ -80,6 +85,7 @@ impl Helper {
     pub fn name(self) -> &'static str {
         match self {
             Self::Claude => "Claude",
+            Self::ChatGpt => "ChatGPT",
         }
     }
 
@@ -219,6 +225,10 @@ impl Settings {
         agreed.retain(|v| !known(v));
         agreed.extend(self.proofread.agreed.iter().map(|h| text(h.key())));
         p.insert("agreed".into(), toml::Value::Array(agreed.clone()));
+        match &self.proofread.model {
+            Some(m) => p.insert("chatgpt_model".into(), text(m)),
+            None => p.remove("chatgpt_model"),
+        };
         p.insert("readability".into(), toml::Value::Boolean(self.proofread.readability));
         p.insert("requests".into(), toml::Value::Table(self.proofread.requests.iter().map(|(k, v)| (k.clone(), text(v))).collect()));
         // Written as "a list of templates and the number of the default one", so that templates per purpose
@@ -304,6 +314,7 @@ fn proofread_prefs(table: &toml::Table) -> ProofreadPrefs {
     ProofreadPrefs {
         ai: p.get("ai").and_then(|v| v.as_str()).and_then(Helper::from_key),
         agreed: p.get("agreed").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| Helper::from_key(v.as_str()?)).collect(),
+        model: p.get("chatgpt_model").and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(str::to_string),
         readability: p.get("readability").and_then(|v| v.as_bool()).unwrap_or(false),
         requests: requests.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
         steps,
@@ -390,6 +401,14 @@ mod tests {
         assert_eq!((steps.checks, steps.hows), (vec![Line::Own(2), Line::Text("敬語".into())], vec![Line::Own(1)]));
         std::fs::write(&p, "[proofread]\nset = 7\n").unwrap();
         assert_eq!(Settings::load_from(&p).proofread.steps, None);
+        // The choices for proofreading. The name of an AI that this version does not know is kept
+        std::fs::write(&p, "[proofread]\nai = \"later\"\nagreed = [\"later\", \"chatgpt\"]\n").unwrap();
+        let mut with = Settings::load_from(&p);
+        assert_eq!((with.proofread.ai, &with.proofread.agreed[..]), (None, &[Helper::ChatGpt][..]));
+        with.proofread.model = Some("one".into());
+        with.save_to(&p).unwrap();
+        assert_eq!(Settings::load_from(&p), with);
+        assert_eq!(std::fs::read_to_string(&p).unwrap().matches("later").count(), 2);
         // Strange widths are not used
         std::fs::write(&p, "[panels]\noutline = -3\nright = \"x\"\n").unwrap();
         assert_eq!(Settings::load_from(&p).panels, PanelWidths::default());

@@ -1625,3 +1625,86 @@ update-sent-to = Sent to
 update-sent-to-what = GitHub, where Lenpitsu is distributed
 update-ip = As with any web page, GitHub can see your IP address.
 update-no-auto-install = Lenpitsu never replaces itself.
+
+proof-chatgpt = Sign in to use it. Your text is sent to OpenAI.
+proof-chatgpt-plans = Some plans are not supported. Proofreading counts toward your plan usage.
+proof-model = Model
+proof-model-auto = Automatic
+proof-sent-range = The text to proofread and your instructions
+proof-not-sent = Not sent
+proof-not-sent-list = File name, author name, other documents
+proof-to-openai = OpenAI, the maker of ChatGPT
+proof-note-browser = Your browser will open
+proof-note-choose = Choose an AI
+proof-login-wait = Sign in in your browser
+proof-login-wait-note = Proofreading starts as soon as you allow it.
+proof-running = Proofreading
+proof-running-note = { $range }. Asking { $ai }.
+proof-plan = Using ChatGPT plan
+proof-usage = Manage usage
+proof-status = Proofreading { $done } / { $total }
+proof-found = { $count ->
+    [one] { $count } correction found
+   *[other] { $count } corrections found
+}
+proof-none = Nothing to correct
+proof-finished-all = The whole document was proofread.
+proof-finished-range = Proofread: { $range }.
+proof-changed = { $count ->
+    [one] { $count } paragraph you edited meanwhile was not proofread.
+   *[other] { $count } paragraphs you edited meanwhile were not proofread.
+}
+proof-skipped = { $count ->
+    [one] { $count } paragraph with a pending proposal was skipped.
+   *[other] { $count } paragraphs with pending proposals were skipped.
+}
+proof-protected = { $count ->
+    [one] { $count } paragraph kept from AI was skipped.
+   *[other] { $count } paragraphs kept from AI were skipped.
+}
+proof-stopped = Proofreading stopped
+proof-stopped-note = { $done } of { $total } parts were proofread. The corrections so far are kept.
+proof-resume = Continue
+proof-partial = { $failed } of { $total } parts could not be proofread
+proof-partial-note = { $count ->
+    [one] { $count } correction arrived.
+   *[other] { $count } corrections arrived.
+}
+proof-rest = Proofread the rest
+proof-long = Proofread about { $count } characters?
+proof-long-note = This uses a lot of your ChatGPT plan. Select text to proofread only that part.
+proof-long-start = Start
+proof-other-ai = Use another AI
+proof-err-limit = You reached your ChatGPT usage limit
+proof-err-limit-note = Check your usage, or use another AI.
+proof-err-plan = Your plan does not include this
+proof-err-plan-note = Check which plans are supported, or use another AI.
+proof-err-scope = Lenpitsu may not use your ChatGPT plan
+proof-err-scope-note = Allow “Use your ChatGPT plan” in your browser.
+proof-allow = Allow
+proof-err-declined = Sign-in was not finished
+proof-err-declined-note = Open it again and allow access.
+proof-err-session = You were signed out
+proof-err-session-note = Sign in again to continue where it stopped.
+proof-login = Sign in
+proof-err-busy = ChatGPT is busy
+proof-err-busy-note = Wait a little and try again.
+proof-err-offline = No internet connection
+proof-err-offline-note = Check the connection and try again.
+proof-err-no-model = No model found
+proof-err-answer = Could not read the AI’s answer
+proof-err-answer-note = Another model may work better.
+proof-choose-model = Choose a model
+proof-signed-in = Signed in ({ $account })
+proof-sign-out = Sign out
+proof-signed-out = Signed out. You can disconnect Lenpitsu in your ChatGPT settings.
+training-sign-in = Continue to sign-in
+training-chatgpt-note = OpenAI’s documentation does not say whether this also covers proofreading from Lenpitsu.
+proof-summary = Proofreading
+proof-err-other = Proofreading failed
+proof-err-other-note = Try again, or use another AI.
+proof-err-other-why = Try again, or use another AI. ({ $error })
+proof-signed-in-unnamed = Signed in
+proof-login-page-done = You are signed in. Go back to Lenpitsu.
+proof-login-page-failed = Sign-in was not finished. Go back to Lenpitsu and try again.
+proof-continue-chatgpt = Continue with ChatGPT

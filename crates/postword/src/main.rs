@@ -103,6 +103,10 @@ fn main() -> eframe::Result {
             app.find_recoverable();
             app.start_mcp();
             app.set_link_opener(Box::new(postword::claude_link::open));
+            #[cfg(windows)]
+            if let Some(dir) = pw_dirs::local() {
+                app.set_chatgpt(std::sync::Arc::new(pw_ask::chatgpt::ChatGpt::new(Default::default(), &dir.join("chatgpt.bin"))));
+            }
             // Write down the location, so that a relay placed elsewhere, such as by the extension (.mcpb),
             // can start Lenpitsu
             if let (Some(file), Ok(exe)) = (pw_mcp::location::default_file(), std::env::current_exe())

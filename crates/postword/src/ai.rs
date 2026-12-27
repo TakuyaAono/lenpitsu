@@ -226,6 +226,46 @@ impl Ai {
         }
     }
 
+    /// What to wake up when the work in the background ends.
+    pub fn context(&self) -> Option<egui::Context> {
+        self.ctx.lock().ok().and_then(|g| g.clone())
+    }
+
+    /// Makes proposals from the corrections of an AI that Lenpitsu asked. They follow the same rules as the
+    /// proposals of a connected AI app, and are kept in the record of actions too.
+    #[allow(clippy::too_many_arguments)]
+    pub fn propose_own(
+        &mut self,
+        session: &mut Session,
+        client: &str,
+        base_rev: u64,
+        edits: Vec<Edit>,
+        questions: Vec<(Option<BlockId>, String)>,
+        summary: &str,
+        now_ms: u64,
+        busy: Option<&BlockId>,
+    ) -> Result<(), String> {
+        let policy = held(self.policy, &edits, busy);
+        // If there are no corrections, only the points to check are shown
+        if edits.is_empty() {
+            return self.queue.add_notes(session.doc(), policy, client, None, base_rev, summary, questions).map(drop).map_err(|e| e.to_string());
+        }
+        let r = self.queue.propose(session, policy, self.guard, client, base_rev, edits, summary, "", now_ms).map_err(|e| e.to_string())?;
+        let (id, state) = match r {
+            Submitted::Pending(id) => (id, Proposed::Pending),
+            Submitted::Applied(id) => (id, Proposed::Applied),
+            Submitted::NeedsConfirmation(id) => (id, Proposed::NeedsConfirmation),
+        };
+        if !questions.is_empty()
+            && let Err(e) = self.queue.add_notes(session.doc(), policy, client, Some(&id), base_rev, summary, questions)
+        {
+            eprintln!("questions: {e}");
+        }
+        let entry = LogEntry { client: client.into(), tool: "propose_edit", target: id.clone(), ok: true, result: LogResult::Proposed { id, state } };
+        self.log.push(LogLine { at: Instant::now(), entry });
+        Ok(())
+    }
+
     /// Starts listening on the named pipe of this user (a socket on Linux).
     pub fn listen(&self) {
         let st = self.listen.clone();
@@ -787,12 +827,7 @@ impl Host for AppHost<'_> {
         if doc_id != self.doc_id {
             return Err(format!("document {doc_id} is not open"));
         }
-        let busy = || self.busy.is_some_and(|b| edits.iter().any(|e| e.target.as_ref() == Some(b)));
-        let policy = if self.policy == AiPolicy::Auto && (hold || busy()) {
-            AiPolicy::Approval
-        } else {
-            self.policy
-        };
+        let policy = if hold && self.policy == AiPolicy::Auto { AiPolicy::Approval } else { held(self.policy, &edits, self.busy) };
         self.queue
             .propose(self.session, policy, self.guard, client, base_rev, edits, summary, reason, self.now_ms)
             .map_err(|e| e.to_string())
@@ -834,6 +869,12 @@ impl Host for AppHost<'_> {
     fn record(&mut self, entry: LogEntry) {
         self.log.push(LogLine { at: Instant::now(), entry });
     }
+}
+
+/// Even if changes go in directly, a change to the paragraph where the person is typing waits for approval.
+fn held(policy: AiPolicy, edits: &[Edit], busy: Option<&BlockId>) -> AiPolicy {
+    let typing = busy.is_some_and(|b| edits.iter().any(|e| e.target.as_ref() == Some(b)));
+    if policy == AiPolicy::Auto && typing { AiPolicy::Approval } else { policy }
 }
 
 /// The result column of the activity log (in the UI language).

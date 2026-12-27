@@ -1,8 +1,8 @@
-//! Guidance on "the setting that keeps your input out of training". Shown before registering when "Connect"
-//! is pressed. It can be opened any number of times from the link.
+//! The guide to the setting that keeps your input from being used for training. Shown before going on when
+//! "Connect" or the login to ChatGPT is pressed. It can be opened from the link any number of times.
 //!
-//! Lenpitsu can neither change that setting nor read its current state. It only shows the steps, and does not
-//! claim that the input "is not used".
+//! Lenpitsu can neither change that setting nor read it. It only shows the steps, and does not say "it is not
+//! used".
 
 use egui::Id;
 use pw_i18n::t;
@@ -46,17 +46,28 @@ impl Training {
 /// The guidance that is open.
 pub(super) struct Guide {
     side: Training,
-    /// The app for which "Connect" was pressed. `None` when opened from the link.
-    connect: Option<Definition>,
+    /// What to do when going on. `None` when opened from the link.
+    next: Option<Next>,
+}
+
+enum Next {
+    /// Connects to this app.
+    Connect(Box<Definition>),
+    /// Logs in to ChatGPT.
+    SignIn,
 }
 
 impl Guide {
     pub(super) fn look(side: Training) -> Self {
-        Self { side, connect: None }
+        Self { side, next: None }
     }
 
     pub(super) fn before(side: Training, d: Definition) -> Self {
-        Self { side, connect: Some(d) }
+        Self { side, next: Some(Next::Connect(Box::new(d))) }
+    }
+
+    pub(super) fn before_sign_in() -> Self {
+        Self { side: Training::ChatGpt, next: Some(Next::SignIn) }
     }
 }
 
@@ -75,7 +86,9 @@ impl App {
         }
         let Some(mut g) = self.guide.take() else { return };
         let (title, close) = (t!("training-title"), t!("dialog-close"));
-        let (ok, cancel) = (t!("client-connect"), t!("confirm-cancel"));
+        let signing_in = matches!(g.next, Some(Next::SignIn));
+        let (ok, note) = if signing_in { (t!("training-sign-in"), t!("proof-note-browser")) } else { (t!("client-connect"), String::new()) };
+        let cancel = t!("confirm-cancel");
         let button = |kind, text| FooterButton { kind, text, enabled: true };
         let (two, one) = ([button(ButtonKind::Primary, &ok), button(ButtonKind::Normal, &cancel)], [button(ButtonKind::Primary, &close)]);
         let d = Dialog {
@@ -84,17 +97,17 @@ impl App {
             header: Header::Closable(&close),
             width: 560.0,
             body: None,
-            note: "",
+            note: &note,
             left_button: None,
-            buttons: if g.connect.is_some() { &two } else { &one },
+            buttons: if g.next.is_some() { &two } else { &one },
             focus_button: Some(0),
         };
         let out = show(ctx, &d, |ui, _| {
             widgets::fitted(ui, "pw-training", |ui| {
                 ui.spacing_mut().item_spacing.y = 12.0;
-                let intro = if g.connect.is_some() { t!("training-intro") + &t!("training-first") } else { t!("training-intro") };
+                let intro = if g.next.is_some() { t!("training-intro") + &t!("training-first") } else { t!("training-intro") };
                 ui.add(egui::Label::new(theme::body(intro)).wrap());
-                if g.connect.is_none() {
+                if g.next.is_none() {
                     let now = usize::from(g.side == Training::ChatGpt);
                     if let Some(i) = widgets::segmented_fit(ui, now, &["Claude", "ChatGPT"]) {
                         g.side = if i == 1 { Training::ChatGpt } else { Training::Claude };
@@ -104,6 +117,10 @@ impl App {
                     crate::clients::step(ui, i + 1, |ui| {
                         ui.add(egui::Label::new(theme::body(text)).wrap());
                     });
+                }
+                // It does apply to conversations in Codex, so it is not shown when connecting
+                if g.side == Training::ChatGpt && !matches!(g.next, Some(Next::Connect(_))) {
+                    ui.add(egui::Label::new(theme::note(t!("training-chatgpt-note"))).wrap());
                 }
                 let date = t!("history-date-year", year = CHECKED.0.to_string(), month = CHECKED.1, day = CHECKED.2);
                 ui.add(egui::Label::new(theme::note(t!("training-checked", date = date))).wrap());
@@ -123,9 +140,10 @@ impl App {
                 });
             });
         });
-        match (out.button, g.connect.take()) {
-            (Some(0), Some(d)) => self.clients.connect(ctx, d),
-            (None, connect) if !out.cancelled => self.guide = Some(Guide { connect, ..g }),
+        match (out.button, g.next.take()) {
+            (Some(0), Some(Next::Connect(d))) => self.clients.connect(ctx, *d),
+            (Some(0), Some(Next::SignIn)) => self.sign_in_after_guide(),
+            (None, next) if !out.cancelled => self.guide = Some(Guide { next, ..g }),
             _ => {}
         }
     }

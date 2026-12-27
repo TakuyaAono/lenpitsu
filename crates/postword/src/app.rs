@@ -36,6 +36,7 @@ mod picture;
 mod popup;
 mod ruby;
 mod footnote;
+mod proof_run;
 mod proofread;
 mod proof_steps;
 mod training;
@@ -503,6 +504,7 @@ impl App {
         self.ai.steps = self.proof.prefs.steps.clone().unwrap_or_default();
         let held = pw_canvas::edit::Held::new(self.session.doc(), self.canvas.selection());
         self.ai.process(&mut self.session, &title, self.path.as_deref(), now, busy.as_ref());
+        self.poll_proofreading(ctx);
         // So that corrections put in by automatic approval do not shift the selected range
         if let Some(sel) = held.map(|h| h.now(self.session.doc())).filter(|s| s != self.canvas.selection()) {
             self.canvas.set_selection(self.session.doc(), sel);

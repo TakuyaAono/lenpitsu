@@ -3876,6 +3876,7 @@ dependencies = [
  "jiff",
  "jsonc-parser",
  "proptest",
+ "pw-ask",
  "pw-canvas",
  "pw-core",
  "pw-dirs",
@@ -3989,6 +3990,17 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
+]
+
+[[package]]
+name = "pw-ask"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
 ]
 
 [[package]]

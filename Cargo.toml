@@ -30,6 +30,7 @@ pw-export = { path = "crates/pw-export" }
 pw-i18n = { path = "crates/pw-i18n" }
 pw-dirs = { path = "crates/pw-dirs" }
 pw-history = { path = "crates/pw-history" }
+pw-ask = { path = "crates/pw-ask" }
 tsf-ime = { path = "crates/tsf-ime", version = "0.1.0" }
 
 # External crates (licenses are checked by deny.toml)
@@ -55,6 +56,8 @@ skrifa = "0.50.0"
 math-core = "0.9.1"
 miniz_oxide = "0.9.1"
 sha2 = "0.11.3"
+# pw-ask: the form of the letters exchanged at login (rmcp uses it too. MIT OR Apache-2.0)
+base64 = "0.23.1"
 subsetter = "0.2.6"
 # pw-page: extracts only the characters in use from fonts that go into an EPUB (MIT. The character map and the
 # vertical glyph tables are kept)
