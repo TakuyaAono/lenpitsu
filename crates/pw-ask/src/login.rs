@@ -18,7 +18,7 @@ pub struct Page {
     pub done: String,
     /// When it did not finish.
     pub failed: String,
-    /// When the current plan cannot use it.
+    /// When the current plan cannot use it, or the other side refused.
     pub plan: String,
 }
 
@@ -27,8 +27,9 @@ pub trait Waiting: Send {
     /// The address to open in the browser.
     fn url(&self) -> &str;
 
-    /// Waits until it ends.
-    fn finish(self: Box<Self>, page: &Page, cancel: &Cancel) -> Result<(), AskError>;
+    /// Waits until it ends. If permission has to be asked for again, passes that new address to `moved` (the
+    /// browser has been moved there).
+    fn finish(self: Box<Self>, page: &Page, moved: &mut dyn FnMut(&str), cancel: &Cancel) -> Result<(), AskError>;
 }
 
 /// What was attached when it came back.
@@ -112,6 +113,7 @@ impl Browser {
         let text = safe(&match failed {
             None => page.done.clone(),
             Some(AskError::Plan) => page.plan.clone(),
+            Some(AskError::Refused(why)) => format!("{} ({why})", page.plan),
             Some(AskError::SignIn(why)) => format!("{} ({why})", page.failed),
             Some(_) => page.failed.clone(),
         });
@@ -120,13 +122,18 @@ impl Browser {
 <style>body{{font-family:system-ui,sans-serif;max-width:32em;margin:20vh auto;padding:0 1em;line-height:1.7}}</style></head><body><p>{text}</p></body></html>",
             safe(&page.language)
         );
-        reply(&mut self.0, "200 OK", &body);
+        reply(&mut self.0, "200 OK", "", &body);
+    }
+
+    /// Moves to another address.
+    pub fn go(mut self, url: &str) {
+        reply(&mut self.0, "302 Found", &format!("Location: {url}\r\n"), "");
     }
 }
 
-fn reply(s: &mut TcpStream, status: &str, body: &str) {
+fn reply(s: &mut TcpStream, status: &str, more: &str, body: &str) {
     let head = "Content-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Security-Policy: default-src 'none'; style-src 'unsafe-inline'\r\nConnection: close";
-    let _ = write!(s, "HTTP/1.1 {status}\r\n{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
+    let _ = write!(s, "HTTP/1.1 {status}\r\n{more}{head}\r\nContent-Length: {}\r\n\r\n{body}", body.len());
     let _ = s.flush();
 }
 
@@ -141,7 +148,7 @@ pub(crate) fn wait(l: &TcpListener, state: &str, cancel: &Cancel) -> Result<(Bac
         match l.accept() {
             Ok((mut s, _)) => match first_line(&mut s).and_then(|l| parse(&l, state)) {
                 Some(b) => return Ok((b, Browser(s))),
-                None => reply(&mut s, "404 Not Found", ""),
+                None => reply(&mut s, "404 Not Found", "", ""),
             },
             Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => {
                 cancel.sleep(Duration::from_millis(100));

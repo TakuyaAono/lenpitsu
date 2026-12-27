@@ -54,6 +54,9 @@ pub enum AskError {
     /// Declined partway through the login, or the reply was wrong (where it stopped, and the name of the
     /// error given by the other side; without the login information).
     SignIn(String),
+    /// Refused after the permission, and did not go through on the second try. This is known to happen with
+    /// the free plan (reported by open source software; not in the documents of OpenAI).
+    Refused(String),
     /// The answer was too long and ended partway.
     TooLong,
     /// There is no model that can be used.

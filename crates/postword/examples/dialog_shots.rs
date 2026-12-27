@@ -1810,7 +1810,7 @@ impl pw_ask::Waiting for FakeAi {
         "https://example.test/"
     }
 
-    fn finish(self: Box<Self>, _: &pw_ask::Page, cancel: &pw_ask::Cancel) -> Result<(), pw_ask::AskError> {
+    fn finish(self: Box<Self>, _: &pw_ask::Page, _: &mut dyn FnMut(&str), cancel: &pw_ask::Cancel) -> Result<(), pw_ask::AskError> {
         cancel.sleep(std::time::Duration::from_secs(600));
         Err(pw_ask::AskError::Cancelled)
     }

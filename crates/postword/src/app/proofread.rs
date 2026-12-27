@@ -320,8 +320,8 @@ impl Proofread {
                     let sent = (t!("proof-sent"), t!("proof-sent-range"));
                     fact_box(ui, &[sent, (t!("proof-not-sent"), t!("proof-not-sent-list")), (t!("proof-sent-to"), t!("proof-to-openai"))]);
                     note(ui, t!("proof-chatgpt-plans"));
-                } else if self.login.is_some() {
-                    note(ui, t!("proof-login-wait"));
+                } else if let Some(l) = &self.login {
+                    note(ui, if l.again { t!("proof-login-again-note") } else { t!("proof-login-wait") });
                     ui.horizontal_wrapped(|ui| {
                         ui.spacing_mut().item_spacing = vec2(8.0, 8.0);
                         for (text, a) in [(t!("proof-open-again"), ChatAct::OpenAgain), (t!("confirm-cancel"), ChatAct::StopSignIn)] {

@@ -83,7 +83,7 @@ impl Waiting for Fake {
         "https://example.test/login"
     }
 
-    fn finish(self: Box<Self>, _: &Page, cancel: &Cancel) -> Result<(), AskError> {
+    fn finish(self: Box<Self>, _: &Page, _: &mut dyn FnMut(&str), cancel: &Cancel) -> Result<(), AskError> {
         while self.world(|w| w.hold) {
             if !cancel.sleep(Duration::from_millis(2)) {
                 return Err(AskError::Cancelled);

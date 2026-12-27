@@ -384,27 +384,9 @@ impl SignIn for ChatGpt {
         let listener = login::listen(PORT).map_err(disk)?;
         let port = listener.local_addr().map_err(disk)?.port();
         let back = format!("http://127.0.0.1:{port}{}", login::CALLBACK);
-        let (state, nonce, verifier) = (secret::random().map_err(disk)?, secret::random().map_err(disk)?, secret::random().map_err(disk)?);
-        let challenge = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&verifier));
-        let mut pairs = vec![
-            ("client_id", saved.client.as_deref().unwrap_or(NEW_CLIENT)),
-            ("ext_agent_host_id", &saved.host),
-            ("response_type", "code"),
-            ("redirect_uri", &back),
-            ("scope", SCOPE),
-            ("resource", &self.inner.servers.api),
-            ("state", &state),
-            ("nonce", &nonce),
-            ("code_challenge_method", "S256"),
-            ("code_challenge", &challenge),
-        ];
-        // id_token_hint is not used when logging in again (the address becomes long, and Windows sometimes
-        // cannot open the browser)
-        if saved.client.is_none() {
-            pairs.push(("agent_name_hint", APP_NAME));
-        }
-        let url = format!("{}/api/accounts/authorize?{}", self.inner.servers.issuer, form(&pairs));
-        Ok(Box::new(Pending { inner: self.inner.clone(), listener, url, back, state, nonce, verifier, client: saved.client }))
+        let mut p = Pending { inner: self.inner.clone(), listener, host: saved.host, back, client: saved.client, url: String::new(), state: String::new(), nonce: String::new(), verifier: String::new() };
+        p.renew()?;
+        Ok(Box::new(p))
     }
 
     fn sign_out(&self) -> io::Result<()> {
@@ -445,6 +427,7 @@ fn uuid() -> io::Result<String> {
 struct Pending {
     inner: Inner,
     listener: TcpListener,
+    host: String,
     url: String,
     back: String,
     state: String,
@@ -453,8 +436,47 @@ struct Pending {
     client: Option<String>,
 }
 
+/// Why it could not be exchanged for tokens.
+enum Fail {
+    /// The registration succeeded, but the authorization code was refused (the name of the registration).
+    Code(String),
+    Error(AskError),
+}
+
+impl From<AskError> for Fail {
+    fn from(e: AskError) -> Self {
+        Self::Error(e)
+    }
+}
+
 impl Pending {
-    fn exchange(&self, back: &login::Back, cancel: &Cancel) -> Result<(), AskError> {
+    /// Makes new one-time values, and decides the address for asking for permission.
+    fn renew(&mut self) -> Result<(), AskError> {
+        let fresh = || secret::random().map_err(disk);
+        (self.state, self.nonce, self.verifier) = (fresh()?, fresh()?, fresh()?);
+        let challenge = URL_SAFE_NO_PAD.encode(sha2::Sha256::digest(&self.verifier));
+        let mut pairs = vec![
+            ("client_id", self.client.as_deref().unwrap_or(NEW_CLIENT)),
+            ("ext_agent_host_id", &self.host),
+            ("response_type", "code"),
+            ("redirect_uri", &self.back),
+            ("scope", SCOPE),
+            ("resource", &self.inner.servers.api),
+            ("state", &self.state),
+            ("nonce", &self.nonce),
+            ("code_challenge_method", "S256"),
+            ("code_challenge", &challenge),
+        ];
+        // id_token_hint is not used when logging in again (the address becomes long, and Windows sometimes
+        // cannot open the browser)
+        if self.client.is_none() {
+            pairs.push(("agent_name_hint", APP_NAME));
+        }
+        self.url = format!("{}/api/accounts/authorize?{}", self.inner.servers.issuer, form(&pairs));
+        Ok(())
+    }
+
+    fn exchange(&self, back: &login::Back, cancel: &Cancel) -> Result<(), Fail> {
         if let Some(e) = back.get("error") {
             // If the remembered registration can no longer be used, register anew next time
             if ["invalid_client", "unauthorized_client"].contains(&e) {
@@ -465,14 +487,15 @@ impl Pending {
                 ("access_denied", _) => AskError::Declined,
                 (_, AskError::Other(why)) => AskError::SignIn(format!("authorize: {why}")),
                 (_, known) => known,
-            });
+            }
+            .into());
         }
         let code = back.get("code").ok_or_else(|| AskError::SignIn("no code".into()))?;
         let client = match (&self.client, back.get("client_id")) {
-            (Some(mine), Some(theirs)) if mine != theirs => return Err(AskError::Other("another client".into())),
+            (Some(mine), Some(theirs)) if mine != theirs => return Err(AskError::Other("another client".into()).into()),
             (Some(mine), _) => mine.as_str(),
             (None, Some(new)) if new != NEW_CLIENT => new,
-            _ => return Err(AskError::Other("no client".into())),
+            _ => return Err(AskError::Other("no client".into()).into()),
         };
         let pairs = [
             ("grant_type", "authorization_code"),
@@ -485,14 +508,17 @@ impl Pending {
         let (status, body) = self.inner.post(&self.inner.token_url(), &pairs, cancel)?;
         if status != 200 {
             let e = failed(status, &body);
-            if serde_json::from_slice::<Value>(&body).is_ok_and(|v| code_of(&v) == "invalid_client") {
-                self.forget_client()?;
+            match serde_json::from_slice::<Value>(&body).map(|v| code_of(&v)).unwrap_or_default().as_str() {
+                "invalid_client" => self.forget_client()?,
+                "invalid_grant" => return Err(Fail::Code(client.into())),
+                _ => {}
             }
             return Err(match e {
                 AskError::Session => AskError::SignIn(format!("token: HTTP {status}")),
                 AskError::Other(why) => AskError::SignIn(format!("token: {why}")),
                 e => e,
-            });
+            }
+            .into());
         }
         let new: Issued = serde_json::from_slice(&body).map_err(|_| AskError::Other("the answer is not a token".into()))?;
         let id = new.id_token.ok_or_else(|| AskError::Other("no ID token".into()))?;
@@ -500,7 +526,7 @@ impl Pending {
         let want = jwt::Expect { issuer: &self.inner.servers.issuer, audience: client, nonce: &self.nonce, now: now() };
         let who = jwt::check(&id, &keys, &want).map_err(|e| AskError::Other(format!("ID token: {e}")))?;
         let plan = new.scope.as_deref().is_some_and(|s| s.split(' ').any(|x| x == PLAN_SCOPE));
-        self.inner.locked(|s| {
+        Ok(self.inner.locked(|s| {
             s.client = Some(client.into());
             // Nothing can be asked without permission, so only the registration is remembered, and permission
             // is asked for again
@@ -516,7 +542,7 @@ impl Pending {
             };
             self.inner.write(s)?;
             if s.tokens.is_some() { Ok(()) } else { Err(AskError::Scope) }
-        })
+        })?)
     }
 
     fn forget_client(&self) -> Result<(), AskError> {
@@ -533,11 +559,27 @@ impl Waiting for Pending {
         &self.url
     }
 
-    fn finish(self: Box<Self>, page: &Page, cancel: &Cancel) -> Result<(), AskError> {
-        let (back, browser) = login::wait(&self.listener, &self.state, cancel)?;
-        let out = self.exchange(&back, cancel).map_err(|e| match e {
-            AskError::Other(why) => AskError::SignIn(why),
-            e => e,
+    fn finish(mut self: Box<Self>, page: &Page, moved: &mut dyn FnMut(&str), cancel: &Cancel) -> Result<(), AskError> {
+        let (mut back, mut browser) = login::wait(&self.listener, &self.state, cancel)?;
+        let mut done = self.exchange(&back, cancel);
+        // If the authorization code is refused, starts again once from the permission with the registered
+        // name, as the documents of OpenAI say. If the plan cannot use it, the ChatGPT screen says so at that
+        // point (reported by open source software)
+        let mut again = false;
+        if let Err(Fail::Code(client)) = &done {
+            again = true;
+            self.client = Some(client.clone());
+            self.renew()?;
+            moved(&self.url);
+            browser.go(&self.url);
+            (back, browser) = login::wait(&self.listener, &self.state, cancel)?;
+            done = self.exchange(&back, cancel);
+        }
+        let out = done.map_err(|e| match e {
+            Fail::Code(_) => AskError::Refused("invalid_grant".into()),
+            Fail::Error(AskError::Declined) if again => AskError::Refused("access_denied".into()),
+            Fail::Error(AskError::Other(why)) => AskError::SignIn(why),
+            Fail::Error(e) => e,
         });
         browser.show(page, out.as_ref().err());
         out

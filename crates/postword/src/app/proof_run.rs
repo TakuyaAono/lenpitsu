@@ -37,7 +37,7 @@ enum Stage {
     /// Asking whether to start, because it is very long.
     Long(usize),
     /// Waiting for the login.
-    SigningIn,
+    SigningIn(bool),
     Asking(Part),
     Stopped,
     Done,
@@ -83,11 +83,11 @@ impl Drop for Run {
 impl Run {
     /// Whether it is asking, or waiting for a login or a reply.
     pub(super) fn active(&self) -> bool {
-        matches!(self.stage, Stage::Long(_) | Stage::SigningIn | Stage::Asking(_))
+        matches!(self.stage, Stage::Long(_) | Stage::SigningIn(_) | Stage::Asking(_))
     }
 
     pub(super) fn signing_in(&self) -> bool {
-        matches!(self.stage, Stage::SigningIn)
+        matches!(self.stage, Stage::SigningIn(_))
     }
 
     /// Whether at least one part has been asked for.
@@ -133,9 +133,9 @@ impl Run {
                 buttons: vec![(ButtonKind::Primary, t!("proof-long-start"), CardAct::Resume), stop()],
                 ..Face::default()
             },
-            Stage::SigningIn => Face {
+            Stage::SigningIn(again) => Face {
                 title: t!("proof-login-wait"),
-                notes: vec![t!("proof-login-wait-note")],
+                notes: vec![if *again { t!("proof-login-again-note") } else { t!("proof-login-wait-note") }],
                 buttons: vec![(ButtonKind::Normal, t!("proof-open-again"), CardAct::Open), stop()],
                 ..Face::default()
             },
@@ -217,6 +217,7 @@ impl Trouble {
                 AskError::Plan => (t!("proof-err-plan"), t!("proof-err-plan-note"), (t!("proof-other-ai"), CardAct::OtherAi)),
                 AskError::Scope => (t!("proof-err-scope"), t!("proof-err-scope-note"), (t!("proof-allow"), CardAct::Resume)),
                 AskError::Declined => (t!("proof-err-declined"), t!("proof-err-declined-note"), (t!("proof-open-again"), CardAct::Resume)),
+                AskError::Refused(why) => (t!("proof-err-refused"), t!("proof-err-refused-note", error = why.as_str()), (t!("proof-login"), CardAct::Resume)),
                 AskError::SignIn(why) => (t!("proof-err-declined"), t!("proof-err-sign-in-why", error = why.as_str()), (t!("proof-login"), CardAct::Resume)),
                 AskError::Session => (t!("proof-err-session"), t!("proof-err-session-note"), (t!("proof-login"), CardAct::Resume)),
                 AskError::Busy => (t!("proof-err-busy"), t!("proof-err-busy-note"), again()),
@@ -232,12 +233,16 @@ impl Trouble {
 /// A login in the browser. Dropping it stops the waiting.
 pub(super) struct Login {
     url: Option<String>,
+    /// Asking for permission again.
+    pub(super) again: bool,
     news: Receiver<News>,
     cancel: Cancel,
 }
 
 enum News {
     Url(String),
+    /// Where permission is asked for again (the browser is already there).
+    Moved(String),
     End(Result<(), AskError>),
 }
 
@@ -281,7 +286,7 @@ impl App {
         run.rest.extend(run.failed.drain(..));
         run.cancel = Cancel::new();
         if self.needs_sign_in(run.ai) {
-            run.stage = Stage::SigningIn;
+            run.stage = Stage::SigningIn(false);
             self.sign_in();
         } else {
             self.ask_next(&mut run);
@@ -420,11 +425,11 @@ impl App {
             };
             let end = ai.sign_in().and_then(|w| {
                 tell(News::Url(w.url().to_string()));
-                w.finish(&page, &stop)
+                w.finish(&page, &mut |url| tell(News::Moved(url.into())), &stop)
             });
             tell(News::End(end));
         });
-        self.proof.login = Some(Login { url: None, news, cancel });
+        self.proof.login = Some(Login { url: None, again: false, news, cancel });
     }
 
     /// Opens the browser again.
@@ -440,6 +445,15 @@ impl App {
                 Ok(News::Url(u)) => {
                     l.url = Some(u);
                     self.open_sign_in(ctx);
+                    continue;
+                }
+                Ok(News::Moved(u)) => {
+                    (l.url, l.again) = (Some(u), true);
+                    if let Some(Card::Run(run)) = &mut self.proof.card
+                        && run.signing_in()
+                    {
+                        run.stage = Stage::SigningIn(true);
+                    }
                     continue;
                 }
                 Ok(News::End(r)) => r,

@@ -63,6 +63,10 @@ struct World {
     /// Changes the contents of the ID token.
     claims: Vec<(&'static str, Value)>,
     /// Replaces the reply to a refresh.
+    /// How many more times the authorization code is refused.
+    refuse_codes: u32,
+    /// What is attached when it comes back for the second permission after a refusal.
+    second: &'static str,
     refresh_error: Option<(u32, &'static str)>,
     /// The replies to requests (when they run out, a reply that succeeds).
     answers: Vec<(u32, String)>,
@@ -168,6 +172,7 @@ impl Mock {
         let (back, state) = (q["redirect_uri"].clone(), q["state"].clone());
         let to = back.strip_prefix("http://").unwrap().split_once('/').unwrap();
         let (addr, path) = (to.0.to_string(), format!("/{}?state={state}&{extra}", to.1));
+        let world = self.world.clone();
         let browser = std::thread::spawn(move || {
             let go = |path: &str| {
                 let mut s = TcpStream::connect(&addr).unwrap();
@@ -179,10 +184,25 @@ impl Mock {
             // It does not go on with an unrelated request or with a different state value
             assert!(go("/favicon.ico").starts_with("HTTP/1.1 404"));
             assert!(go("/auth/callback?state=x&code=stolen").starts_with("HTTP/1.1 404"));
-            go(&path)
+            let page = go(&path);
+            let Some(url) = page.lines().find_map(|l| l.strip_prefix("Location: ")) else { return page };
+            // The second permission: only the registered name is the same, and the one-time values are new
+            assert!(page.starts_with("HTTP/1.1 302"));
+            let q = pairs(url.split_once('?').unwrap().1);
+            assert!(q["client_id"] == "oaiapp_1" && !q.contains_key("agent_name_hint") && q["redirect_uri"] == back && q["state"] != state);
+            let second = {
+                let mut w = world.lock().unwrap();
+                assert!(q["code_challenge"] != w.challenge && q["nonce"] != w.nonce);
+                (w.nonce, w.challenge) = (q["nonce"].clone(), q["code_challenge"].clone());
+                w.second
+            };
+            assert!(go(&path).starts_with("HTTP/1.1 404"), "前のしるしで進んだ");
+            go(&format!("/auth/callback?state={}&{second}", q["state"]))
         });
+        let mut moved: Vec<String> = Vec::new();
         let page = Page { language: "ja".into(), done: "終わり<b>".into(), failed: "だめ".into(), plan: "プラン".into() };
-        let r = w.finish(&page, &Cancel::new());
+        let r = w.finish(&page, &mut |url| moved.push(url.to_string()), &Cancel::new());
+        assert_eq!(moved.len(), usize::from(!self.world(|w| w.second.is_empty())));
         (r, q, browser.join().unwrap())
     }
 
@@ -225,6 +245,10 @@ fn answer(w: &mut World, base: &str, key: &Key, path: &str, head: &str, body: &s
             } else {
                 assert_eq!((q["grant_type"].as_str(), q["code"].as_str()), ("authorization_code", "C"));
                 assert_eq!(B64.encode(sha2::Sha256::digest(&q["code_verifier"])), w.challenge);
+                if w.refuse_codes > 0 {
+                    w.refuse_codes -= 1;
+                    return (400, json!({ "error": "invalid_grant" }).to_string());
+                }
             }
             w.count += 1;
             w.refresh = format!("refresh-{}", w.count);
@@ -299,6 +323,29 @@ fn sign_in_then_ask() {
     assert_eq!(again["ext_agent_host_id"], q["ext_agent_host_id"]);
     assert_eq!(again["client_id"], "dynamic_agent_client");
     assert!(again["state"] != q["state"] && again["nonce"] != q["nonce"] && again["code_challenge"] != q["code_challenge"]);
+}
+
+/// If the authorization code is refused, starts again only once, with the registered name.
+#[test]
+fn a_refused_code_is_asked_for_once_more() {
+    let m = Mock::new("again");
+    m.world(|w| (w.refuse_codes, w.second) = (1, "code=C"));
+    let ai = m.ai();
+    let (r, _, page) = m.sign_in(&ai, "code=C&client_id=oaiapp_1");
+    assert!(r == Ok(()) && page.contains("終わり"), "{r:?}");
+    assert_eq!(ai.account().as_deref(), Some("a@example.com"));
+
+    for (codes, second, why) in [(2, "code=C", "invalid_grant"), (1, "error=access_denied", "access_denied")] {
+        let m = Mock::new(why);
+        m.world(|w| (w.refuse_codes, w.second) = (codes, second));
+        let ai = m.ai();
+        let (r, _, page) = m.sign_in(&ai, "code=C&client_id=oaiapp_1");
+        assert_eq!(r, Err(AskError::Refused(why.into())));
+        assert!(page.contains(&format!("プラン ({why})")) && ai.account().is_none());
+        // The next one starts from the beginning, so that another person can register too
+        m.world(|w| w.second = "");
+        assert_eq!(m.sign_in(&ai, "error=access_denied").1["client_id"], "dynamic_agent_client");
+    }
 }
 
 #[test]
@@ -413,7 +460,7 @@ fn stopping_the_sign_in() {
         std::thread::sleep(Duration::from_millis(100));
         c.stop();
     });
-    assert_eq!(w.finish(&Page::default(), &cancel), Err(AskError::Cancelled));
+    assert_eq!(w.finish(&Page::default(), &mut |_| (), &cancel), Err(AskError::Cancelled));
     assert!(start.elapsed() < Duration::from_secs(1));
     assert_eq!(m.asked(), [""; 0]);
 }
