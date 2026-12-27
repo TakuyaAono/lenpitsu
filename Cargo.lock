@@ -3866,7 +3866,7 @@ dependencies = [
 
 [[package]]
 name = "postword"
-version = "2026.1227.6"
+version = "2026.1228.1"
 dependencies = [
  "arboard",
  "eframe",
@@ -3909,7 +3909,7 @@ dependencies = [
 
 [[package]]
 name = "postword-mcp"
-version = "2026.1227.6"
+version = "2026.1228.1"
 dependencies = [
  "pw-core",
  "pw-mcp",
@@ -4090,7 +4090,7 @@ dependencies = [
 
 [[package]]
 name = "pw-mcp"
-version = "2026.1227.6"
+version = "2026.1228.1"
 dependencies = [
  "bytes",
  "http-body-util",
@@ -6392,8 +6392,6 @@ dependencies = [
 [[package]]
 name = "zbus"
 version = "5.19.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5db4be7c075cb421e4b7ee645541604239bd243ba7c357511f4ff3a74b555907"
 dependencies = [
  "async-broadcast",
  "async-executor",
