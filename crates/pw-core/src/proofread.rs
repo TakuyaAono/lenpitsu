@@ -62,7 +62,7 @@ pub const HOWS: [&str; 6] = [
 ];
 
 /// The built-in presets. They cannot be rewritten; make a copy to change them.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum Sample {
     #[default]
     Standard,
@@ -129,7 +129,7 @@ impl Default for Steps {
 
 /// Letters that are invisible on the screen, and letters that reverse the order. Keeps invisible instructions
 /// out of the instructions made by other people. The letter that joins emoji (U+200D) stays.
-fn hidden(c: char) -> bool {
+pub fn hidden(c: char) -> bool {
     matches!(c, '\u{ad}' | '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{feff}' | '\u{e0000}'..='\u{e007f}')
 }
 

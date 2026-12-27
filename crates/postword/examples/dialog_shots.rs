@@ -1819,22 +1819,72 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         click(&mut h, "proof-steps-raw");
         shot(&mut h, "steps-raw");
         click(&mut h, "proof-steps-view");
-        click(&mut h, "proof-steps-edit");
-        h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(match lang {
-            "ja" => "\n敬語をそろえる",
-            "en" => "\nKeep the polite style consistent",
-            _ => "\n统一敬语",
-        });
+        let look = |h: &mut Harness<'static, App>, kind: &str| {
+            let name = tr(kind);
+            match h.query_all_by_role_and_label(egui::accesskit::Role::Tab, &name).last() {
+                Some(n) => n.click_accesskit(),
+                None => {
+                    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, &tr("proof-kind")).click_accesskit();
+                    h.run_steps(4);
+                    h.query_all_by_label(&name).last().unwrap().click_accesskit();
+                }
+            }
+            h.run_steps(5);
+        };
+        look(&mut h, "proof-kind-letter");
+        shot(&mut h, "steps-letter");
+        click(&mut h, "proof-kind-copy");
+        shot(&mut h, "steps-copy");
+        let (name, line) = match lang {
+            "ja" => ("社内のお知らせ", "敬語をそろえる\n"),
+            "en" => ("Office notices", "Keep the polite style consistent\n"),
+            _ => ("公司通知", "统一敬语\n"),
+        };
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("proof-kind-name")).type_text(tr("proof-kind-letter").as_str());
         h.run_steps(4);
-        shot(&mut h, "steps-edit");
+        shot(&mut h, "steps-used");
         h.key_press(egui::Key::Escape);
         h.run_steps(4);
         shot(&mut h, "steps-discard");
         click(&mut h, "proof-steps-discard-no");
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("proof-kind-name")).focus();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.run_steps(1);
+        h.get_by_role_and_label(egui::accesskit::Role::TextInput, &tr("proof-kind-name")).type_text(name);
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).focus();
+        h.run_steps(2);
+        h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(line);
+        h.run_steps(4);
         click(&mut h, "proof-steps-save");
-        shot(&mut h, "steps-edited");
-        click(&mut h, "proof-steps-reset");
-        shot(&mut h, "steps-reset");
+        click(&mut h, "proof-kind-use");
+        shot(&mut h, "steps-own");
+        click(&mut h, "proof-kind-more");
+        shot(&mut h, "steps-more");
+        let file = std::env::temp_dir().join(format!("{name}.toml"));
+        h.state_mut().export_proof_steps(&file);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        shot(&mut h, "steps-exported");
+        h.state_mut().import_proof_steps(&file);
+        h.run_steps(8);
+        shot(&mut h, "steps-import");
+        let _ = std::fs::remove_file(&file);
+        click(&mut h, "confirm-cancel");
+        h.state_mut().export_proof_steps(std::path::Path::new("Z:/none/none.toml"));
+        h.run_steps(4);
+        shot(&mut h, "steps-not-exported");
+        h.key_press(egui::Key::Escape);
+        h.run_steps(4);
+        shot(&mut h, "options-own");
+        click(&mut h, "proof-start");
+        shot(&mut h, "sent-own");
+        run(&mut h, ids::PROOFREAD_OPTIONS);
+        click(&mut h, "proof-steps-link");
+        click(&mut h, "proof-kind-more");
+        click(&mut h, "proof-kind-delete");
+        shot(&mut h, "steps-deleted");
         // Only the selected part
         let mut h = start(Status::Registered, true, size);
         run(&mut h, ids::PROOFREAD);

@@ -12,7 +12,8 @@
 
 use std::collections::BTreeMap;
 
-use pw_core::proofread::{CHECKS, HOWS, Line, Sample, Steps};
+use pw_core::proofread::{CHECKS, HOWS, Line, Sample, Steps, hidden};
+use pw_i18n::{t, tr};
 use pw_model::text;
 use toml::{Table, Value};
 
@@ -29,7 +30,7 @@ pub struct Own {
 }
 
 /// Which preset it is.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum Kind {
     Sample(Sample),
     Own(u64),
@@ -71,9 +72,27 @@ pub struct Kinds {
 /// The limit of the number of characters in a name.
 pub const NAME_CHARS: usize = 40;
 
-/// Makes a name that can be used (without line breaks and the like, and cut if it is long).
+/// A deleted preset, and what is needed to restore it.
+#[derive(Clone, Debug)]
+pub struct Removed {
+    own: Own,
+    /// Its place in the order.
+    at: usize,
+    /// Whether it was the default.
+    usual: bool,
+    /// The documents that had chosen this preset.
+    documents: Vec<String>,
+}
+
+impl Removed {
+    pub fn kind(&self) -> Kind {
+        Kind::Own(self.own.id)
+    }
+}
+
+/// Makes a name that can be used (without line breaks and invisible letters, and cut if it is long).
 pub fn tidy_name(s: &str) -> String {
-    let line: String = s.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let line: String = s.chars().filter(|c| !hidden(*c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let g = text::graphemes(line.trim());
     g[..g.len().min(NAME_CHARS)].concat()
 }
@@ -86,7 +105,25 @@ impl Kinds {
         self.own.iter().find(|o| o.id == id)
     }
 
-    fn known(&self, k: Kind) -> Option<Kind> {
+    /// Name shown on screen.
+    pub fn name(&self, k: Kind) -> String {
+        match k {
+            Kind::Sample(s) => tr(&format!("proof-kind-{}", s.key())),
+            Kind::Own(id) => self.find(id).map(|o| o.name.clone()).filter(|n| !n.is_empty()).unwrap_or_else(|| t!("proof-kind-unnamed")),
+        }
+    }
+
+    /// The order of the list (built-in presets, then the user's).
+    pub fn all(&self) -> Vec<Kind> {
+        Sample::ALL.into_iter().map(Kind::Sample).chain(self.own.iter().map(|o| Kind::Own(o.id))).collect()
+    }
+
+    pub fn full(&self) -> bool {
+        self.own.len() >= Self::MAX
+    }
+
+    /// If the preset is not deleted, returns it as it is.
+    pub fn known(&self, k: Kind) -> Option<Kind> {
         match k {
             Kind::Sample(_) => Some(k),
             Kind::Own(id) => self.find(id).map(|_| k),
@@ -127,11 +164,47 @@ impl Kinds {
             *old = o;
             return true;
         }
-        let room = self.own.len() < Self::MAX;
+        let room = !self.full();
         if room {
             self.own.push(o);
         }
         room
+    }
+
+    /// Deletes a preset of the user. If it was the default, the default becomes standard. The documents that
+    /// had chosen it follow the default.
+    pub fn remove(&mut self, id: u64) -> Option<Removed> {
+        let at = self.own.iter().position(|o| o.id == id)?;
+        let k = Kind::Own(id);
+        let usual = self.usual == k;
+        if usual {
+            self.usual = Kind::default();
+        }
+        let documents: Vec<String> = self.documents.iter().filter(|(_, d)| **d == k).map(|(d, _)| d.clone()).collect();
+        self.documents.retain(|_, d| *d != k);
+        Some(Removed { own: self.own.remove(at), at, usual, documents })
+    }
+
+    /// Restores a deleted preset, with the default and the records of the documents. Does not touch other
+    /// presets. If it is full, returns false without restoring.
+    pub fn restore(&mut self, r: &Removed) -> bool {
+        if self.full() || self.find(r.own.id).is_some() {
+            return false;
+        }
+        self.own.insert(r.at.min(self.own.len()), r.own.clone());
+        if r.usual {
+            self.usual = r.kind();
+        }
+        for d in &r.documents {
+            self.documents.entry(d.clone()).or_insert_with(|| r.kind());
+        }
+        true
+    }
+
+    /// Whether another preset (other than `except`) uses that name. Built-in presets are compared in the
+    /// current words of the screen.
+    pub fn used(&self, name: &str, except: Option<u64>) -> bool {
+        self.all().into_iter().any(|k| Some(k) != except.map(Kind::Own) && self.name(k) == name)
     }
 
     /// The number of a new preset. Made from the time, so that it does not collide when another window adds
@@ -148,7 +221,7 @@ impl Kinds {
     /// If the same name exists, the name with a number after it.
     pub fn free_name(&self, name: &str) -> String {
         let name = tidy_name(name);
-        let used = |n: &str| self.own.iter().any(|o| o.name == n);
+        let used = |n: &str| self.used(n, None);
         if !used(&name) {
             return name;
         }
@@ -330,6 +403,33 @@ mod tests {
         assert_eq!((k.of("c"), k.usual(), k.steps(Kind::Own(7))), (Kind::default(), Kind::default(), Steps::default()));
     }
 
+    /// Restoring what was deleted also restores the default and the records of the documents. Presets added
+    /// in between stay.
+    #[test]
+    fn a_removed_kind_comes_back_with_its_documents() {
+        let mut k = Kinds::default();
+        k.put(own(7, "社内"));
+        k.put(own(8, "下読み"));
+        k.choose("a", Kind::Own(7));
+        k.choose("b", Kind::Own(8));
+        k.usual = Kind::Own(7);
+        let first = k.clone();
+        let r = k.remove(7).unwrap();
+        assert_eq!((k.usual, k.of("a"), k.of("b"), k.documents.len()), (Kind::default(), Kind::default(), Kind::Own(8), 1));
+        assert!(k.remove(7).is_none());
+        k.put(own(9, "あとから"));
+        k.choose("c", Kind::Own(9));
+        assert!(k.restore(&r) && !k.restore(&r));
+        assert_eq!((k.own.len(), k.own[0].id, k.usual, k.of("a"), k.of("c")), (3, 7, Kind::Own(7), Kind::Own(7), Kind::Own(9)));
+        k.remove(9);
+        k.documents.remove("c");
+        assert_eq!(k, first);
+        // If another preset was chosen for that document while it was deleted, that one stays
+        let r = k.remove(8).unwrap();
+        k.choose("b", Kind::Sample(Sample::Paper));
+        assert!(k.restore(&r) && k.of("b") == Kind::Sample(Sample::Paper));
+    }
+
     /// Instructions rewritten in an earlier version become a user preset, and are still used by default. They
     /// are not written under the names that earlier versions read.
     #[test]
@@ -355,9 +455,15 @@ mod tests {
     #[test]
     fn names_do_not_collide() {
         let mut k = Kinds::default();
-        k.put(own(1, "手紙"));
-        k.put(own(2, "手紙 2"));
-        assert_eq!((k.free_name(" 手紙\n").as_str(), k.free_name("小説").as_str()), ("手紙 3", "小説"));
+        let _ja = pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja"));
+        k.put(own(1, "社内"));
+        k.put(own(2, "社内 2"));
+        // It does not collide with the names of the built-in presets in the current words of the screen
+        // either
+        assert_eq!([" 社\u{200b}内\n", "手紙", "Letter", "下読み"].map(|n| k.free_name(n)), ["社内 3", "手紙 2", "Letter", "下読み"]);
+        assert!(k.used("社内", None) && !k.used("社内", Some(1)) && k.used("社内", Some(2)));
+        k.put(own(4, ""));
+        assert!(k.used("書き換えた手順", None) && !k.used("書き換えた手順", Some(4)));
         let long = "あ".repeat(60);
         k.put(own(3, &k.free_name(&long)));
         assert_eq!(text::graphemes(&k.free_name(&long)).len(), NAME_CHARS);

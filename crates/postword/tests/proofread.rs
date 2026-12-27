@@ -12,10 +12,10 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::claude_link::MAX_URL;
 use postword::clients::{Panel, Status, def};
-use postword::proof_kinds::Kinds;
+use postword::proof_kinds::{Kind, Own};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
-use pw_core::proofread::{CHECKS, HOWS, Steps, guide};
+use pw_core::proofread::{CHECKS, HOWS, Sample, Steps, guide};
 use pw_core::{AiPolicy, CommandId, DeleteGuard, Edit, EditKind, ids};
 use pw_i18n::tr;
 use pw_mcp::ListenState;
@@ -428,9 +428,59 @@ fn the_range_is_shown_before_asking() {
     assert_eq!(t.opened.borrow().len(), 3);
 }
 
-/// See the instructions, edit them, and restore the original.
+/// Opens the instructions window and chooses the preset `name`.
+fn open_kind(t: &mut Test, name: &str) {
+    if !t.dialog("proof-steps-title") {
+        t.run(ids::PROOFREAD_OPTIONS);
+        t.click("proof-steps-link");
+    }
+    t.h.get_by_role_and_label(Role::Tab, name).click_accesskit();
+    t.h.run_steps(3);
+}
+
+fn chosen(t: &Test) -> String {
+    t.h.query_all_by_role(Role::Tab).filter(|n| n.accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)).last().and_then(|n| n.accesskit_node().label()).unwrap_or_default()
+}
+
+fn name_box(t: &Test) -> String {
+    t.h.get_by_role_and_label(Role::TextInput, &tr("proof-kind-name")).value().unwrap_or_default()
+}
+
+/// Replaces the contents of the name field.
+fn write_name(t: &mut Test, name: &str) {
+    t.h.get_by_role_and_label(Role::TextInput, &tr("proof-kind-name")).focus();
+    t.h.run_steps(2);
+    t.h.key_press_modifiers(egui::Modifiers::COMMAND, Key::A);
+    t.h.run_steps(1);
+    match name {
+        "" => t.h.key_press(Key::Delete),
+        _ => t.h.get_by_role_and_label(Role::TextInput, &tr("proof-kind-name")).type_text(name),
+    }
+    t.h.run_steps(3);
+}
+
+/// Adds text at the start of the field for what to look for.
+fn write_check(t: &mut Test, text: &str) {
+    t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).focus();
+    t.h.run_steps(2);
+    t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Home);
+    t.h.run_steps(1);
+    t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(text);
+    t.h.run_steps(3);
+}
+
+fn save(t: &mut Test) {
+    t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Enter);
+    t.h.run_steps(3);
+}
+
+fn button_on(t: &Test, key: &str) -> bool {
+    t.h.query_all_by_role_and_label(Role::Button, &tr(key)).last().is_some_and(|n| !n.accesskit_node().is_disabled())
+}
+
+/// See the instructions, make a copy and rewrite it, and use it for this document.
 #[test]
-fn the_steps_can_be_seen_changed_and_reset() {
+fn a_copy_of_the_steps_can_be_edited_and_used() {
     let dir = folder("steps");
     let file = dir.join("settings.toml");
     let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
@@ -439,72 +489,272 @@ fn the_steps_can_be_seen_changed_and_reset() {
     t.run(ids::PROOFREAD_OPTIONS);
     t.click("proof-steps-link");
     assert!(t.dialog("proof-steps-title") && t.sees("proof-check-1") && t.sees("proof-fixed-1") && t.sees("proof-steps-translated"));
-    assert!(!t.sees("proof-steps-reset") && !t.sees("proof-steps-edited"));
+    assert!(t.sees("proof-kind-in-use") && t.sees("proof-kind-sample-note") && !t.sees("proof-kind-own") && !t.sees("proof-steps-edit"));
+    assert!(!t.sees("proof-kind-use") && !t.sees("proof-kind-make-default"), "もうそうなっているものは出さない");
     // The text given to the AI is the same as the text in the answer of the tool
     t.click("proof-steps-raw");
     let shown = t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-raw")).value();
     assert_eq!(shown.as_deref(), Some(first.as_str()));
     t.click("proof-steps-view");
 
-    // Canceling without changes asks nothing. Canceling after writing asks
-    t.click("proof-steps-edit");
+    // Only looking does not change the preset in use. The arrows can choose too
+    open_kind(&mut t, "手紙");
+    assert!(t.sees("proof-check-8") && t.sees("proof-kind-use") && raw(&t) == first);
+    t.h.get_by_role_and_label(Role::Tab, "手紙").focus();
+    t.h.run_steps(2);
+    t.h.key_press(Key::ArrowDown);
+    t.h.run_steps(3);
+    assert_eq!(chosen(&t), "小説");
+    t.h.key_press(Key::ArrowUp);
+    t.h.run_steps(3);
+    assert_eq!(chosen(&t), "手紙");
+
+    // Leaving without changes asks nothing and leaves nothing. After writing anything, even only the name, it
+    // asks
+    t.click("proof-kind-copy");
+    assert_eq!(name_box(&t), "手紙の写し");
     t.h.key_press(Key::Escape);
     t.h.run_steps(3);
-    assert!(t.dialog("proof-steps-title"));
-    let write = |t: &mut Test, text: &str| {
-        t.click("proof-steps-edit");
-        t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).focus();
-        t.h.run_steps(2);
-        t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Home);
-        t.h.run_steps(1);
-        t.h.get_by_role_and_label(Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(text);
-        t.h.run_steps(3);
-    };
-    write(&mut t, "敬語をそろえる\n");
+    assert!(t.dialog("proof-steps-title") && !t.sees("proof-kind-own"));
+    t.click("proof-kind-copy");
+    write_name(&mut t, "手紙");
+    assert!(t.sees("proof-kind-name-used") && !button_on(&t, "proof-steps-save"));
+    save(&mut t);
+    assert!(t.dialog("proof-steps-edit-title"), "同じ名前では保存できない");
+    write_name(&mut t, "");
+    assert!(t.sees("proof-kind-name-empty") && !button_on(&t, "proof-steps-save"));
     t.h.key_press(Key::Escape);
     t.h.run_steps(3);
     assert!(t.sees("proof-steps-discard"));
     t.click("proof-steps-discard-no");
     assert!(t.dialog("proof-steps-edit-title") && !t.sees("proof-steps-discard"));
-    t.h.key_press(Key::Escape);
-    t.h.run_steps(3);
-    t.click("proof-steps-discard-yes");
-    assert!(t.dialog("proof-steps-title") && raw(&t) == first);
 
     // Only the written line is given in Japanese, and the other lines and the rules stay in English
-    write(&mut t, "敬語をそろえる\n");
-    t.h.key_press_modifiers(egui::Modifiers::CTRL, Key::Enter);
-    t.h.run_steps(3);
-    assert!(t.dialog("proof-steps-title") && t.sees("proof-steps-edited") && t.sees("proof-steps-translated-edited"));
+    write_name(&mut t, "社内のお知らせ");
+    write_check(&mut t, "敬語をそろえる\n");
+    save(&mut t);
+    assert!(t.dialog("proof-steps-title") && chosen(&t) == "社内のお知らせ" && t.sees("proof-steps-translated-edited"));
+    assert!(raw(&t) == first && t.sees("proof-kind-own"), "書き換えただけでは使わない");
+    t.click("proof-kind-use");
+    assert!(t.sees("proof-kind-in-use"));
     let sent = raw(&t);
     assert!(sent.contains("敬語をそろえる") && !sent.contains(&tr("proof-check-1")), "{sent}");
-    for c in CHECKS[..7].iter().chain(&HOWS[..3]) {
+    for c in CHECKS[..10].iter().chain(&HOWS[..3]) {
         assert!(sent.contains(c), "{c}");
     }
-    let kept = std::fs::read_to_string(&file).unwrap();
-    assert!(kept.contains("[[proofread.kinds]]") && kept.contains("敬語をそろえる"), "{kept}");
 
-    // It stays after a restart, and when the UI language changes
-    let mut u = start(postword::sample_document(), "en", Status::Registered, Some(&file));
-    u.h.run_steps(2);
-    assert_eq!(raw(&u), sent);
-    let _ja = pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja"));
-
-    t.click("proof-steps-reset");
-    assert!(t.sees("proof-steps-reset-done") && raw(&t) == first && Settings::load_from(&file).proofread.kinds == Kinds::default());
-    t.click("proof-steps-reset-undo");
-    assert!(!t.sees("proof-steps-reset-done") && raw(&t) == sent);
-    t.click("proof-steps-reset");
+    // It appears in the field of how to proofread too, and the card gets the name
     t.h.key_press(Key::Escape);
     t.h.run_steps(3);
-    assert!(!t.dialog("proof-steps-title") && t.sees("proof-start"), "頼み方に戻る");
-    assert!(!std::fs::read_to_string(&file).unwrap().contains("kind"));
+    assert_eq!(t.h.get_by_role_and_label(Role::ComboBox, &tr("proof-kind")).value().as_deref(), Some("社内のお知らせ"));
+    t.click("proof-start");
+    t.click("proof-open-claude");
+    assert!(t.sees_part("文書全体。手順は「社内のお知らせ」。"));
 
-    // It can be opened from the settings too
+    // It stays after a restart and after changing the language of the screen. Other documents keep the
+    // default
+    let doc = t.h.state().session().doc().clone();
+    let mut u = start(doc, "en", Status::Registered, Some(&file));
+    u.h.run_steps(2);
+    assert_eq!(raw(&u), sent);
+    let mut u = start(common::paragraphs(&["あ"]), "ja", Status::Registered, Some(&file));
+    u.h.run_steps(2);
+    assert_eq!(raw(&u), first);
+
+    // It can be opened from the settings too. The first one in view is the preset used for this document
     t.h.state_mut().open_settings(SettingsTab::Proofread);
     t.h.run_steps(3);
     t.click("proof-steps-link");
-    assert!(t.dialog("proof-steps-title"));
+    assert_eq!(chosen(&t), "社内のお知らせ");
+}
+
+/// Delete, restore the contents, and make it the default. "Undo" also restores the default and the records of
+/// the documents.
+#[test]
+fn deleting_and_resetting_can_be_undone() {
+    let dir = folder("undo");
+    let file = dir.join("settings.toml");
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
+    let raw = |t: &Test| guide(&t.h.state().ai().steps, false, false);
+    let first = guide(&Steps::default(), false, false);
+    let kept = |file: &Path| Settings::load_from(file).proofread.kinds;
+    for name in ["下読み", "社内"] {
+        open_kind(&mut t, "標準");
+        t.click("proof-kind-copy");
+        write_name(&mut t, name);
+        write_check(&mut t, "敬語をそろえる\n");
+        save(&mut t);
+    }
+    open_kind(&mut t, "下読み");
+    t.click("proof-kind-make-default");
+    open_kind(&mut t, "社内");
+    t.click("proof-kind-use");
+    let (sent, all) = (raw(&t), kept(&file));
+    assert!(sent.contains("敬語") && all.own.len() == 2 && all.documents.len() == 1);
+
+    t.click("proof-kind-more");
+    t.h.query_by_label("「標準」の内容に戻す").unwrap().click_accesskit();
+    t.h.run_steps(4);
+    assert!(raw(&t) == first && t.h.query_by_label("「標準」の内容に戻しました。").is_some());
+    t.click("proof-steps-reset-undo");
+    assert!(raw(&t) == sent && kept(&file) == all);
+
+    // Deleting the preset in use makes the document follow the default. There is no next preset, so the one
+    // before is shown
+    t.click("proof-kind-more");
+    t.click("proof-kind-delete");
+    assert!(t.h.query_by_label("「社内」を消しました。").is_some() && chosen(&t) == "下読み");
+    assert!(raw(&t) == sent && kept(&file).documents.is_empty(), "既定の「下読み」に従う");
+    // "Undo" stays after other actions
+    open_kind(&mut t, "小説");
+    t.click("proof-steps-reset-undo");
+    assert!(chosen(&t) == "社内" && kept(&file) == all);
+
+    open_kind(&mut t, "下読み");
+    t.click("proof-kind-more");
+    t.click("proof-kind-delete");
+    assert!(t.h.query_by_label("「下読み」を消しました。既定は「標準」になりました。").is_some() && chosen(&t) == "社内");
+    // A preset that another window added in between is not lost by restoring
+    let mut s = Settings::load_from(&file);
+    let id = s.proofread.kinds.new_id();
+    s.proofread.kinds.put(Own { id, name: "ほか".into(), base: Sample::Paper, steps: Sample::Paper.steps() });
+    s.save_to(&file).unwrap();
+    t.click("proof-steps-reset-undo");
+    let now = kept(&file);
+    assert_eq!((now.own.len(), now.usual, &now.documents), (3, all.usual, &all.documents));
+    // After closing and opening again there is no "Undo", and the presets of other windows can be seen
+    t.h.key_press(Key::Escape);
+    t.h.run_steps(3);
+    t.click("proof-steps-link");
+    assert!(!t.sees("proof-steps-reset-undo") && t.h.query_by_role_and_label(Role::Tab, "ほか").is_some());
+}
+
+/// Presses "See more" until it turns into "Import". Returns the number of presses.
+fn read_to_the_end(t: &mut Test) -> usize {
+    let mut pushed = 0;
+    while t.sees("proof-kind-import-more") {
+        assert!(!t.sees("proof-kind-import-ok") && pushed < 20);
+        t.click("proof-kind-import-more");
+        t.h.run_steps(30);
+        pushed += 1;
+    }
+    pushed
+}
+
+/// Export and import. Nothing goes in until it was shown to the end, and neither the preset in use nor the
+/// default changes.
+#[test]
+fn steps_travel_in_a_file_and_are_shown_before_they_are_added() {
+    let dir = folder("file");
+    let (file, out) = (dir.join("settings.toml"), dir.join("商品案内.toml"));
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
+    open_kind(&mut t, "手紙");
+    t.h.state_mut().export_proof_steps(&out);
+    t.h.run_steps(3);
+    assert!(t.h.query_by_label("「商品案内.toml」に書き出しました。").is_some());
+    t.h.state_mut().export_proof_steps(&dir.join("ない/手紙.toml"));
+    t.h.run_steps(3);
+    assert!(t.sees("proof-kind-export-failed") && t.sees("proof-kind-export-again"));
+    open_kind(&mut t, "標準");
+    assert!(!t.sees("proof-kind-export-failed"));
+
+    // It becomes the same preset on a screen in another language
+    let mut u = start(postword::sample_document(), "en", Status::Registered, None);
+    open_kind(&mut u, "Standard");
+    u.h.state_mut().import_proof_steps(&out);
+    u.h.run_steps(6);
+    assert!(u.dialog("proof-kind-import-title") && name_box(&u) == "手紙" && u.sees("proof-check-8"));
+    read_to_the_end(&mut u);
+    u.click("proof-kind-import-ok");
+    assert_eq!(chosen(&u), "手紙");
+    let _ja = pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja"));
+
+    // Long instructions cannot be imported without scrolling to the end. Invisible letters are dropped before
+    // they are shown
+    let checks: Vec<String> = (0..20).map(|i| format!("\"{i} 番目の\\u200b見る所{}\"", "。長い説明".repeat(30))).collect();
+    std::fs::write(&out, format!("lenpitsu_proofreading = 1\nname = \"手紙\"\nchecks = [{}]\nhows = [\"直し方\"]", checks.join(","))).unwrap();
+    t.h.state_mut().import_proof_steps(&out);
+    t.h.run_steps(6);
+    assert!(t.dialog("proof-kind-import-title") && name_box(&t) == "手紙 2" && t.sees("proof-kind-import-renamed"));
+    assert!(t.sees("proof-kind-import-more") && !t.sees("proof-kind-import-ok") && t.sees_part("0 番目の見る所。"));
+    assert!(read_to_the_end(&mut t) >= 2 && t.sees("proof-kind-import-ok"));
+    assert!(Settings::load_from(&file).proofread.kinds.own.is_empty(), "押すまで入れない");
+    t.click("proof-kind-import-ok");
+    let kinds = Settings::load_from(&file).proofread.kinds;
+    assert!(chosen(&t) == "手紙 2" && kinds.own.len() == 1 && kinds.documents.is_empty() && kinds.usual == Kind::default());
+    assert!(t.h.query_by_label("「手紙 2」を読み込みました。").is_some());
+
+    // Files that cannot be read
+    for (text, want) in [("a = 1", "は、校正の手順のファイルではありません。"), ("lenpitsu_proofreading = 9", "は、もっと新しい連筆で書き出したものです。連筆を更新してから読み込んでください。")] {
+        std::fs::write(&out, text).unwrap();
+        t.h.state_mut().import_proof_steps(&out);
+        t.h.run_steps(3);
+        assert!(t.dialog("proof-steps-title") && t.sees_part(&format!("「商品案内.toml」{want}")), "{text}");
+    }
+    t.h.state_mut().import_proof_steps(&dir.join("x.toml"));
+    t.h.run_steps(3);
+    assert!(t.sees_part("「x.toml」を読めませんでした。"));
+
+    // If it is full, refuses before opening
+    let mut s = Settings::load_from(&file);
+    while !s.proofread.kinds.full() {
+        let o = Own { id: s.proofread.kinds.new_id(), name: String::new(), base: Sample::Paper, steps: Steps::default() };
+        s.proofread.kinds.put(o);
+    }
+    s.save_to(&file).unwrap();
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
+    open_kind(&mut t, "手紙");
+    for key in ["proof-kind-copy", "proof-kind-import"] {
+        t.click(key);
+        assert!(t.dialog("proof-steps-title") && t.sees_part("自分の型は 50 個までです。"), "{key}");
+        open_kind(&mut t, "標準");
+    }
+}
+
+/// Instructions rewritten in an earlier version stay the default, as "Rewritten instructions".
+#[test]
+fn steps_edited_in_an_earlier_version_stay_in_use() {
+    let file = folder("old").join("settings.toml");
+    std::fs::write(&file, "[proofread]\nset = 0\n[[proofread.sets]]\nchecks = [1, \"敬語をそろえる\"]\nhows = [1]\n").unwrap();
+    let mut t = start(postword::sample_document(), "ja", Status::Registered, Some(&file));
+    t.h.run_steps(2);
+    let sent = guide(&t.h.state().ai().steps, false, false);
+    assert!(sent.contains("敬語をそろえる"));
+    open_kind(&mut t, "書き換えた手順");
+    assert!(t.sees("proof-kind-in-use") && t.sees("proof-kind-default"));
+    t.click("proof-steps-edit");
+    assert_eq!(name_box(&t), "書き換えた手順");
+    write_name(&mut t, "いつもの");
+    save(&mut t);
+    assert!(chosen(&t) == "いつもの" && guide(&t.h.state().ai().steps, false, false) == sent);
+}
+
+/// In a narrow window the list turns into a field to choose from, and in a low window the buttons and the
+/// contents can be used.
+#[test]
+fn the_steps_window_fits_a_small_screen() {
+    for (lang, scale) in [("ja", 1.0), ("en", 1.0), ("zh-Hans", 1.0), ("ja", 1.5), ("en", 1.5)] {
+        let mut t = start(postword::sample_document(), lang, Status::Registered, None);
+        t.h.set_size(egui::vec2(640.0 / scale, 400.0 / scale));
+        t.h.run_steps(3);
+        t.run(ids::PROOFREAD_OPTIONS);
+        t.click("proof-steps-link");
+        assert!(t.dialog("proof-steps-title") && t.h.query_by_role_and_label(Role::Tab, &tr("proof-kind-letter")).is_none());
+        let screen = egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(640.0 / scale, 400.0 / scale));
+        let seen = |t: &Test, role, key: &str| {
+            let r = t.h.query_all_by_role_and_label(role, &tr(key)).last().unwrap_or_else(|| panic!("{key}")).rect();
+            assert!(screen.contains_rect(r), "{lang} {scale} {key}: {r:?}");
+        };
+        seen(&t, Role::ComboBox, "proof-kind");
+        seen(&t, Role::Button, "dialog-close");
+        if scale == 1.0 {
+            for key in ["proof-kind-copy", "proof-kind-more"] {
+                seen(&t, Role::Button, key);
+            }
+        }
+        t.click("proof-kind-more");
+        seen(&t, Role::Button, "proof-kind-export");
+    }
 }
 
 /// The selected range points to the same text after corrections are accepted. Footnote numbers are not in the
@@ -564,11 +814,13 @@ fn a_field_reached_by_tab_is_shown() {
     t.h.set_size(egui::vec2(700.0, 420.0));
     t.run(ids::PROOFREAD_OPTIONS);
     t.click("proof-steps-link");
-    t.click("proof-steps-edit");
+    t.click("proof-kind-copy");
     let field = |t: &Test, key: &str| t.h.get_by_role_and_label(Role::MultilineTextInput, &tr(key)).rect();
     let before = field(&t, "proof-steps-how").top();
-    t.h.key_press(Key::Tab);
-    t.h.run_steps(30);
+    for _ in ["見る所", "直し方"] {
+        t.h.key_press(Key::Tab);
+        t.h.run_steps(30);
+    }
     let after = field(&t, "proof-steps-how").top();
     assert!(before > 330.0 && after < 330.0, "{before} {after}");
 }

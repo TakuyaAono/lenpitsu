@@ -39,6 +39,8 @@ pub(super) struct Order {
     part: Option<Part>,
     /// Number of selected characters (shown on the card).
     chars: usize,
+    /// The name of the instructions when others than the standard ones are used (shown on the card).
+    steps: Option<String>,
 }
 
 /// The card at the top of the right panel.
@@ -81,10 +83,11 @@ enum Range {
 const RANGES: [Range; 3] = [Range::Selection, Range::Section, Range::All];
 
 /// The small window "Proofreading options".
-struct Options {
+pub(super) struct Options {
     /// The place of the button pressed (`None` when opened from the command search).
     button: Option<Rect>,
     range: Range,
+    pub(super) kind: Kind,
     readability: bool,
     request: String,
     ai: Option<Helper>,
@@ -98,7 +101,7 @@ pub(super) struct Proofread {
     pub(super) prefs: ProofreadPrefs,
     card: Option<Card>,
     pick: Option<Pick>,
-    options: Option<Options>,
+    pub(super) options: Option<Options>,
     /// The "Proofreading instructions" window.
     pub(super) steps: Option<super::proof_steps::Window>,
     /// Show the notices about the connection (until they are closed): Lenpitsu in another place, an older
@@ -263,6 +266,10 @@ impl Order {
             None => t!("proof-range-all"),
         }
     }
+
+    fn steps_note(&self) -> String {
+        self.steps.as_ref().map_or(String::new(), |n| t!("proof-card-kind", name = n.as_str()))
+    }
 }
 
 impl Card {
@@ -300,7 +307,7 @@ impl Card {
             Self::Sent(_, o) | Self::NotOpened(_, o) | Self::ReadOnly(o) => Some(o),
             Self::NotListening => None,
         };
-        let note = order.map_or(String::new(), |o| t!("proof-card-range", range = o.label())) + &note;
+        let note = order.map_or(String::new(), |o| t!("proof-card-range", range = o.label()) + &o.steps_note()) + &note;
         let mut act = None;
         ui.scope(|ui| {
             theme::apply_dialog(ui.style_mut());
@@ -407,12 +414,14 @@ impl App {
     /// The range to ask about. `None` if it has no text to proofread (it is not switched to the whole
     /// document).
     fn order(&self, range: Range) -> Option<Order> {
+        let (kinds, kind) = (&self.proof.prefs.kinds, self.proof_kind());
+        let steps = (kind != Kind::default()).then(|| kinds.name(kind));
         let part = match range {
             Range::Selection => self.selected_part()?,
             Range::Section => self.section_part()?,
-            Range::All => return self.can_proofread().then_some(Order { part: None, chars: 0 }),
+            Range::All => return self.can_proofread().then_some(Order { part: None, chars: 0, steps }),
         };
-        Some(Order { chars: part.chars(self.session.doc()), part: Some(part) })
+        Some(Order { chars: part.chars(self.session.doc()), part: Some(part), steps })
     }
 
     fn proof_now(&self) -> Now {
@@ -574,6 +583,16 @@ impl App {
         }
     }
 
+    /// The name under which the notes and the preset are remembered for each document (the document
+    /// identifier). Decided here if there is none yet.
+    pub(super) fn document_key(&mut self) -> String {
+        let meta = &mut self.titled_doc().meta;
+        if meta.identifier.is_empty() {
+            meta.identifier = pw_export::new_uuid_urn();
+        }
+        meta.identifier.clone()
+    }
+
     /// The preset used for proofreading this document.
     pub(super) fn proof_kind(&self) -> Kind {
         self.proof.prefs.kinds.of(&self.session.doc().meta.identifier)
@@ -653,7 +672,7 @@ impl App {
         let chosen = self.proof.prefs.ai == Some(Helper::Claude);
         let hit = widgets::row_list(ui, |ui| claude_row(ui, &mut self.clients, chosen, false));
         ui.add_space(16.0);
-        if self.proof_steps_link(ui) {
+        if widgets::link(ui, &t!("proof-steps-link")).clicked() {
             self.open_proof_steps();
         }
         if hit.pick && !chosen {
@@ -676,6 +695,7 @@ impl App {
         self.proof.options = Some(Options {
             button,
             range: if self.selected_part().is_some() { Range::Selection } else { Range::All },
+            kind: self.proof_kind(),
             readability: prefs.readability,
             request: self.request().cloned().unwrap_or_default(),
             ai: prefs.ai,
@@ -696,6 +716,10 @@ impl App {
         if !RANGES.iter().zip(usable).any(|(r, on)| *r == w.range && on) {
             w.range = Range::All;
         }
+        // If a preset that was deleted in the instructions window is chosen, goes back to the one used for
+        // this document
+        let kinds = self.proof.prefs.kinds.clone();
+        w.kind = kinds.known(w.kind).unwrap_or_else(|| self.proof_kind());
         let title = t!("cmd-review-proofread_options");
         let width = OPTIONS_WIDTH.min(ctx.content_rect().width() - 16.0);
         let at = w.button.map_or(egui::pos2(10.0, 150.0), |r| egui::pos2((r.left() - 6.0).max(4.0), r.bottom() + 5.0));
@@ -718,6 +742,17 @@ impl App {
                     if let Some(i) = widgets::segmented_enabled(ui, row, now, &items.map(|t| (None, t)), |i| usable[i]) {
                         w.range = RANGES[i];
                     }
+                    ui.add_space(4.0);
+                    ui.label(theme::heading(t!("proof-kind")));
+                    let link = t!("proof-steps-link");
+                    let wide = 280.0 + 8.0 + widgets::link_width(ui, &link) <= ui.available_width();
+                    let mut row = |ui: &mut Ui| {
+                        if let Some(k) = super::proof_steps::kind_select(ui, "pw-proof-kind", 280.0, &kinds, w.kind) {
+                            w.kind = k;
+                        }
+                        steps = widgets::link(ui, &link).clicked();
+                    };
+                    if wide { ui.horizontal(row) } else { ui.vertical(&mut row) };
                     ui.add_space(4.0);
                     ui.label(theme::heading(t!("proof-what")));
                     let names = [t!("proof-what-errors"), t!("proof-what-style")];
@@ -744,8 +779,6 @@ impl App {
                     if let Some(i) = widgets::select(ui, "pw-proof-ai", 280.0_f32.min(ui.available_width()), shown, &t!("proof-ai"), &names) {
                         w.ai = Some(Helper::ALL[i]);
                     }
-                    ui.add_space(4.0);
-                    steps = self.proof_steps_link(ui);
                 });
                 ui.add_space(4.0);
                 ui.horizontal(|ui| {
@@ -760,17 +793,12 @@ impl App {
         finish(ctx, &area.response, &title, &mut w.height);
         cancel |= !start && ctx.input_mut(|i| i.consume_key(Modifiers::NONE, Key::Escape));
         if start {
-            // The message is remembered by the identifier of the document. If there is none yet, it is
-            // decided here
-            let meta = &mut self.titled_doc().meta;
-            if meta.identifier.is_empty() {
-                meta.identifier = pw_export::new_uuid_urn();
-            }
-            let id = meta.identifier.clone();
+            let id = self.document_key();
             let request = w.request.trim().to_string();
             self.update_proofread(|s| {
                 s.ai = w.ai.or(s.ai);
                 s.readability = w.readability;
+                s.kinds.choose(&id, w.kind);
                 if request.is_empty() {
                     s.requests.remove(&id);
                 } else {
