@@ -29,7 +29,7 @@ const STYLE: &str = "The author also wants sentences that are hard to read (too 
 /// translations of the screen by number (from 1). The numbers are remembered in the settings, so do not
 /// reorder them; add new ones at the end. The first 7 and 3 are the standard preset (the same contents as
 /// [`RULES`]).
-pub const CHECKS: [&str; 16] = [
+pub const CHECKS: [&str; 14] = [
     "typos, missing or extra characters",
     "input-method conversion errors",
     "wrong particles and grammar errors",
@@ -43,11 +43,9 @@ pub const CHECKS: [&str; 16] = [
     "the addressee's name and honorific title",
     // Novel
     "inconsistent character names, ways of addressing each other, and ways of speaking",
-    "slips in point of view or tense",
     // Paper or report
     "inconsistent technical terms, and abbreviations used without being introduced",
     "numbers of figures, tables, formulas and notes that do not match the places that refer to them",
-    "inconsistent units and number formats",
     "a mix of plain and polite style, or of formal and casual wording",
 ];
 pub const HOWS: [&str; 6] = [
@@ -92,8 +90,8 @@ impl Sample {
         let (checks, hows): (&[usize], &[usize]) = match self {
             Self::Standard => (&[], &[]),
             Self::Letter => (&[8, 9, 10], &[]),
-            Self::Novel => (&[11, 12], &[4, 5]),
-            Self::Paper => (&[13, 14, 15, 16], &[6]),
+            Self::Novel => (&[11], &[4, 5]),
+            Self::Paper => (&[12, 13, 14], &[6]),
         };
         let lines = |first: usize, more: &[usize]| (1..=first).chain(more.iter().copied()).map(Line::Own).collect();
         Steps { checks: lines(7, checks), hows: lines(3, hows) }

@@ -1855,6 +1855,8 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).focus();
         h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(1);
         h.get_by_role_and_label(egui::accesskit::Role::MultilineTextInput, &tr("proof-steps-checks")).type_text(line);
         h.run_steps(4);
         click(&mut h, "proof-steps-save");
