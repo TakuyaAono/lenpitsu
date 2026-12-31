@@ -26,7 +26,7 @@ fn tall_headers_with_long_notes() {
         for bottom in (150..260).step_by(2) {
             let d = document(head, bottom);
             let (tx, rx) = std::sync::mpsc::channel();
-            std::thread::spawn(move || tx.send(layout(&d, "T").unwrap()));
+            std::thread::spawn(move || drop(tx.send(layout(&d, "T").unwrap())));
             let Ok(p) = rx.recv_timeout(std::time::Duration::from_secs(20)) else {
                 eprintln!("終わらない: {head} {bottom}");
                 // Stops before the thread that keeps laying out uses up the memory
