@@ -1,16 +1,19 @@
-//! Server of the relay: answers MCP clients itself, and sends only tool calls to the running Lenpitsu.
+//! The server of the relay: answers the AI app itself, and sends only tool calls to the running app.
 //!
-//! MCP clients (Claude Desktop, Claude Code and so on) start every registered server when they start and ask
-//! for the list of tools. So that a Lenpitsu window does not open each time, the lists of tools and prompts
-//! and the server information are answered here, and Lenpitsu is connected only when the AI actually calls a
-//! tool (if it is not running, the connecting side starts it). If Lenpitsu exits, the next call connects
-//! again.
+//! When they start, AI apps (Claude Desktop, Claude Code and others) start all registered servers and ask for
+//! the list of tools. So that this does not open the window of the app every time, the lists of tools and
+//! prompts and the server information are answered here, and the app is connected to only when the AI
+//! actually calls a tool (if the app is not running, the connecting side starts it). If the app ends, the
+//! next call connects again.
 //!
-//! If Lenpitsu is already running, it is connected before a tool is used ([`Forwarder::keep_attached`]), so
-//! that the screen of Lenpitsu can show "connected". Lenpitsu is never started for this.
+//! If the app is already running, it is connected before a tool is used ([`Forwarder::keep_attached`]), so
+//! that the screen of the app shows "connected". The app is never started for this.
 //!
-//! When a log ([`crate::calllog`]) is passed with [`Forwarder::with_log`], the names of called tools and
-//! their success are recorded (never the document text).
+//! If the connection is cut after sending, only read-only tools (`readOnlyHint` in the annotations) are sent
+//! once more. Changes are not sent again (they would go in twice).
+//!
+//! If a log ([`crate::calllog`]) is passed with [`Forwarder::with_log`], the names of the called tools and
+//! whether they succeeded are kept (not the contents).
 
 use std::future::Future;
 use std::pin::Pin;
@@ -27,30 +30,30 @@ use rmcp::{ClientHandler, ErrorData, RoleClient, RoleServer, ServerHandler, Serv
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::sync::{Mutex, Notify};
 
-use crate::DocServer;
+use crate::App;
 use crate::calllog::{CallLog, Outcome};
 
-/// Input and output to Lenpitsu (named pipe and so on).
+/// The input and output to the app (such as a named pipe).
 pub trait Io: AsyncRead + AsyncWrite + Send + Unpin + 'static {}
 impl<T: AsyncRead + AsyncWrite + Send + Unpin + 'static> Io for T {}
 
-/// Connects to Lenpitsu (starts it and waits if it is not running).
+/// Connects to the app (if it is not running, starts it and waits).
 pub type Connect = Arc<
     dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Box<dyn Io>>> + Send>> + Send + Sync,
 >;
 
-/// Connects if Lenpitsu is already running. Otherwise `None` (does not start it).
+/// Connects if the app is already running. Otherwise `None` (does not start it).
 pub type Attach = Arc<
     dyn Fn() -> Pin<Box<dyn Future<Output = std::io::Result<Option<Box<dyn Io>>>> + Send>> + Send + Sync,
 >;
 
-/// Interval for checking whether Lenpitsu is running.
+/// How often to look whether the app is running.
 const ATTACH_EVERY: Duration = Duration::from_secs(5);
 /// How long to wait for the greeting when connecting in advance (tool calls wait during this time).
 const ATTACH_WAIT: Duration = Duration::from_secs(3);
 
-/// The client used to connect to Lenpitsu. It takes the name of the original client (shown in the activity
-/// log of Lenpitsu).
+/// The client used to connect to the app. It takes the name of the original client (which appears in the
+/// app's record of actions).
 #[derive(Clone)]
 struct Upstream {
     info: ClientConfig,
@@ -62,7 +65,7 @@ impl ClientHandler for Upstream {
     }
 }
 
-/// The connection to Lenpitsu.
+/// The connection to the app.
 #[derive(Default)]
 struct Conn {
     running: Option<RunningService<RoleClient, Upstream>>,
@@ -78,10 +81,12 @@ impl Conn {
     }
 }
 
-/// Server of the relay.
+/// The server of the relay. `S` is a server that answers the list of tools and so on (the same as that of the
+/// app; its tools are not called).
 #[derive(Clone)]
-pub struct Forwarder {
-    local: DocServer,
+pub struct Forwarder<S> {
+    app: Arc<App>,
+    local: S,
     connect: Connect,
     conn: Arc<Mutex<Conn>>,
     /// Name of the original client (tells when it is known).
@@ -95,7 +100,7 @@ enum Failure {
     Connect(String),
     Handshake(String),
     NoResponse(String),
-    /// Lenpitsu refused (wrong arguments and so on). The connection is not lost.
+    /// The app refused (such as wrong arguments). The connection is not cut.
     Refused(ErrorData),
     /// The client canceled.
     Cancelled,
@@ -111,10 +116,12 @@ impl Failure {
     }
 }
 
-impl Forwarder {
-    pub fn new(connect: Connect) -> Self {
+impl<S: ServerHandler> Forwarder<S> {
+    /// `local` answers the lists and so on, and tool calls are sent to what `connect` connected to.
+    pub fn new(app: App, local: S, connect: Connect) -> Self {
         Self {
-            local: DocServer::detached(),
+            app: Arc::new(app),
+            local,
             connect,
             conn: Arc::default(),
             client: Arc::default(),
@@ -122,18 +129,18 @@ impl Forwarder {
         }
     }
 
-    /// Records a tool call in `log`.
+    /// Keeps tool calls in `log`.
     pub fn with_log(mut self, log: Arc<CallLog>) -> Self {
         self.log = Some(log);
         self
     }
 
-    /// Whether it is connected to Lenpitsu (for tests).
+    /// Whether it is connected to the app (for tests).
     pub async fn is_connected(&self) -> bool {
         self.conn.lock().await.alive().is_some()
     }
 
-    /// The connection to Lenpitsu and its serial number. Connects if not connected.
+    /// The end connected to the app, and its number in the order of connecting. Connects if not connected.
     /// The lock is held only while connecting (other calls can be sent while waiting for an answer).
     async fn peer(&self, client_name: &str) -> Result<(Peer<RoleClient>, u64), Failure> {
         let mut conn = self.conn.lock().await;
@@ -142,12 +149,12 @@ impl Forwarder {
         }
         let io = (self.connect)()
             .await
-            .map_err(|e| Failure::Connect(format!("cannot connect to Lenpitsu: {e}")))?;
-        Self::greet(&mut conn, io, client_name).await
+            .map_err(|e| Failure::Connect(format!("cannot connect to {}: {e}", self.app.title)))?;
+        self.greet(&mut conn, io, client_name).await
     }
 
     /// Exchanges greetings on the connected pipe.
-    async fn greet(conn: &mut Conn, io: Box<dyn Io>, client_name: &str) -> Result<(Peer<RoleClient>, u64), Failure> {
+    async fn greet(&self, conn: &mut Conn, io: Box<dyn Io>, client_name: &str) -> Result<(Peer<RoleClient>, u64), Failure> {
         let info = ClientConfig::new(
             ClientCapabilities::default(),
             Implementation::new(client_name.to_string(), "relay"),
@@ -155,7 +162,7 @@ impl Forwarder {
         let c = Upstream { info }
             .serve(io)
             .await
-            .map_err(|e| Failure::Handshake(format!("cannot talk to Lenpitsu: {e}")))?;
+            .map_err(|e| Failure::Handshake(format!("cannot talk to {}: {e}", self.app.title)))?;
         let peer = c.peer().clone();
         conn.running = Some(c);
         conn.number += 1;
@@ -172,8 +179,8 @@ impl Forwarder {
         }
     }
 
-    /// Stays connected while Lenpitsu is running (checks every `every` once the name of the client is known).
-    /// Never ends.
+    /// Keeps connected while the app is running (looks every `every`, once the name of the client is known).
+    /// Does not end.
     pub async fn keep_attached(&self, attach: Attach) {
         self.keep_attached_every(attach, ATTACH_EVERY).await;
     }
@@ -193,11 +200,17 @@ impl Forwarder {
                     && let Ok(Some(io)) = attach().await
                 {
                     // Even if it cannot connect, it connects when a tool is used
-                    let _ = tokio::time::timeout(ATTACH_WAIT, Self::greet(&mut conn, io, &name)).await;
+                    let _ = tokio::time::timeout(ATTACH_WAIT, self.greet(&mut conn, io, &name)).await;
                 }
             }
             tokio::time::sleep(every).await;
         }
+    }
+
+    /// Whether the tool is read-only (`readOnlyHint` in the annotations). If not written, it counts as one
+    /// that may change something.
+    fn only_reads(&self, tool: &str) -> bool {
+        self.local.get_tool(tool).and_then(|t| t.annotations).and_then(|a| a.read_only_hint) == Some(true)
     }
 
     /// Drops a lost connection. Does nothing if another call has already connected again.
@@ -213,42 +226,39 @@ impl Forwarder {
         client_name: String,
         req: CallToolRequestParams,
     ) -> Result<CallToolResult, Failure> {
-        // If the 1st try was disconnected (Lenpitsu had exited), connect again and retry once
+        // If the first try was cut off (the app had ended), connects again and tries once more
         for attempt in 0..2 {
             let (peer, number) = self.peer(&client_name).await?;
             match peer.call_tool(req.clone()).await {
                 Ok(r) => return Ok(r),
                 Err(ServiceError::McpError(e)) => return Err(Failure::Refused(e)),
-                // Writes may have reached Lenpitsu, so do not resend them (the same proposal would go in
+                // A write may have reached the app, so it is not sent again (the same proposal would go in
                 // twice)
-                Err(e) if attempt == 0 && writes(&req.name) => {
+                Err(e) if attempt == 0 && !self.only_reads(&req.name) => {
                     self.forget(number).await;
                     return Err(Failure::NoResponse(format!(
-                        "the connection to Lenpitsu was lost while sending the change, so it may or may not have been received ({e}). Read the document again before you retry"
+                        "the connection to {} was lost while sending the change, so it may or may not have been received ({e}). {}",
+                        self.app.title, self.app.after_lost_change
                     )));
                 }
                 Err(e) if attempt == 0 => {
                     eprintln!(
-                        "lenpitsu-mcp: the connection to Lenpitsu was lost; reconnecting ({e})"
+                        "{}: the connection to {} was lost; reconnecting ({e})",
+                        self.app.relay, self.app.title
                     );
                     if let Some(log) = &self.log {
                         log.reconnected();
                     }
                     self.forget(number).await;
                 }
-                Err(e) => return Err(Failure::NoResponse(format!("no answer from Lenpitsu: {e}"))),
+                Err(e) => return Err(Failure::NoResponse(format!("no answer from {}: {e}", self.app.title))),
             }
         }
-        Err(Failure::Connect("cannot connect to Lenpitsu".into()))
+        Err(Failure::Connect(format!("cannot connect to {}", self.app.title)))
     }
 }
 
-/// Whether the tool may change the document.
-fn writes(tool: &str) -> bool {
-    tool.starts_with("propose_")
-}
-
-impl ServerHandler for Forwarder {
+impl<S: ServerHandler> ServerHandler for Forwarder<S> {
     fn get_info(&self) -> ServerConfig {
         self.local.get_info()
     }
@@ -279,7 +289,7 @@ impl ServerHandler for Forwarder {
         request: GetPromptRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<GetPromptResponse, ErrorData> {
-        // Prompts are only instructions, so answer without connecting to Lenpitsu
+        // A prompt is only a text of instructions, so it is answered without connecting to the app
         self.local.get_prompt(request, context).await
     }
 
@@ -299,8 +309,8 @@ impl ServerHandler for Forwarder {
         let started = Instant::now();
         let result = tokio::select! {
             r = self.forward(name.clone(), req) => r,
-            // When the wait is given up, the cancellation of the call already sent reaches Lenpitsu too (this
-            // is how `call_tool` of rmcp works)
+            // When the caller stops waiting, the cancellation of the call that was sent reaches the app too
+            // (this is how `call_tool` of rmcp works)
             _ = context.ct.cancelled() => Err(Failure::Cancelled),
         };
         if let Some(log) = &self.log {
@@ -328,6 +338,22 @@ impl ServerHandler for Forwarder {
 mod tests {
     use super::*;
     use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// A server that answers only the list. Only read_range is marked as read-only.
+    #[derive(Clone)]
+    struct Local;
+    impl ServerHandler for Local {
+        fn get_tool(&self, name: &str) -> Option<rmcp::model::Tool> {
+            let t = rmcp::model::Tool::new(name.to_string(), "", serde_json::Map::new());
+            let read = rmcp::model::ToolAnnotations::new().read_only(name == "read_range");
+            (name != "plain").then(|| t.with_annotations(read))
+        }
+    }
+
+    fn forwarder(connect: Connect) -> Forwarder<Local> {
+        let app = App { after_lost_change: "Read the document again before you retry".into(), ..App::new("Notes", "notes", "notes-mcp") };
+        Forwarder::new(app, Local, connect)
+    }
 
     /// A server that only returns argument errors.
     struct Refusing;
@@ -359,7 +385,7 @@ mod tests {
         });
         let (a, b) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
-            if let Ok(s) = Forwarder::new(connect).serve(a).await {
+            if let Ok(s) = forwarder(connect).serve(a).await {
                 let _ = s.waiting().await;
             }
         });
@@ -371,8 +397,8 @@ mod tests {
         assert_eq!(count.load(Ordering::SeqCst), 1, "つなぎ直した");
     }
 
-    /// Waits if Lenpitsu is not running, connects when it starts, and connects again after it exits. Never
-    /// calls the side that starts it (`connect`).
+    /// If the app is not running, waits; connects when it starts, and connects again after it ends. Does not
+    /// call the side that starts it (`connect`).
     #[tokio::test]
     async fn attaches_without_launching() {
         use std::sync::atomic::AtomicBool;
@@ -403,7 +429,7 @@ mod tests {
                 Ok(Some(Box::new(b) as Box<dyn Io>))
             })
         });
-        let f = Forwarder::new(connect);
+        let f = forwarder(connect);
         let every = Duration::from_millis(5);
         let (keep, at) = (f.clone(), attach.clone());
         tokio::spawn(async move { keep.keep_attached_every(at, every).await });
@@ -432,21 +458,21 @@ mod tests {
         });
         let _client = ().serve(b).await.unwrap();
         tokio::time::sleep(every * 10).await;
-        assert!(!f.is_connected().await, "連筆がなければつながない");
+        assert!(!f.is_connected().await, "アプリがなければつながない");
         running.store(true, Ordering::SeqCst);
         assert!(wait(true).await);
-        // Lenpitsu exited
+        // The app ended
         running.store(false, Ordering::SeqCst);
         tasks.lock().unwrap().drain(..).for_each(|t| t.cancel());
         assert!(wait(false).await);
         running.store(true, Ordering::SeqCst);
         assert!(wait(true).await);
         assert_eq!(*seen.lock().unwrap(), ["rmcp", "rmcp"], "元のクライアントの名前でつなぐ");
-        assert_eq!(launched.load(Ordering::SeqCst), 0, "連筆を起動しない");
+        assert_eq!(launched.load(Ordering::SeqCst), 0, "アプリを起動しない");
     }
 
-    /// A peer that does not answer writes at once, and does not run them if canceled meanwhile (the same as
-    /// Lenpitsu).
+    /// The other side, which does not answer a write at once and does not run it if it is cancelled meanwhile
+    /// (the same as the app).
     #[derive(Clone, Default)]
     struct Slow {
         done: Arc<std::sync::Mutex<Vec<String>>>,
@@ -457,7 +483,7 @@ mod tests {
             ServerConfig::new(rmcp::model::ServerCapabilities::builder().enable_tools().build())
         }
         async fn call_tool(&self, r: CallToolRequestParams, c: RequestContext<RoleServer>) -> Result<CallToolResponse, ErrorData> {
-            if writes(&r.name) {
+            if r.name.starts_with("propose_") {
                 tokio::select! {
                     _ = c.ct.cancelled() => {
                         self.cancelled.fetch_add(1, Ordering::SeqCst);
@@ -471,8 +497,8 @@ mod tests {
         }
     }
 
-    /// The cancellation of a call reaches Lenpitsu too, and the call is not run later. Other calls proceed
-    /// while one is waiting.
+    /// The cancellation of a cancelled call reaches the app too, and the call is not run later. The next call
+    /// goes on even while waiting.
     #[tokio::test]
     async fn cancelled_calls_are_not_run_later() {
         use std::time::Duration;
@@ -492,7 +518,7 @@ mod tests {
         });
         let (a, b) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
-            if let Ok(s) = Forwarder::new(connect).serve(a).await {
+            if let Ok(s) = forwarder(connect).serve(a).await {
                 let _ = s.waiting().await;
             }
         });
@@ -508,7 +534,7 @@ mod tests {
         assert_eq!(slow.cancelled.load(Ordering::SeqCst), 1);
     }
 
-    /// The other end that cuts the connection on receiving (when Lenpitsu exits midway).
+    /// The other side, which cuts the connection when it receives something (as when the app ends partway).
     #[derive(Clone, Default)]
     struct Dying {
         got: Arc<std::sync::Mutex<Vec<String>>>,
@@ -547,12 +573,12 @@ mod tests {
         });
         let (a, b) = tokio::io::duplex(1 << 16);
         tokio::spawn(async move {
-            if let Ok(s) = Forwarder::new(connect).serve(a).await {
+            if let Ok(s) = forwarder(connect).serve(a).await {
                 let _ = s.waiting().await;
             }
         });
         let client = ().serve(b).await.unwrap();
-        for (tool, times, says) in [("propose_edit", 1, "Read the document again"), ("propose_title", 1, "Read the document again"), ("read_range", 2, "no answer")] {
+        for (tool, times, says) in [("propose_edit", 1, "Read the document again"), ("propose_title", 1, "Read the document again"), ("plain", 1, "Read the document again"), ("read_range", 2, "no answer")] {
             let call = client.call_tool(CallToolRequestParams::new(tool));
             let r = tokio::time::timeout(std::time::Duration::from_secs(10), call).await.expect("答えが返らない").unwrap();
             assert_eq!(r.is_error, Some(true));

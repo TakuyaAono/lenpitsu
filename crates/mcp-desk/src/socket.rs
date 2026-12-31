@@ -1,11 +1,12 @@
-//! Unix domain socket (Linux). Used in place of the named pipe of Windows (`pipe`).
+//! A Unix domain socket (Linux), in place of the named pipe of Windows (`pipe`).
 //!
-//! It is placed in a folder only that user can enter (`/run/user/<uid>/lenpitsu`, or else
-//! `/tmp/lenpitsu-<uid>`). `XDG_RUNTIME_DIR` is not looked at: AI apps may pass only certain environment
-//! variables such as `HOME` to the relay, and then Lenpitsu and the relay would look in different places.
+//! It is in a folder that only that user can enter (`/run/user/<uid>/<channel of the app>`, or
+//! `/tmp/<channel>-<uid>` if there is none). `XDG_RUNTIME_DIR` is not looked at, because AI apps may pass
+//! only fixed environment variables such as `HOME` to the relay, and the app and the relay would look in
+//! different places.
 //!
-//! There are 3 protections: the owner and permissions of the folder are checked, the permissions of the
-//! socket are set to 0600, and the user at the other end of a connection is checked.
+//! There are 3 protections: checking the owner and the permissions of the folder, giving the socket the
+//! permissions 0600, and checking the user at the other end.
 
 use std::fs::{DirBuilder, File, Permissions, TryLockError};
 use std::io;
@@ -28,11 +29,11 @@ pub fn is_same_user(s: &UnixStream) -> io::Result<bool> {
 }
 
 /// The place of the socket of this user. Makes the folder if there is none. Call inside tokio.
-pub fn socket_path() -> io::Result<PathBuf> {
+pub fn socket_path(channel: &str) -> io::Result<PathBuf> {
     let uid = own_uid()?;
     let run = PathBuf::from(format!("/run/user/{uid}"));
     let owned = std::fs::symlink_metadata(&run).is_ok_and(|m| m.is_dir() && m.uid() == uid);
-    let dir = if owned { run.join("lenpitsu") } else { PathBuf::from(format!("/tmp/lenpitsu-{uid}")) };
+    let dir = if owned { run.join(channel) } else { PathBuf::from(format!("/tmp/{channel}-{uid}")) };
     private_dir(&dir, uid)?;
     Ok(dir.join(FILE))
 }
@@ -58,8 +59,8 @@ fn private_dir(dir: &Path, uid: u32) -> io::Result<()> {
 pub struct Server {
     listener: UnixListener,
     path: PathBuf,
-    /// A lock so that only one listens when two Lenpitsu are started. The OS releases it even if the process
-    /// crashes.
+    /// The lock that lets only one listen when two windows of the app are started. The OS releases it even if
+    /// the process crashes.
     _lock: File,
 }
 
@@ -72,7 +73,7 @@ impl Server {
             Err(TryLockError::WouldBlock) => return Err(io::ErrorKind::AddrInUse.into()),
             Err(TryLockError::Error(e)) => return Err(e),
         }
-        // The lock was obtained, so a remaining socket belongs to a Lenpitsu that crashed earlier
+        // The lock was obtained, so a socket that is still there belongs to an app that crashed before
         match std::fs::remove_file(path) {
             Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
             _ => {}
@@ -106,7 +107,7 @@ mod tests {
     #[tokio::test]
     async fn only_a_private_folder_is_used() {
         let uid = own_uid().unwrap();
-        let d = std::env::temp_dir().join(format!("pw-socket-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("mcp-desk-socket-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         private_dir(&d, uid).unwrap();
         private_dir(&d, uid).unwrap();
@@ -122,11 +123,11 @@ mod tests {
 
     #[tokio::test]
     async fn a_socket_left_behind_is_replaced_but_a_live_one_is_not() {
-        let d = std::env::temp_dir().join(format!("pw-socket-bind-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("mcp-desk-socket-bind-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         private_dir(&d, own_uid().unwrap()).unwrap();
         let p = d.join(FILE);
-        // A socket left by a Lenpitsu that crashed
+        // A socket left by an app that crashed
         drop(std::os::unix::net::UnixListener::bind(&p).unwrap());
         assert!(p.exists());
         let s = Server::bind(&p).unwrap();

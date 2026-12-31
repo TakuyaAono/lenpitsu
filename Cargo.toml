@@ -70,13 +70,13 @@ unicode-segmentation = "1.14.0"
 similar = { version = "3.3.0", default-features = false, features = ["std"] }
 # pw-mcp: the official Rust SDK of MCP (Apache-2.0). Default features are off to avoid chrono
 rmcp = { version = "3.16.0", default-features = false, features = ["base64", "macros", "server", "transport-streamable-http-server"] }
-# pw-mcp: HTTP (listens on 127.0.0.1 only. MIT)
+# mcp-desk: HTTP (listens on 127.0.0.1 only. MIT)
 hyper = { version = "1.13.1", features = ["server", "http1"] }
 hyper-util = { version = "0.1.22", features = ["tokio"] }
 http-body-util = "0.1.5"
 bytes = "1.12.2"
 tokio-util = "0.7.20"
-# pw-mcp: async runtime (MIT)
+# pw-mcp, mcp-desk: async runtime (MIT)
 tokio = { version = "1.54.2", features = ["rt", "net", "io-util", "io-std", "sync", "macros", "time"] }
 # pw-mcp: tool arguments (MIT OR Apache-2.0)
 serde = { version = "1.0.230", features = ["derive"] }
@@ -86,6 +86,7 @@ schemars = "1.2.3"
 regex = "1.13.2"
 pw-mcp = { path = "crates/pw-mcp" }
 mcp-connect = { path = "crates/mcp-connect", version = "0.1.0" }
+mcp-desk = { path = "crates/mcp-desk", version = "0.1.0" }
 ja-diff = { path = "crates/ja-diff", version = "0.1.0" }
 # Property tests (MIT OR Apache-2.0)
 proptest = "1.12.0"

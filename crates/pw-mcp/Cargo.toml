@@ -14,20 +14,13 @@ pw-i18n.workspace = true
 pw-dirs.workspace = true
 pw-core.workspace = true
 ja-diff.workspace = true
-rmcp = { workspace = true, features = ["client"] }
+mcp-desk.workspace = true
+rmcp.workspace = true
 tokio.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 schemars.workspace = true
 regex.workspace = true
-hyper.workspace = true
-hyper-util.workspace = true
-http-body-util.workspace = true
-bytes.workspace = true
-tokio-util.workspace = true
-
-[target.'cfg(windows)'.dependencies]
-windows = { workspace = true }
 
 [dev-dependencies]
 rmcp = { workspace = true, features = ["client"] }

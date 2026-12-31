@@ -1,0 +1,28 @@
+[package]
+name = "mcp-desk"
+version = "0.1.0"
+description = "Turn a running desktop app into an MCP server: stdio relay, same-user pipe or socket, localhost HTTP, connected clients and a call log"
+readme = "README.md"
+keywords = ["mcp", "desktop", "relay", "named-pipe", "ai"]
+categories = ["api-bindings", "gui"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+bytes.workspace = true
+http-body-util.workspace = true
+hyper.workspace = true
+hyper-util.workspace = true
+rmcp = { workspace = true, features = ["client"] }
+serde_json.workspace = true
+tokio.workspace = true
+tokio-util.workspace = true
+
+[target.'cfg(windows)'.dependencies]
+windows.workspace = true
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["process"] }
+schemars.workspace = true
+serde.workspace = true

@@ -1,38 +1,65 @@
-//! Built-in MCP server (rmcp) and tool definitions. Listens only on a named pipe (same user only) and
-//! 127.0.0.1.
+//! The built-in MCP server (rmcp) and the definitions of the tools. It listens only on a named pipe (same
+//! user only) and on 127.0.0.1.
 //!
-//! - [`tools`] — what the tools do (can be tested apart from connections). The side that holds the documents
-//!   implements [`Host`]
-//! - [`server`] — the rmcp server. Passes calls to the UI thread through [`Bridge`]
-//! - `pipe` — name and access rights of the named pipe (Windows)
-//! - `socket` — the Unix domain socket used in its place (Linux)
-//! - [`forward`] — server of the stdio relay. [`calllog`] — log of the tool calls of the relay (never records
-//!   document text)
-//! - [`start_pipe_server`] — starts listening on the named pipe in another thread
+//! - [`tools`] — what the tools do (can be tested apart from the connection). The side that holds the
+//!   documents implements [`Host`]
+//! - [`server`] — the rmcp server. Hands calls to the UI thread through [`Bridge`]
+//! - [`start_pipe_server`] — starts listening on the named pipe on another thread
+//!
+//! Listening, the relay, the list of connected AI apps and the log of calls are in the separate crate
+//! `mcp-desk`.
 
-pub mod calllog;
-pub mod forward;
 pub mod http;
 pub mod location;
-#[cfg(windows)]
-pub mod pipe;
 pub mod prompts;
 pub mod server;
-#[cfg(unix)]
-pub mod socket;
 pub mod tools;
 
-pub use server::{Bridge, Call, Client, DocServer, HTTP_IDLE, Wake};
+#[cfg(windows)]
+pub use mcp_desk::pipe;
+#[cfg(unix)]
+pub use mcp_desk::socket;
+pub use mcp_desk::{Client, HTTP_IDLE, UNNAMED, Wake, calllog};
+pub use server::{Bridge, DocServer};
 pub use tools::{DocEntry, FailReason, Host, LogEntry, LogResult, Proposed, Request};
 
-/// The name used in the log for an AI app that gave no name.
-pub const UNNAMED: &str = "unknown client";
+/// The name of Lenpitsu in texts shown to the AI.
+const TITLE: &str = "Lenpitsu";
+
+/// The name and the locations of Lenpitsu (Lenpitsu and the relay use the same one). The names do not change,
+/// so that relays and registrations of earlier versions keep working.
+pub fn app() -> mcp_desk::App {
+    mcp_desk::App {
+        channel: if cfg!(windows) { "postword" } else { "lenpitsu" }.into(),
+        location_file: location::default_file(),
+        log_dir: log_dir(),
+        after_lost_change: "Read the document again before you retry".into(),
+        ..mcp_desk::App::new(TITLE, "lenpitsu", "lenpitsu-mcp")
+    }
+}
+
+/// Where the log of the relay (`relay.log`) is: `POSTWORD_LOG_DIR` (for tests), or else `logs` in the place
+/// for working files ([`pw_dirs::local`]).
+fn log_dir() -> Option<std::path::PathBuf> {
+    let set = std::env::var_os("POSTWORD_LOG_DIR").filter(|d| !d.is_empty());
+    set.map(Into::into).or_else(|| pw_dirs::local().map(|d| d.join("logs")))
+}
 
 /// State of listening (shown on screen).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ListenState {
     Listening(String),
     Failed(String),
+}
+
+impl From<mcp_desk::ListenState> for ListenState {
+    fn from(s: mcp_desk::ListenState) -> Self {
+        match s {
+            mcp_desk::ListenState::Listening(at) => Self::Listening(at),
+            mcp_desk::ListenState::InUse => Self::Failed(pw_i18n::tr("connect-pipe-in-use")),
+            mcp_desk::ListenState::Failed(e) => Self::Failed(e.to_string()),
+        }
+    }
 }
 
 /// Starts listening on the named pipe of this user (a socket on Linux) in another thread. Makes a server from
@@ -51,100 +78,6 @@ pub fn start_pipe_server_named(
     name: Option<String>,
     on_state: impl Fn(ListenState) + Send + 'static,
 ) -> std::io::Result<std::thread::JoinHandle<()>> {
-    let maker = bridge.server_maker();
-    std::thread::Builder::new()
-        .name("lenpitsu-mcp".into())
-        .spawn(move || {
-            let rt = match tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-            {
-                Ok(rt) => rt,
-                Err(e) => return on_state(ListenState::Failed(e.to_string())),
-            };
-            rt.block_on(async move {
-                #[cfg(windows)]
-                let run = async {
-                    let name = match name {
-                        Some(n) => n,
-                        None => pipe::pipe_name()?,
-                    };
-                    let mut sec = pipe::OwnerOnly::new()?;
-                    let mut server = pipe::create_server(&name, true, &mut sec)?;
-                    on_state(ListenState::Listening(name.clone()));
-                    let mut failures = 0;
-                    loop {
-                        let r = server.connect().await;
-                        // Create the next listener first, then hand over the connected one. One failure does
-                        // not end it
-                        let next = loop {
-                            match pipe::create_server(&name, false, &mut sec) {
-                                Ok(s) => break s,
-                                Err(e) if failures >= 10 => return Err(e),
-                                Err(_) => {
-                                    failures += 1;
-                                    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                                }
-                            }
-                        };
-                        let connected = std::mem::replace(&mut server, next);
-                        match r {
-                            Ok(()) => failures = 0,
-                            Err(e) if failures >= 10 => return Err(e),
-                            Err(_) => {
-                                failures += 1;
-                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                                continue;
-                            }
-                        }
-                        let svc = maker();
-                        tokio::spawn(async move {
-                            let _ = svc.serve_io(connected).await;
-                        });
-                    }
-                    #[allow(unreachable_code)]
-                    Ok::<(), std::io::Error>(())
-                };
-                #[cfg(unix)]
-                let run = async {
-                    let path = match name {
-                        Some(n) => n.into(),
-                        None => socket::socket_path()?,
-                    };
-                    let server = socket::Server::bind(&path)?;
-                    on_state(ListenState::Listening(path.display().to_string()));
-                    let mut failures = 0;
-                    loop {
-                        match server.accept().await {
-                            Ok(s) => {
-                                failures = 0;
-                                let svc = maker();
-                                tokio::spawn(async move {
-                                    let _ = svc.serve_io(s).await;
-                                });
-                            }
-                            Err(e) if failures >= 10 => return Err(e),
-                            // One failure does not end it
-                            Err(_) => {
-                                failures += 1;
-                                tokio::time::sleep(std::time::Duration::from_millis(200)).await;
-                            }
-                        }
-                    }
-                    #[allow(unreachable_code)]
-                    Ok::<(), std::io::Error>(())
-                };
-                if let Err(e) = run.await {
-                    // On Windows, ERROR_ACCESS_DENIED: another Lenpitsu (or another process) has a pipe of
-                    // the same name
-                    let in_use = if cfg!(windows) { e.raw_os_error() == Some(5) } else { e.kind() == std::io::ErrorKind::AddrInUse };
-                    let msg = if in_use {
-                        pw_i18n::tr("connect-pipe-in-use")
-                    } else {
-                        e.to_string()
-                    };
-                    on_state(ListenState::Failed(msg));
-                }
-            });
-        })
+    let address = move || name.map_or_else(|| app().address(), Ok);
+    bridge.desk.listen(address, DocServer::new, move |s| on_state(s.into()))
 }

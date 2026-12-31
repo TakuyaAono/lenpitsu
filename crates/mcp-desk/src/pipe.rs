@@ -1,8 +1,8 @@
-//! Named pipe. Only the same user can connect, and connections from other PCs are not accepted.
+//! A named pipe. Only the same user can connect, and connections from other PCs are not accepted.
 //!
-//! The name of the pipe is `\\.\pipe\postword-<SID of the user>`. The application listens, and the stdio
-//! relay `lenpitsu-mcp.exe` connects.
-//! - Access rights: granted only to the SID of the user (DACL)
+//! The name of the pipe is `\\.\pipe\<channel of the app>-<SID of the user>`. The app listens, and the relay
+//! connects.
+//! - Access rights: allowed only for the SID of that user (DACL)
 //! - From other PCs: refused with `PIPE_REJECT_REMOTE_CLIENTS` (the default of tokio)
 //! - Impersonation: the relay checks that the process it connected to belongs to the same user
 //!   ([`server_is_same_user`])
@@ -61,17 +61,18 @@ pub fn current_user_sid() -> io::Result<String> {
 }
 
 /// Name of the pipe of this user.
-pub fn pipe_name() -> io::Result<String> {
-    Ok(format!(r"\\.\pipe\postword-{}", current_user_sid()?))
+pub fn pipe_name(channel: &str) -> io::Result<String> {
+    Ok(format!(r"\\.\pipe\{channel}-{}", current_user_sid()?))
 }
 
 /// A security descriptor that grants access only to the user. Valid only while it is alive.
 pub struct OwnerOnly {
     sd: PSECURITY_DESCRIPTOR,
-    pub attrs: SECURITY_ATTRIBUTES,
+    attrs: SECURITY_ATTRIBUTES,
 }
 
 impl OwnerOnly {
+    /// Only for the current user.
     pub fn new() -> io::Result<Self> {
         let sid = current_user_sid()?;
         // D:P = a DACL that does not inherit. (A;;GA;;;SID) = everything granted to the user. Nobody else

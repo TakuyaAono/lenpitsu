@@ -1,26 +1,8 @@
-//! Log of the tool calls of the relay (`lenpitsu-mcp.exe`).
+//! The relay's log of tool calls.
 //!
-//! Some MCP clients do not log tool calls from a chat (Claude Desktop does not record the traffic of its 2nd
-//! connection). So that calls can be checked whatever route they came by, the relay itself records when, from
-//! which client and which tool was called, and how it went.
-//!
-//! Conditions:
-//!
-//! 1. The log stays on the PC. It is only written to a file, never sent anywhere
-//! 2. The text of documents is not recorded. Arguments and results of tools are never written (only the tool
-//!    name and success). When a tool returns a failure, its message (which may quote the text) is not written
-//!    either, only "tool_error"
-//! 3. The size is limited by rotation. When a file exceeds [`MAX_BYTES`], `relay.log` moves to `relay.1.log`
-//!    (and the previous `relay.1.log` to `relay.2.log`, and so on), and only [`KEEP`] old ones are kept
-//!
-//! The location is `%LOCALAPPDATA%\PostWord\logs\relay.log`, and `~/.local/share/lenpitsu/logs/relay.log` on
-//! Linux (can be replaced with the environment variable `POSTWORD_LOG_DIR`, for tests). One line is one JSON
-//! record. Times are UTC (easy to compare with `mcp-server-*.log` of Claude Desktop).
-//!
-//! Several relays write to the same file (Claude Desktop starts two, and Claude Code one). Each line is
-//! written in a single append, so lines do not mix. If two relays rotate at the same time, an old file may
-//! disappear one step early, but the limit is kept. If rotation fails (for example because another program
-//! holds the file), writing stops at twice the limit. Failure to write the log never affects the relay.
+//! Some AI apps do not leave tool calls from a chat in their own logs (Claude Desktop does not log what goes
+//! over its second connection). So that calls can be checked whatever way they came, the relay keeps "when,
+//! from which AI app, which tool was called, and how it went".
 
 use std::fs::{self, OpenOptions};
 use std::io::Write;
@@ -36,19 +18,19 @@ pub const MAX_BYTES: u64 = 1024 * 1024;
 /// Number of old files to keep.
 pub const KEEP: usize = 3;
 
-/// Result of calling a tool. Holds no message that may contain document text.
+/// The result of calling a tool. Holds no text that may contain the document.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Outcome<'a> {
-    /// Lenpitsu answered.
+    /// The app answered.
     Ok,
-    /// Lenpitsu returned a failure (no permission, no document and so on). The content is not written.
+    /// The app returned a failure (no permission, no document, and so on). The contents are not written.
     ToolError,
-    /// Could not connect to Lenpitsu. `detail` is a message made by the relay or the OS (without document
-    /// text).
+    /// The app could not be reached. `detail` is a text made by the relay or the OS (it contains nothing of
+    /// the document).
     Connect { detail: &'a str },
-    /// The exchange with Lenpitsu could not be started.
+    /// The exchange with the app could not be started.
     Handshake,
-    /// There was no answer from Lenpitsu.
+    /// No answer came from the app.
     NoResponse,
     /// The client canceled.
     Cancelled,
@@ -79,20 +61,6 @@ impl CallLog {
         }
     }
 
-    /// The default location: `POSTWORD_LOG_DIR`, or else `logs` in the place for working files
-    /// ([`pw_dirs::local`]).
-    pub fn default_dir() -> Option<PathBuf> {
-        if let Some(d) = std::env::var_os("POSTWORD_LOG_DIR").filter(|d| !d.is_empty()) {
-            return Some(PathBuf::from(d));
-        }
-        pw_dirs::local().map(|d| d.join("logs"))
-    }
-
-    /// The log at the default location. `None` if the location is unknown (no log is written).
-    pub fn open_default() -> Option<Self> {
-        Self::default_dir().map(Self::new)
-    }
-
     /// Location.
     pub fn dir(&self) -> &Path {
         &self.dir
@@ -103,17 +71,17 @@ impl CallLog {
         self.write("start", [("version", json!(clean(version)))]);
     }
 
-    /// Lenpitsu was not running, so it was started.
+    /// The app was not running, so it was started.
     pub fn launched_app(&self) {
         self.write("launch_app", []);
     }
 
-    /// The connection to Lenpitsu was lost, so it was connected again.
+    /// The connection to the app was cut, so it was connected again.
     pub fn reconnected(&self) {
         self.write("reconnect", []);
     }
 
-    /// A tool was called. Arguments and result are not written.
+    /// A tool was called. The arguments and the result are not written.
     pub fn call(&self, client: &str, tool: &str, outcome: Outcome<'_>, elapsed: Duration) {
         let (result, detail) = match outcome {
             Outcome::Ok => ("ok", None),
@@ -196,8 +164,8 @@ fn clean(s: &str) -> String {
     s.chars().filter(|c| !c.is_control()).take(64).collect()
 }
 
-/// Tool name. Not written unless it has the form of a tool name (alphanumerics, `_`, `-` and `.`, up to 64
-/// characters).
+/// The name of the tool. Not written unless it has the form of a tool name (letters, digits, `_`, `-` and
+/// `.`, up to 64 characters).
 fn tool_name(s: &str) -> &str {
     let ok = !s.is_empty()
         && s.len() <= 64
@@ -246,7 +214,7 @@ mod tests {
     use super::*;
 
     fn temp_dir(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("pw-calllog-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("mcp-desk-log-{name}-{}", std::process::id()));
         let _ = fs::remove_dir_all(&d);
         d
     }
@@ -295,7 +263,7 @@ mod tests {
             "x",
             "read_range",
             Outcome::Connect {
-                detail: "cannot connect to Lenpitsu: timed out",
+                detail: "cannot connect to Notes: timed out",
             },
             Duration::ZERO,
         );
@@ -310,7 +278,7 @@ mod tests {
         assert_eq!(v[1]["result"], "ok");
         assert_eq!(v[1]["ms"], 12);
         assert_eq!(v[2]["result"], "tool_error");
-        assert!(v[2].get("detail").is_none(), "ツールの失敗の文は書かない");
+        assert!(v[2].get("detail").is_none(), "道具の失敗の文は書かない");
         assert_eq!(v[3]["result"], "connect_failed");
         assert_eq!(v[4]["event"], "launch_app");
         assert_eq!(v[5]["event"], "reconnect");

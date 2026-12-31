@@ -2989,6 +2989,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "mcp-desk"
+version = "0.1.0"
+dependencies = [
+ "bytes",
+ "http-body-util",
+ "hyper",
+ "hyper-util",
+ "rmcp",
+ "schemars",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "windows",
+]
+
+[[package]]
 name = "memchr"
 version = "2.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3921,13 +3938,13 @@ dependencies = [
 name = "postword-mcp"
 version = "2026.1228.1"
 dependencies = [
+ "mcp-desk",
  "pw-core",
  "pw-mcp",
  "pw-model",
  "rmcp",
  "serde_json",
  "tokio",
- "windows",
  "winresource",
  "zip",
 ]
@@ -4102,11 +4119,8 @@ dependencies = [
 name = "pw-mcp"
 version = "2026.1228.1"
 dependencies = [
- "bytes",
- "http-body-util",
- "hyper",
- "hyper-util",
  "ja-diff",
+ "mcp-desk",
  "pw-core",
  "pw-dirs",
  "pw-i18n",
@@ -4117,7 +4131,6 @@ dependencies = [
  "serde",
  "serde_json",
  "tokio",
- "tokio-util",
  "windows",
 ]
 
