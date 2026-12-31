@@ -152,9 +152,9 @@ fn missing_on_pages(d: &Document) -> Vec<char> {
 /// Checks that it is the same after saving and opening again, and that the laid out pages have all the
 /// characters.
 fn saved(h: &mut Harness<'_, App>, path: &std::path::Path) -> Result<Document, TestCaseError> {
-    h.state_mut().save_to(&path).unwrap();
+    h.state_mut().save_to(path).unwrap();
     let d = doc(h).clone();
-    let back = pw_export::load(&std::fs::read(&path).unwrap()).unwrap().doc;
+    let back = pw_export::load(&std::fs::read(path).unwrap()).unwrap().doc;
     prop_assert_eq!(shape(&back), shape(&d), "保存して開き直したもの");
     prop_assert_eq!((&back.look, back.body_text, back.mode), (&d.look, d.body_text, d.mode));
     let lost = missing_on_pages(&d);
