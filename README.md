@@ -33,6 +33,8 @@ It has been tried on few systems, all of them virtual environments with Ubuntu 2
 
 - Headings, lists, text formatting, tables (including paste from Excel and CSV), math, ruby (furigana) and pictures
 - Vertical writing on Japanese manuscript paper: you write on the grid, and can set the characters per line, lines per sheet and text size. Horizontal-in-vertical text is supported
+- Table of contents: made from your headings and updated when you change them, with page numbers, and with links to the headings in PDF and EPUB
+- Themes (report, letter, novel, large print and others), color sets for headings and tables, and styles for the text and headings
 - Page breaks and footnotes
 - Find and replace
 - **Ask AI to proofread**: one button opens Claude Desktop with the request filled in, for the whole document or only the text you selected. You can also use ChatGPT (Plus or Pro; beta). Corrections arrive in a list with reasons, and you accept them one by one. You can read and change the instructions given to the AI, and choose a set for letters, fiction or papers, or one of your own
@@ -46,11 +48,10 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 
 ## What it does not do yet
 
-- Table of contents and columns
+- Columns
 - On Linux: downloading fonts from inside Lenpitsu (fonts installed on your system work), proofreading with ChatGPT, the notice of a new version, and connecting through the Claude Desktop extension or a URL (HTTP). Use "Connect" instead
-- Changing the theme, color set or styles
 - Using the "Ask AI to proofread" button with an AI other than Claude Desktop and ChatGPT (beta) (you can ask for proofreading from other AI apps)
-- Showing bold and other formatting, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
+- Showing bold and other formatting, the table of contents, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
 - Opening Word documents (.docx)
 - Right-to-left languages. Documents in languages other than Japanese, Simplified Chinese and English are currently laid out by Japanese rules
 - Some table row and column commands cannot be reached with the keyboard alone
@@ -114,6 +115,9 @@ The interface and the typesetting are written in Rust, without a WebView or Java
 | `crates/epub-multi`, `crates/frame-xhtml` | EPUB with multiple renditions, and fixed-layout XHTML |
 | `crates/tsf-ime` | Japanese input on Windows |
 | `crates/ja-diff` | Diff for Japanese text |
+| `crates/mcp-connect` | Registers an app's MCP server in the AI apps on the PC |
+| `crates/mcp-desk` | Turns a running desktop app into an MCP server that AI apps can use |
+| `crates/ask-assistant` | Asks the user's AI (Claude Desktop, ChatGPT) from a desktop app |
 | `experiments/` | Programs for technical validation and development tools |
 
 ### How it is developed
