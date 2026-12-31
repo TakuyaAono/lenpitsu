@@ -145,6 +145,7 @@ fn recovery_keeps_fonts_missing_from_this_pc() {
     let mut a = app(&t.0);
     let d = a.session_and_ai().0.doc_for_ops();
     d.fonts.body = Some(real.into());
+    d.embedding = pw_model::FontEmbedding::Chosen;
     d.embed_fonts = vec![real.into()];
     let bytes = pw_export::epub::save(d, &Default::default()).unwrap();
     // Rename a font to get a document with a font that is not on this PC

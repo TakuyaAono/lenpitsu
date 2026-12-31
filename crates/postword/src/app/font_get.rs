@@ -42,6 +42,16 @@ pub(super) struct FontGet {
     height: f32,
 }
 
+/// The state of a download.
+pub(super) enum Fetch {
+    Idle,
+    /// The size downloaded so far.
+    Running(u64),
+    Done,
+    /// Why it failed.
+    Failed(String),
+}
+
 pub(super) enum Act {
     Get(&'static Entry),
     Stop(String),
@@ -71,7 +81,7 @@ fn kind_name(kind: &str) -> String {
     }
 }
 
-fn mb(bytes: u64) -> String {
+pub(super) fn mb(bytes: u64) -> String {
     format!("{:.1}", bytes as f64 / 1e6)
 }
 
@@ -148,7 +158,7 @@ impl App {
                 // If the user stopped it, show nothing and go back to the initial look
                 Err(StoreError::Fetch(FetchError::Stopped)) => {}
                 Err(x) => {
-                    if !self.font_get.open {
+                    if !self.font_get.open && self.font_warn.is_none() {
                         self.notify(t!("font-get-failed", font = e.name(), reason = reason(&x)));
                     }
                     self.font_get.failed.insert(id, x);
@@ -157,7 +167,24 @@ impl App {
         }
     }
 
-    fn start_get(&mut self, e: &'static Entry, ctx: &egui::Context) {
+    /// The state of a download.
+    pub(super) fn fetch_state(&self, e: &Entry) -> Fetch {
+        if let Some(g) = self.font_get.getting.get(&e.id) {
+            return Fetch::Running(g.done.load(Ordering::Relaxed));
+        }
+        if let Some(x) = self.font_get.failed.get(&e.id) {
+            return Fetch::Failed(reason(x));
+        }
+        if self.font_dir.as_deref().is_some_and(|d| font_store::installed(d, e)) { Fetch::Done } else { Fetch::Idle }
+    }
+
+    pub(super) fn stop_get(&self, id: &str) {
+        if let Some(x) = self.font_get.getting.get(id) {
+            x.stop.store(true, Ordering::Relaxed);
+        }
+    }
+
+    pub(super) fn start_get(&mut self, e: &'static Entry, ctx: &egui::Context) {
         let Some(dir) = self.font_dir.clone() else { return };
         self.font_get.failed.remove(&e.id);
         let (done, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
@@ -291,9 +318,7 @@ impl App {
         match act {
             Some(Act::Get(e)) => self.start_get(e, ctx),
             Some(Act::Stop(id)) => {
-                if let Some(x) = self.font_get.getting.get(&id) {
-                    x.stop.store(true, Ordering::Relaxed);
-                }
+                self.stop_get(&id);
             }
             Some(Act::Remove(path, name)) => match font_store::remove_path(&dir, &path) {
                 Ok(()) => {

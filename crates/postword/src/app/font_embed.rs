@@ -11,7 +11,7 @@ use egui::{Rect, Sense, Stroke, Ui, vec2};
 use pw_export::embed;
 use pw_export::fonts::{Family, FontBook};
 use pw_i18n::t;
-use pw_model::Document;
+use pw_model::{Document, FontEmbedding};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
@@ -19,11 +19,12 @@ use pw_ui::widgets::{self, ButtonKind, Icon};
 use super::App;
 use super::font_list::{self, FontList, Outcome};
 use super::font_use::{self, Replace, Used};
+use super::font_warn::AfterChoice;
 use crate::settings::FontClass;
 
 /// Categories shown on screen.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum Class {
+pub(super) enum Class {
     Free,
     System,
     Commercial,
@@ -71,6 +72,8 @@ struct Line {
     state: State,
     license: String,
     on: bool,
+    /// It was selected when the window opened.
+    was: bool,
     /// The version on this PC cannot be embedded, but the Google Fonts version can.
     can_get: bool,
 }
@@ -94,6 +97,8 @@ pub(super) struct FontEmbed {
     carried: Vec<String>,
     /// Height of the body (measured in the previous frame).
     height: f32,
+    /// Opened from the warning when saving. What was going on continues after it closes.
+    after: Option<AfterChoice>,
 }
 
 /// Whether the font comes with Windows (judged by its location and the names in Microsoft's list).
@@ -110,7 +115,7 @@ fn is_system(f: &Family) -> bool {
 }
 
 /// The category, whether the user can choose it, and the license text.
-fn classify(f: &Family, book: &FontBook, chosen: &BTreeMap<String, FontClass>) -> (Class, bool, String) {
+pub(super) fn classify(f: &Family, book: &FontBook, chosen: &BTreeMap<String, FontClass>) -> (Class, bool, String) {
     let Some(l) = book.get(&f.names[0], 400) else { return (Class::Unknown, false, String::new()) };
     let license = embed::license_info(&l);
     let text = license.text();
@@ -145,13 +150,21 @@ impl FontEmbed {
                 state: State::Missing,
                 license: String::new(),
                 can_get: false,
+                was: false,
             })
             .collect();
-        let mut e = Self { book: book.clone(), lines, doc, from_settings, open: None, list: None, classes, carried, height: 200.0 };
+        let mut e = Self { book: book.clone(), lines, doc, from_settings, open: None, list: None, classes, carried, height: 200.0, after: None };
         for i in 0..e.lines.len() {
             e.refresh(i, &book);
             let l = &mut e.lines[i];
-            l.on &= l.state.ok();
+            // With "Redistributable fonts", what it includes is already selected
+            l.on = l.state.ok()
+                && match e.doc.embedding {
+                    FontEmbedding::Auto => l.class == Class::Free && !l.used.math || l.state == State::Carried,
+                    FontEmbedding::Chosen => l.on,
+                    FontEmbedding::Never => false,
+                };
+            l.was = l.on;
         }
         e
     }
@@ -213,8 +226,7 @@ impl FontEmbed {
 
     /// Different from when it was opened.
     pub(super) fn changed(&self) -> bool {
-        let was = |l: &Line| self.doc.embed_fonts.iter().any(|n| n.eq_ignore_ascii_case(&l.family));
-        self.lines.iter().any(|l| l.to.is_some() || (l.state.ok() && l.on != was(l)))
+        self.lines.iter().any(|l| l.to.is_some() || (l.state.ok() && l.on != l.was))
     }
 
     fn set_on(&mut self, family: &str, on: bool) {
@@ -249,6 +261,14 @@ impl App {
             None => self.session.doc().clone(),
         };
         self.font_embed = Some(FontEmbed::new(doc, from_settings, self.font_classes.clone(), self.layout_cache.carried_fonts()));
+    }
+
+    /// Opens from the warning when saving. After it closes, `after` continues.
+    pub(super) fn open_font_embed_after(&mut self, after: AfterChoice) {
+        self.open_font_embed();
+        if let Some(e) = &mut self.font_embed {
+            e.after = Some(after);
+        }
     }
 
     pub(super) fn font_embed_window(&mut self, ctx: &egui::Context) {
@@ -359,11 +379,17 @@ impl App {
                 e.open = None;
             }
         }
+        let after = e.after.clone();
         if out.button == Some(0) {
             self.decide_fonts(e);
+            if let Some(a) = after {
+                self.after_choice(a, true);
+            }
         } else if !(out.cancelled || out.button == Some(1)) {
             self.font_embed = Some(e);
             return;
+        } else if let Some(a) = after {
+            self.after_choice(a, false);
         }
         if !self.dialog_open() {
             self.canvas.focus();
@@ -391,6 +417,7 @@ impl App {
             return;
         }
         self.session.doc_for_ops().embed_fonts = fonts;
+        self.session.doc_for_ops().embedding = FontEmbedding::Chosen;
         if !replace.is_empty() {
             self.replace_fonts(&replace, true);
         }
@@ -414,9 +441,14 @@ fn tag(ui: &mut Ui, class: Class) {
         Class::Commercial => (t!("font-class-commercial"), theme::INK, theme::KINARI),
         Class::Unknown => (t!("font-class-unknown"), theme::WARN_INK, theme::WARN_TINT),
     };
-    let g = ui.painter().layout_no_wrap(text.clone(), egui::FontId::proportional(13.0), ink);
+    chip(ui, &text, ink, fill);
+}
+
+/// A colored tag.
+pub(super) fn chip(ui: &mut Ui, text: &str, ink: egui::Color32, fill: egui::Color32) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), egui::FontId::proportional(13.0), ink);
     let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 16.0, 22.0), Sense::hover());
-    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
     ui.painter().rect_filled(r, 4, fill);
     ui.painter().galley(r.center() - g.size() / 2.0, g, ink);
 }

@@ -9,7 +9,7 @@ use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
 use pw_export::genko;
 use pw_export::typeset::Typeset;
-use pw_model::{BaseFonts, BodyText, Document, GridSetup, Look, MarkKind, Mode, PAPERS, PageSetup, Position};
+use pw_model::{BaseFonts, BodyText, Document, FontEmbedding, GridSetup, Look, MarkKind, Mode, PAPERS, PageSetup, Position};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
@@ -43,7 +43,9 @@ pub struct DocFormat {
     pub fonts: BaseFonts,
     /// The look. `None` is standard.
     pub look: Option<Look>,
-    /// A font to put in the EPUB.
+    /// How the fonts to put in the EPUB are decided.
+    pub embedding: FontEmbedding,
+    /// Fonts to put in the EPUB (when chosen by the user).
     pub embed_fonts: Vec<String>,
     /// Permissions of the AI.
     pub policy: pw_core::AiPolicy,
@@ -86,7 +88,10 @@ pub(super) struct Draft {
     /// when the user did not touch it).
     opened: (String, String),
     fonts: BaseFonts,
+    embedding: FontEmbedding,
     embed_fonts: Vec<String>,
+    /// Do not show font warnings for this document (remembered only on this PC).
+    quiet: bool,
     /// Replacements of per-character fonts (decided in "Choose fonts to include", in the order decided).
     replace: Vec<Replace>,
 }
@@ -173,6 +178,7 @@ impl Draft {
     pub(super) fn preview(&self, doc: &Document) -> Document {
         let mut d = doc.clone();
         d.fonts = self.fonts.clone();
+        d.embedding = self.embedding;
         d.embed_fonts = self.embed_fonts.clone();
         for r in &self.replace {
             let _ = font_use::replace_ops(&mut d, std::slice::from_ref(r), false);
@@ -187,6 +193,7 @@ impl Draft {
             self.fonts = d.fonts;
             self.replace.extend(replace);
         }
+        self.embedding = FontEmbedding::Chosen;
         self.embed_fonts = fonts;
     }
 }
@@ -211,6 +218,7 @@ impl App {
             author: doc.meta.author.clone(),
             fonts: doc.fonts.clone(),
             look: doc.look.clone(),
+            embedding: doc.embedding,
             embed_fonts: doc.embed_fonts.clone(),
             policy: self.ai.policy,
         }
@@ -317,7 +325,9 @@ impl App {
             title,
             author: f.author,
             fonts: f.fonts,
+            embedding: f.embedding,
             embed_fonts: f.embed_fonts,
+            quiet: self.font_warnings_off(),
             replace: Vec::new(),
         }
     }
@@ -357,7 +367,9 @@ impl App {
         }
         self.set_body_text(d.text);
         self.session.doc_for_ops().fonts = d.fonts.clone();
+        self.session.doc_for_ops().embedding = d.embedding;
         self.session.doc_for_ops().embed_fonts = d.embed_fonts.clone();
+        self.set_font_warnings_off(d.quiet);
         for r in &d.replace {
             self.replace_fonts(std::slice::from_ref(r), false);
         }
@@ -405,6 +417,8 @@ impl App {
         let hint = self.title.clone();
         let mut fonts_act = None;
         let mut lists = std::mem::take(&mut self.doc_font_lists);
+        let auto = if draft.tab == Tab::Form { self.auto_fonts(&draft) } else { AutoFonts::default() };
+        let was = self.session.doc().embedding;
         let as_body = self.session.doc().look.as_ref().is_some_and(|l| l.body_heading);
         let out = show(ctx, &d, |ui, _| {
             let names = [t!("doc-settings-layout"), t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
@@ -413,10 +427,10 @@ impl App {
             let (picked, ()) = widgets::with_nav(ui, at, &names, false, |ui| match draft.tab {
                 Tab::Layout => layout_tab(ui, &mut draft, lost.as_deref()),
                 Tab::Page => page_tab(ui, &mut draft),
-                Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
+                Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| fonts_act = form_tab(ui, &mut draft, &auto, was)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
                 Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| {
-                    fonts_act = fonts_tab(ui, Typeset::of(&draft.language), as_body, &mut draft.fonts, &draft.embed_fonts, &mut lists);
+                    fonts_act = fonts_tab(ui, Typeset::of(&draft.language), as_body, &mut draft.fonts, draft.embedding, &mut lists);
                 }),
             });
             if let Some(i) = picked {
@@ -436,9 +450,68 @@ impl App {
             match fonts_act {
                 Some(FontsAct::Add) => self.open_font_get(),
                 Some(FontsAct::Embed) => self.open_font_embed(),
+                Some(FontsAct::Form) => {
+                    if let Some(d) = &mut self.doc_settings {
+                        d.tab = Tab::Form;
+                    }
+                }
                 None => {}
             }
         }
+    }
+}
+
+/// The fonts that "Redistributable fonts" includes, and those it does not (family names).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(super) struct AutoFonts {
+    inside: Vec<String>,
+    outside: Vec<String>,
+}
+
+/// The settings when [`AutoFonts`] was computed (reused if they are the same).
+#[derive(Clone)]
+pub(super) struct AutoFontsKey {
+    rev: u64,
+    fonts: BaseFonts,
+    language: String,
+    replaced: usize,
+    book: std::sync::Arc<pw_export::fonts::FontBook>,
+}
+
+impl App {
+    /// What the settings of the document and the pages laid out before tell.
+    fn auto_fonts(&mut self, d: &Draft) -> AutoFonts {
+        let key = AutoFontsKey {
+            rev: self.session.doc().rev(),
+            fonts: d.fonts.clone(),
+            language: d.language.clone(),
+            replaced: d.replace.len(),
+            book: pw_export::fonts::book(),
+        };
+        if let Some((k, a)) = &self.doc_auto_fonts
+            && (k.rev, &k.fonts, &k.language, k.replaced) == (key.rev, &key.fonts, &key.language, key.replaced)
+            && std::sync::Arc::ptr_eq(&k.book, &key.book)
+        {
+            return a.clone();
+        }
+        let mut doc = d.preview(self.session.doc());
+        doc.meta.language.clone_from(&d.language);
+        let mut names: Vec<String> = font_use::used(&doc, &key.book).into_iter().filter(|u| !u.math && !u.missing).map(|u| u.name).collect();
+        // Fonts used as substitutes for missing characters are not known until it is laid out
+        if d.fonts == self.session.doc().fonts && d.replace.is_empty() && self.saved_rev == key.rev {
+            names.extend(self.layout_cache.left_out().iter().cloned());
+        }
+        let outside: Vec<String> = self.left_fonts(&names).into_iter().map(|l| l.family).collect();
+        let mut inside: Vec<String> = Vec::new();
+        for n in &names {
+            let Some(f) = key.book.family(n) else { continue };
+            if !outside.contains(&f.names[0]) && !inside.contains(&f.names[0]) {
+                inside.push(f.names[0].clone());
+            }
+        }
+        let a = AutoFonts { inside, outside };
+        self.doc_auto_fonts = Some((key, a.clone()));
+        a
     }
 }
 
@@ -740,23 +813,27 @@ fn preview(ui: &mut egui::Ui, area: Rect, d: &Draft) {
     below.label(theme::note(size));
 }
 
-fn form_tab(ui: &mut egui::Ui, d: &mut Draft) {
+fn form_tab(ui: &mut egui::Ui, d: &mut Draft, auto: &AutoFonts, was: FontEmbedding) -> Option<FontsAct> {
     ui.label(theme::heading(t!("doc-settings-saved-form")));
     ui.add_space(10.0);
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
-        let size = vec2((ui.available_width() - 12.0) / 2.0, 170.0);
         let cards = [
             (false, Icon::FixedPages, t!("doc-settings-fixed"), t!("doc-settings-fixed.note")),
             (true, Icon::FlowingText, t!("doc-settings-reflow"), t!("doc-settings-reflow.note")),
         ];
+        let width = (ui.available_width() - 12.0) / 2.0;
+        let height = cards.iter().map(|(_, i, n, t)| widgets::choice_card_height(ui, width, *i, n, t)).fold(0.0, f32::max);
+        let size = vec2(width, height);
         for (reflow, icon, name, text) in cards {
             if widgets::choice_card(ui, size, d.reflow_only == reflow, icon, &name, &text).clicked() {
                 d.reflow_only = reflow;
             }
         }
     });
-    ui.add_space(24.0);
+    ui.add_space(20.0);
+    let act = embedding_fields(ui, d, auto, was);
+    ui.add_space(20.0);
     ui.label(theme::heading(t!("doc-settings-language")));
     ui.add_space(10.0);
     let known = crate::lang::DOCUMENT_LANGUAGES;
@@ -795,6 +872,72 @@ fn form_tab(ui: &mut egui::Ui, d: &mut Draft) {
         ui.add_space(8.0);
     }
     ui.add(egui::Label::new(theme::note(t!("doc-settings-language-note"))).wrap());
+    act
+}
+
+/// "Included fonts". `was` is the choice in the current document.
+fn embedding_fields(ui: &mut egui::Ui, d: &mut Draft, auto: &AutoFonts, was: FontEmbedding) -> Option<FontsAct> {
+    use FontEmbedding::{Auto, Chosen, Never};
+    let mut act = None;
+    ui.label(theme::heading(t!("embed")));
+    ui.add_space(10.0);
+    let (names, kinds) = if d.reflow_only {
+        // "Redistributable fonts" is only shown as "None", so that it comes back when the form is set to
+        // fixed again
+        (vec![t!("embed-none"), t!("embed-choose")], vec![if d.embedding == Auto || (d.embedding == Chosen && was == Auto) { Auto } else { Never }, Chosen])
+    } else {
+        (vec![t!("embed-auto"), t!("embed-choose"), t!("embed-none")], vec![Auto, Chosen, Never])
+    };
+    let names: Vec<&str> = names.iter().map(String::as_str).collect();
+    let at = kinds.iter().position(|k| *k == d.embedding).unwrap_or(0);
+    if let Some(i) = widgets::segmented_fit(ui, at, &names)
+        && i != at
+    {
+        // When choosing for the first time, what would have been included is already selected
+        if kinds[i] == Chosen && d.embed_fonts.is_empty() && d.embedding == Auto && !d.reflow_only {
+            d.embed_fonts.clone_from(&auto.inside);
+        }
+        d.embedding = kinds[i];
+    }
+    ui.add_space(8.0);
+    let shown = |v: &[String]| v.iter().map(|n| font_list::shown_name(n)).collect::<Vec<_>>().join(&t!("list-separator"));
+    let note = |ui: &mut egui::Ui, s: String| ui.add(egui::Label::new(theme::note(s)).wrap());
+    ui.spacing_mut().item_spacing.y = 4.0;
+    match d.embedding {
+        Chosen => {
+            ui.horizontal(|ui| {
+                ui.spacing_mut().item_spacing.x = 16.0;
+                let text = t!("font-embed-open");
+                let w = ui.available_width() - widgets::button_width(ui, ButtonKind::Normal, &text) - 16.0;
+                ui.vertical(|ui| {
+                    ui.set_width(w);
+                    ui.add_space(5.0);
+                    let s = if d.embed_fonts.is_empty() { t!("font-embed-none") } else { shown(&d.embed_fonts) };
+                    ui.add(egui::Label::new(theme::body(s)).wrap());
+                });
+                if widgets::button(ui, ButtonKind::Normal, &text).clicked() {
+                    act = Some(FontsAct::Embed);
+                }
+            });
+        }
+        _ if d.reflow_only => drop(note(ui, t!("embed-reflow-note"))),
+        Never => drop(note(ui, t!("embed-none-note"))),
+        Auto => {
+            if !auto.inside.is_empty() {
+                widgets::icon_text(ui, Icon::Check, theme::INSERT_GREEN, theme::note(t!("embed-in", fonts = shown(&auto.inside))));
+            }
+            if !auto.outside.is_empty() {
+                let text = theme::note(t!("embed-out", fonts = shown(&auto.outside))).color(theme::WARN_INK);
+                widgets::marked_text(ui, Icon::Warn, theme::WARN, text);
+            }
+            note(ui, t!("embed-why"));
+        }
+    }
+    if !d.reflow_only && d.embedding != Never {
+        ui.add_space(4.0);
+        super::font_warn::quiet_check(ui, &mut d.quiet, &t!("embed-quiet-note"));
+    }
+    act
 }
 
 fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
@@ -835,7 +978,7 @@ pub(super) fn sample_texts(t: &Typeset) -> [String; 3] {
 /// The base fonts. `as_body` is whether the look makes headings set to "Automatic" follow the text. `t` is
 /// the definition of the typesetting for the language of the document (`docs/screens/dialogs/Fonts.dc.html`).
 /// `lists` are the open lists (text, headings).
-fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
+fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut BaseFonts, embedding: FontEmbedding, lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
     let book = pw_export::fonts::book();
     let mut act = None;
     ui.horizontal(|ui| {
@@ -904,23 +1047,19 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut Base
         }
     }
     ui.add_space(20.0);
-    ui.label(theme::heading(t!("font-embed-section")));
-    ui.add_space(8.0);
+    ui.label(theme::heading(t!("embed")));
+    ui.add_space(4.0);
     ui.horizontal(|ui| {
-        ui.spacing_mut().item_spacing.x = 16.0;
-        let text = t!("font-embed-open");
-        let w = ui.available_width() - widgets::button_width(ui, ButtonKind::Normal, &text) - 16.0;
-        ui.vertical(|ui| {
-            ui.set_width(w);
-            ui.spacing_mut().item_spacing.y = 2.0;
-            let names: Vec<String> = embedded.iter().map(|n| font_list::shown_name(n)).collect();
-            let now = if names.is_empty() { t!("font-embed-off") } else { t!("font-embed-on", fonts = names.join(&t!("list-separator"))) };
-            ui.add(egui::Label::new(theme::body(now)).truncate());
-            ui.add(egui::Label::new(theme::note(t!("font-embed-why"))).wrap());
+        ui.label(theme::body(match embedding {
+            FontEmbedding::Auto => t!("embed-auto"),
+            FontEmbedding::Chosen => t!("embed-choose"),
+            FontEmbedding::Never => t!("embed-none"),
+        }));
+        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+            if widgets::link(ui, &t!("embed-change")).clicked() {
+                act = Some(FontsAct::Form);
+            }
         });
-        if widgets::button(ui, ButtonKind::Normal, &text).clicked() {
-            act = Some(FontsAct::Embed);
-        }
     });
     act
 }
@@ -929,4 +1068,6 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut Base
 enum FontsAct {
     Add,
     Embed,
+    /// Moves to "Saved form and language".
+    Form,
 }

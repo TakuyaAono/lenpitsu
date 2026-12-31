@@ -7,7 +7,7 @@
 use crate::print::Placing;
 use crate::proof_kinds::Kinds;
 use crate::update::{Found, Version};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 
 /// Settings.
@@ -24,6 +24,41 @@ pub struct Settings {
     pub print: BTreeMap<String, PrintPref>,
     pub proofread: ProofreadPrefs,
     pub updates: UpdatePrefs,
+    pub embed: EmbedPrefs,
+}
+
+/// How to tell about fonts that could not be included (for each document identifier; not written in the
+/// document).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct EmbedPrefs {
+    /// Documents set to show no warnings (any number are remembered, so that the warnings do not come back
+    /// unnoticed).
+    pub quiet: BTreeSet<String>,
+    /// Documents that were told about, and the fonts (newest first, up to [`EmbedPrefs::MAX`]).
+    pub told: Vec<(String, Vec<String>)>,
+}
+
+impl EmbedPrefs {
+    /// The number of documents for which it is remembered what was told.
+    pub const MAX: usize = 200;
+
+    /// The fonts that were told for this document.
+    pub fn told_of(&self, id: &str) -> &[String] {
+        self.told.iter().find(|t| t.0 == id).map_or(&[], |t| &t.1)
+    }
+
+    /// Remembers the fonts that were told again. True if it changed.
+    pub fn tell(&mut self, id: &str, fonts: Vec<String>) -> bool {
+        if self.told_of(id) == fonts {
+            return false;
+        }
+        self.told.retain(|t| t.0 != id);
+        if !fonts.is_empty() {
+            self.told.insert(0, (id.to_string(), fonts));
+            self.told.truncate(Self::MAX);
+        }
+        true
+    }
 }
 
 /// How to check for a new version, and the result of the last check.
@@ -152,6 +187,7 @@ impl Settings {
             print: print_prefs(&table),
             proofread: proofread_prefs(&table),
             updates: update_prefs(&table),
+            embed: embed_prefs(&table),
         }
     }
 
@@ -263,6 +299,19 @@ impl Settings {
         if !u.is_empty() {
             table.insert("updates".into(), toml::Value::Table(u));
         }
+        let mut e = table.remove("font_warnings").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
+        let list = |v: &mut dyn Iterator<Item = &String>| toml::Value::Array(v.map(|s| text(s)).collect());
+        let told = self.embed.told.iter().map(|(id, f)| list(&mut std::iter::once(id).chain(f))).collect();
+        for (key, v) in [("quiet", list(&mut self.embed.quiet.iter())), ("told", toml::Value::Array(told))] {
+            if v.as_array().is_some_and(Vec::is_empty) {
+                e.remove(key);
+            } else {
+                e.insert(key.into(), v);
+            }
+        }
+        if !e.is_empty() {
+            table.insert("font_warnings".into(), toml::Value::Table(e));
+        }
         if let Some(d) = path.parent() {
             std::fs::create_dir_all(d)?;
         }
@@ -294,6 +343,17 @@ fn proofread_prefs(table: &toml::Table) -> ProofreadPrefs {
         requests: requests.filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string()))).collect(),
         kinds: Kinds::read(p),
     }
+}
+
+/// Font warnings. Values that cannot be read are treated as missing.
+fn embed_prefs(table: &toml::Table) -> EmbedPrefs {
+    let Some(e) = table.get("font_warnings").and_then(|v| v.as_table()) else { return EmbedPrefs::default() };
+    let list = |v: &toml::Value| -> Vec<String> { v.as_array().into_iter().flatten().filter_map(|s| s.as_str().map(str::to_string)).collect() };
+    let told = e.get("told").and_then(|v| v.as_array()).into_iter().flatten().filter_map(|v| {
+        let mut l = list(v).into_iter();
+        Some((l.next()?, l.collect()))
+    });
+    EmbedPrefs { quiet: e.get("quiet").map(list).unwrap_or_default().into_iter().collect(), told: told.take(EmbedPrefs::MAX).collect() }
 }
 
 /// How to check for a new version. A value that cannot be read counts as missing.

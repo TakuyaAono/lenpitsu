@@ -385,7 +385,7 @@ impl App {
         }
     }
 
-    fn do_pending(&mut self, p: Pending) {
+    pub(super) fn do_pending(&mut self, p: Pending) {
         match p {
             Pending::New => self.replace_document(crate::lang::new_document(), None),
             Pending::Open => self.open_dialog(),
@@ -509,7 +509,7 @@ impl App {
         if self.losses.as_ref().is_some_and(|l| same_file(&l.file, &path)) {
             self.overwrite = Some(Overwrite { path, reflow_only, changed: false, then });
         } else {
-            self.start_save(super::status::Saving { path, reflow_only, then, drop_losses: false, shown: false });
+            self.start_save(super::status::Saving { path, reflow_only, then, drop_losses: false, got: None, shown: false });
         }
     }
 
@@ -530,13 +530,31 @@ impl App {
         }
     }
 
+    /// Saves to the same place again after getting fonts. If the file changed elsewhere, the usual
+    /// confirmation appears.
+    pub(super) fn save_with_got(&mut self, path: PathBuf, then: Option<Pending>, got: super::font_warn::Got) {
+        if self.on_disk.as_ref().is_some_and(|d| d.changed(&path)) {
+            self.save_checked(path, self.reflow_only, then);
+        } else {
+            self.start_save(super::status::Saving { path, reflow_only: self.reflow_only, then, drop_losses: false, got: Some(got), shown: false });
+        }
+    }
+
     fn finish_save(&mut self, s: super::status::Saving) {
+        let named = self.path.as_deref() != Some(&s.path);
         if self.save_as(&s.path, s.reflow_only) {
             if s.drop_losses {
                 // The original contents are gone
                 self.losses = None;
             }
-            if let Some(p) = s.then {
+            if let Some(g) = &s.got {
+                self.tell_got(g);
+            }
+            if self.warn_left_fonts(named || s.got.is_some(), s.path, s.then.clone()) {
+                if let Some(g) = s.got {
+                    self.show_get_failure(g);
+                }
+            } else if let Some(p) = s.then {
                 self.do_pending(p);
             }
         }
@@ -592,7 +610,7 @@ impl App {
                     // If there are also things Lenpitsu cannot handle, ask about those next
                     self.save_over(o.path, o.reflow_only, o.then);
                 } else {
-                    self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, shown: false });
+                    self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, got: None, shown: false });
                 }
             }
             _ if out.cancelled || out.button.is_some() => self.overwrite = None,
@@ -721,6 +739,11 @@ impl App {
                 if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
                     msg = format!("{msg} {}", t!("file-exported-pictures", count = frames));
                 }
+                if form == Export::EpubFixed
+                    && let Some(s) = self.left_fonts_note()
+                {
+                    msg = format!("{msg} {s}");
+                }
                 if form == Export::Docx && self.has_shown_toc() {
                     msg = format!("{msg} {}", t!("toc-docx-note"));
                 }
@@ -758,8 +781,8 @@ impl App {
                 pw_export::markdown::write_with(self.session.doc(), &folder, &images).into_bytes()
             }
             Export::EpubFixed => {
-                let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
-                pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &self.layout_cache)?
+                let opts = pw_export::SaveOptions { untitled: title, free_fonts: self.free_fonts(), ..Default::default() };
+                pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &mut self.layout_cache)?
             }
             Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
@@ -813,6 +836,7 @@ impl App {
             draft,
             title_from_file: self.session.doc().meta.title_from_file,
             untitled,
+            free_fonts: self.free_fonts(),
         }
     }
 

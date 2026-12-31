@@ -1766,7 +1766,10 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     h.state_mut().run(pw_core::ids::FONTS, &ctx);
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-font-base{suffix}.png"));
-    h.get_by_label(&pw_i18n::tr("font-embed-open")).click();
+    for key in ["embed-change", "embed-choose", "font-embed-open"] {
+        h.get_by_label(&pw_i18n::tr(key)).click();
+        h.run_steps(4);
+    }
     h.run_steps(5);
     h.get_all_by_label(&pw_i18n::tr("font-replace")).last().unwrap().click();
     h.run_steps(4);
@@ -1782,6 +1785,46 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.run_steps(4);
         save(&mut h, dir, &format!("{lang}-font-embed-small.png"));
     }
+}
+
+/// The warning when saving, and "Included fonts" in the document settings.
+fn font_warn_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let root = std::env::temp_dir().join(format!("pw-warn-shots-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut a = App::new(sample_document(), None);
+    a.set_font_dir(Some(root.join("fonts")));
+    a.set_autosave_root(None);
+    let last = a.session().doc().blocks().last().unwrap().id.clone();
+    let sel = pw_model::Selection { anchor: pw_model::Position::new(last.clone(), 0), focus: pw_model::Position::new(last, 1) };
+    let _ = pw_canvas::edit::set_font(a.session_and_ai().0, &sel, Some("Yu Mincho"), 0);
+    let mut h = harness(a, scale);
+    h.run_steps(3);
+    let name = match lang { "ja" => "図書館の一年.epub", "en" => "A Year at the Library.epub", _ => "图书馆的一年.epub" };
+    h.state_mut().save_checked(root.join(name), false, None);
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-embed-warn{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-embed-warn-small.png"));
+        h.set_size(Vec2::new(1280.0, 800.0));
+        h.run_steps(4);
+    }
+    h.get_by_label(&pw_i18n::tr("embed-leave")).click();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::FONTS, &ctx);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-embed-fonts-tab{suffix}.png"));
+    h.get_by_label(&pw_i18n::tr("embed-change")).click();
+    h.run_steps(4);
+    for (key, name) in [("embed-auto", "auto"), ("embed-choose", "choose"), ("embed-none", "none"), ("doc-settings-reflow", "reflow")] {
+        h.get_all_by_label_contains(&pw_i18n::tr(key)).last().unwrap().click();
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-embed-{name}{suffix}.png"));
+    }
+    h.state_mut().set_font_dir(None);
+    let _ = std::fs::remove_dir_all(&root);
 }
 
 /// A sample of the user's list.
@@ -2352,6 +2395,7 @@ fn main() {
                 font_shots(&dir, lang, scale, suffix);
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
+                font_warn_shot(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);

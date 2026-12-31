@@ -507,11 +507,12 @@ fn layout_rootfile() -> Rootfile {
 /// Makes an EPUB with only the author's layout version (for export. It does not contain the manuscript, so it
 /// is not a file to edit in Lenpitsu).
 pub fn save_fixed(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
-    save_fixed_with(doc, opts, &LayoutCache::default())
+    save_fixed_with(doc, opts, &mut LayoutCache::default())
 }
 
-/// [`save_fixed`]. `cache` is used to take over fonts not on this PC from the opened file.
-pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &LayoutCache) -> Result<Vec<u8>, String> {
+/// [`save_fixed`]. `cache` is used to take over fonts not on this PC from the opened file (the fonts that
+/// were not included stay too).
+pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache) -> Result<Vec<u8>, String> {
     if doc.meta.identifier.is_empty() {
         doc.meta.identifier = new_uuid_urn();
     }
@@ -522,6 +523,7 @@ pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &LayoutCac
         FontEmbedding::Auto => crate::embed::build_auto(doc, &book, &crate::embed::page_chars(&pages), &cache.carried, &opts.free_fonts),
         _ => crate::embed::build(doc, &book, &cache.carried.fonts),
     };
+    cache.left_out = crate::embed::left_out(&crate::embed::page_chars(&pages), &fonts, &book);
     let mut built = build_layout(doc, &pages, &title, &lang, "", &fonts);
     built.package.modified = utc_now();
     fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
@@ -1347,7 +1349,7 @@ mod tests {
         assert_eq!(r.read_file(&files[0]).unwrap(), font.data);
         let css = |r: &mut EpubReader<Cursor<Vec<u8>>>, f: &str| String::from_utf8(r.read_file(f).unwrap()).unwrap();
         assert!(css(&mut r, "flow/css/theme.css").contains(&files[0]));
-        let fixed = save_fixed_with(&mut d, &SaveOptions::default(), &cache).unwrap();
+        let fixed = save_fixed_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
         let mut r = EpubReader::new(Cursor::new(fixed)).unwrap();
         assert!(!r.file_names().iter().any(|n| n.starts_with("shared/fonts/")));
         assert!(!css(&mut r, "layout/css/page.css").contains("shared/fonts/"), "ないファイルを指さない");

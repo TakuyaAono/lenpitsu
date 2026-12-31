@@ -22,6 +22,7 @@ mod doc_settings;
 pub use doc_settings::DocFormat;
 mod find_panel;
 mod font_embed;
+mod font_warn;
 mod font_get;
 mod font_list;
 mod font_panel;
@@ -149,6 +150,9 @@ pub struct App {
     font_get: font_get::FontGet,
     /// The "Choose fonts to include" window.
     font_embed: Option<font_embed::FontEmbed>,
+    font_warn: Option<font_warn::FontWarn>,
+    doc_auto_fonts: Option<(doc_settings::AutoFontsKey, doc_settings::AutoFonts)>,
+    embed_prefs: crate::settings::EmbedPrefs,
     /// Font categories chosen by the user (a setting of the PC).
     font_classes: std::collections::BTreeMap<String, crate::settings::FontClass>,
     /// Location of added fonts.
@@ -328,6 +332,9 @@ impl App {
             find: Default::default(),
             font_get: Default::default(),
             font_embed: None,
+            font_warn: None,
+            doc_auto_fonts: None,
+            embed_prefs: Default::default(),
             font_classes: Default::default(),
             font_dir: fonts::added_dir(),
             font_notice: None,
@@ -619,7 +626,7 @@ impl App {
 
     /// Whether a modal window is open. While it is, the text takes no input.
     pub(crate) fn dialog_open(&self) -> bool {
-        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.print.is_some() || self.versions.compare.is_some() || self.is_going_back() || self.proof.dialog_open() || self.guide.is_some()
+        self.pending.is_some() || self.overwrite.is_some() || !self.recoverable.is_empty() || self.doc_settings.is_some() || self.settings.is_some() || self.about.is_some() || self.ai.comparing.is_some() || self.math.is_some() || self.font_get.open || self.font_embed.is_some() || self.font_warn.is_some() || self.print.is_some() || self.versions.compare.is_some() || self.is_going_back() || self.proof.dialog_open() || self.guide.is_some()
     }
 
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
@@ -906,6 +913,7 @@ impl App {
         self.math_window(ui.ctx());
         self.doc_settings_window(ui.ctx());
         self.font_embed_window(ui.ctx());
+        self.font_warn_window(ui.ctx());
         self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.proofread_options_window(ui.ctx());

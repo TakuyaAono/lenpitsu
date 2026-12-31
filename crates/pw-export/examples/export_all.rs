@@ -93,6 +93,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         w("fixed.epub", &pw_export::save_fixed(&mut doc.clone(), &Default::default())?)?;
         let mut with = doc.clone();
         with.fonts.body = Some("Yu Mincho".into());
+        with.embedding = pw_model::FontEmbedding::Chosen;
         with.embed_fonts = ["Yu Mincho", "Yu Gothic", "Cambria Math"].map(String::from).to_vec();
         w("fonts.epub", &pw_export::save(&mut with.clone(), &Default::default())?)?;
         w("fonts-fixed.epub", &pw_export::save_fixed(&mut with, &Default::default())?)?;

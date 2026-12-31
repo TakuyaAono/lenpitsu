@@ -98,6 +98,7 @@ impl App {
         self.print_prefs = s.print;
         self.proof.prefs = s.proofread;
         self.updates.prefs = s.updates;
+        self.embed_prefs = s.embed;
         self.settings_path = path;
     }
 
