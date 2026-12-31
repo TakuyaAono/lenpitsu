@@ -3905,7 +3905,7 @@ dependencies = [
 
 [[package]]
 name = "postword"
-version = "2026.1231.1"
+version = "2026.1231.2"
 dependencies = [
  "arboard",
  "ask-assistant",
@@ -3947,7 +3947,7 @@ dependencies = [
 
 [[package]]
 name = "postword-mcp"
-version = "2026.1231.1"
+version = "2026.1231.2"
 dependencies = [
  "mcp-desk",
  "pw-core",
@@ -4117,7 +4117,7 @@ dependencies = [
 
 [[package]]
 name = "pw-mcp"
-version = "2026.1231.1"
+version = "2026.1231.2"
 dependencies = [
  "ja-diff",
  "mcp-desk",
