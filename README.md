@@ -50,6 +50,7 @@ The AI gets tools to read your document and to propose edits or a title. For eac
 ## What it does not do yet
 
 - Columns
+- Changing the width of table columns (they are all equal), and merged cells
 - On Linux: downloading fonts from inside Lenpitsu (fonts installed on your system work), proofreading with ChatGPT, the notice of a new version, and connecting through the Claude Desktop extension or a URL (HTTP). Use "Connect" instead
 - Using the "Ask AI to proofread" button with an AI other than Claude Desktop and ChatGPT (beta) (you can ask for proofreading from other AI apps)
 - Showing bold and other formatting, the table of contents, tables, math and pictures on manuscript paper. Tables, math and pictures appear as text only (they stay in the document and come back when you switch to horizontal)
