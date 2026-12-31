@@ -60,6 +60,10 @@ pub enum Op {
     SetTitle { before: crate::TitleState, after: crate::TitleState },
     /// Changes the base fonts of the document.
     SetFonts { before: crate::BaseFonts, after: crate::BaseFonts },
+    /// Changes the look of the document.
+    SetLook { before: Option<crate::Look>, after: Option<crate::Look> },
+    /// Changes the size of the body text and the line spacing.
+    SetBodyText { before: Option<crate::BodyText>, after: Option<crate::BodyText> },
 }
 
 impl Op {
@@ -124,6 +128,8 @@ impl Op {
             },
             Op::SetTitle { before, after } => Op::SetTitle { before: after, after: before },
             Op::SetFonts { before, after } => Op::SetFonts { before: after, after: before },
+            Op::SetLook { before, after } => Op::SetLook { before: after, after: before },
+            Op::SetBodyText { before, after } => Op::SetBodyText { before: after, after: before },
         }
     }
 
@@ -136,7 +142,7 @@ impl Op {
             | Op::MoveBlock { block, .. }
             | Op::SetAttrs { block, .. } => Some(block),
             Op::InsertBlock { block, .. } | Op::DeleteBlock { block, .. } => Some(&block.id),
-            Op::SetTitle { .. } | Op::SetFonts { .. } => None,
+            Op::SetTitle { .. } | Op::SetFonts { .. } | Op::SetLook { .. } | Op::SetBodyText { .. } => None,
         }
     }
 }

@@ -130,6 +130,8 @@ pub struct Document {
     pub body_text: Option<crate::BodyText>,
     /// Base fonts.
     pub fonts: crate::BaseFonts,
+    /// The look (theme, colors, form of the headings). `None` is standard.
+    pub look: Option<crate::Look>,
     /// Fonts to embed in EPUB (family names). Only those the user chose.
     pub embed_fonts: Vec<String>,
     blocks: Vec<Block>,
@@ -160,6 +162,7 @@ impl Document {
             grid: None,
             body_text: None,
             fonts: Default::default(),
+            look: None,
             embed_fonts: Vec::new(),
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,
@@ -597,6 +600,16 @@ impl Document {
                 // As with the title, if it was changed in "Document settings" in between, keep that
                 if self.fonts == *before {
                     self.fonts = after.clone();
+                }
+            }
+            Op::SetLook { before, after } => {
+                if self.look == *before {
+                    self.look = after.clone();
+                }
+            }
+            Op::SetBodyText { before, after } => {
+                if self.body_text == *before {
+                    self.body_text = *after;
                 }
             }
             Op::SetTitle { before, after } => {

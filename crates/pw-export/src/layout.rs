@@ -37,6 +37,8 @@ pub(crate) struct Fonts {
     pub typeset: &'static Typeset,
     pub body: (Arc<Loaded>, Arc<Loaded>),
     heading: (Arc<Loaded>, Arc<Loaded>),
+    /// A light heading font.
+    heading_regular: (Arc<Loaded>, Arc<Loaded>),
     math: Option<Arc<Loaded>>,
 }
 
@@ -49,7 +51,8 @@ pub(crate) fn fonts(doc: &Document) -> Result<Fonts, String> {
         // rules (to go with full-width punctuation)
         typeset: if typeset.fonts.coverage.is_ascii() && body.0.covers(ja) { ja } else { typeset },
         body,
-        heading: book.heading(typeset, &doc.fonts).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        heading: book.heading_of(typeset, doc, 700).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
+        heading_regular: book.heading_of(typeset, doc, 400).ok_or_else(|| pw_i18n::tr("export-no-font"))?,
         math: book.math(&doc.fonts),
         book,
     })
@@ -266,9 +269,25 @@ struct Deco {
     underline: bool,
     strike: bool,
     link: Option<String>,
+    /// The color of text that is not a link.
+    color: pw_page::Color,
     /// Character size of the paragraph (basis for the position and thickness of underlines; not changed by
     /// superscript and subscript).
     size: f32,
+}
+
+impl Deco {
+    fn ink(&self) -> pw_page::Color {
+        if self.link.is_some() { LINK_COLOR } else { self.color }
+    }
+}
+
+/// The color and the weight of the text for the whole paragraph (from the look).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+struct Tint {
+    color: pw_page::Color,
+    /// If the font has no bold face, makes it bolder.
+    bold: bool,
 }
 
 const LINK_COLOR: pw_page::Color = pw_page::Color(0x2f, 0x43, 0xa3);
@@ -319,7 +338,7 @@ struct Composer<'a> {
 impl Composer<'_> {
     /// Turns ranges with marks into layout ranges (font, size, raising and lowering) and decorations, and
     /// takes out math and furigana. `measure` is the length of the line (wider math is shrunk).
-    fn content(&mut self, b: &Block, base: yk::TextStyle, measure: f32) -> Content {
+    fn content(&mut self, b: &Block, base: yk::TextStyle, measure: f32, tint: Tint) -> Content {
         let mut out = Content { text: String::new(), from: Vec::new(), spans: Vec::new(), ruby: Vec::new(), objects: Vec::new() };
         let mut ruby_from = 0;
         for seg in crate::flow::segments(b) {
@@ -355,7 +374,7 @@ impl Composer<'_> {
                 });
                 continue;
             }
-            let mut d = Deco { size: base.size, ..Deco::default() };
+            let mut d = Deco { size: base.size, color: tint.color, bold: tint.bold, ..Deco::default() };
             let mut shift = 0.0;
             let mut size = base.size;
             let mut family = None;
@@ -385,7 +404,7 @@ impl Composer<'_> {
                 }
             }
             if let Some((latex, display)) = seg.math {
-                match self.formula(latex, display, size, measure, base, d.link.is_some()) {
+                match self.formula(latex, display, size, measure, base, d.ink()) {
                     Some(m) => {
                         out.objects.push(yk::InlineObject {
                             at: start,
@@ -404,16 +423,8 @@ impl Composer<'_> {
             }
             let style = self.reg.apply(yk::TextStyle { size, ..base }, family, d.bold);
             out.text.push_str(&text);
-            let plain = seg.kinds.is_empty();
-            let tag = if plain {
-                0
-            } else {
-                let i = self.decos.iter().position(|x| *x == d).unwrap_or_else(|| {
-                    self.decos.push(d);
-                    self.decos.len() - 1
-                });
-                i as u32 + 1
-            };
+            let plain = seg.kinds.is_empty() && tint == Tint::default();
+            let tag = if plain { 0 } else { self.tag(d) };
             // For characters missing from the font, use another font just there
             let mut from = start;
             let mut push = |range: std::ops::Range<usize>, style, plain: bool| {
@@ -435,7 +446,8 @@ impl Composer<'_> {
             if let Some(rt) = seg.ruby.filter(|_| seg.ruby_end)
                 && at > ruby_from
             {
-                out.ruby.push(yk::Ruby { base: ruby_from..at, text: rt.to_string() });
+                let tag = if tint == Tint::default() { 0 } else { self.tag(Deco { size: base.size, color: tint.color, ..Deco::default() }) };
+                out.ruby.push(yk::Ruby { base: ruby_from..at, text: rt.to_string(), tag });
             }
         }
         if out.text.is_empty() {
@@ -443,6 +455,15 @@ impl Composer<'_> {
             out.text.push('\u{3000}');
         }
         out
+    }
+
+    /// The mark of a decoration.
+    fn tag(&mut self, d: Deco) -> u32 {
+        let i = self.decos.iter().position(|x| *x == d).unwrap_or_else(|| {
+            self.decos.push(d);
+            self.decos.len() - 1
+        });
+        i as u32 + 1
     }
 
     /// Contents that are a single picture. If too tall for one page, it is shrunk keeping its aspect ratio.
@@ -458,7 +479,7 @@ impl Composer<'_> {
         Content { text: yk::OBJECT.to_string(), from: vec![(0, 0)], spans: Vec::new(), ruby: Vec::new(), objects: vec![object] }
     }
 
-    fn formula(&mut self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, link: bool) -> Option<Formula> {
+    fn formula(&mut self, latex: &str, display: bool, size: f32, measure: f32, base: yk::TextStyle, color: pw_page::Color) -> Option<Formula> {
         let math = self.fonts.math.as_ref()?;
         // If the body font has Latin letters only, Japanese in a formula is set in a substitute font
         let latin = self.fonts.typeset.fonts.coverage.is_ascii() && !self.reg.has(base.cjk_font, 'あ');
@@ -470,7 +491,7 @@ impl Composer<'_> {
         if made.width > measure && measure > 0.0 {
             made = font.layout(&nodes, size * measure / made.width * 0.999, display);
         }
-        Some(Formula { math: made, text_font, color: if link { LINK_COLOR } else { pw_page::Color::BLACK } })
+        Some(Formula { math: made, text_font, color })
     }
 }
 
@@ -525,7 +546,7 @@ fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], 
         };
         let next_deco = next.and_then(deco);
         let x1 = first.x;
-        let color = if d.link.is_some() { LINK_COLOR } else { pw_page::Color::BLACK };
+        let color = d.ink();
         let width = d.size * 0.05;
         if d.underline || d.link.is_some() {
             let x2 = end(next_deco.is_some_and(|n| n.underline || n.link.is_some()));
@@ -547,7 +568,7 @@ fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], 
         out.push(pw_page::Item::Glyphs(pw_page::GlyphRun {
             font: r.font,
             size: r.size,
-            color: if d.link.is_some() { LINK_COLOR } else { pw_page::Color::BLACK },
+            color: d.ink(),
             baseline: r.baseline,
             hscale: 1.0,
             // Do not embolden faces that are already bold, as in headings
@@ -584,9 +605,12 @@ fn markers(blocks: &[Block], t: &Typeset) -> Vec<Option<String>> {
         .collect()
 }
 
-/// Table rules, and the background of heading cells.
-const TABLE_RULE: pw_page::Color = pw_page::Color(0x8a, 0x86, 0x7c);
-const TABLE_HEAD: pw_page::Color = pw_page::Color(0xf0, 0xee, 0xe8);
+fn rgb([r, g, b]: [u8; 3]) -> pw_page::Color {
+    pw_page::Color(r, g, b)
+}
+
+/// The line height of headings (as a ratio to the size of the text; large, medium, small).
+const HEAD_LINES: [f32; 3] = [24.0 / 16.0, 20.0 / 13.0, 17.5 / 11.0];
 
 /// Gathers the table cells in the sequence of paragraphs into tables, and puts in page breaks.
 /// `toc` is the number of the paragraph of the table of contents, and its lines.
@@ -647,6 +671,12 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
     let mincho_p = reg.add(&f.body.1, "serif");
     let gothic = reg.add(&f.heading.0, "sans-serif");
     let gothic_p = reg.add(&f.heading.1, "sans-serif");
+    let look = doc.look.clone().unwrap_or_default();
+    // Registered only when there are light headings
+    let thin = look.heads.iter().any(|h| !h.bold).then(|| (reg.add(&f.heading_regular.0, "sans-serif"), reg.add(&f.heading_regular.1, "sans-serif")));
+    let (rule, ground) = (rgb(look.colors.line), rgb(look.colors.ground));
+    // Makes bold headings look bold even when the font of the text used for them has no bold face
+    let thick = Tint { bold: doc.look.is_some(), ..Tint::default() };
     let math_font = f.math.as_ref().map(|m| {
         let id = reg.add(m, "serif");
         // Parts of stretched brackets and the like do not correspond to characters, so draw them as outlines
@@ -664,21 +694,28 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         text: yk::TextStyle { cjk_font: mincho, latin_font: mincho_p, size: body_size },
         line_height: body_line,
         space_before: 0.0,
-        space_after: 4.0 * k,
+        space_after: f32::from(look.gap) * k,
         left_indent: 0.0,
         justify: true,
         keep_with_next: false,
         center: false,
     };
-    let heading = |size: f32, line: f32, before: f32, after: f32| yk::ParaStyle {
-        text: yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, size: size * k },
-        line_height: line * k,
-        space_before: before * k,
-        space_after: after * k,
-        justify: false,
-        keep_with_next: true,
-        ..body.clone()
+    let heading = |level: u8| {
+        let h = look.head(level);
+        let size = f32::from(h.size) / 10.0;
+        let (cjk_font, latin_font) = thin.filter(|_| !h.bold).unwrap_or((gothic, gothic_p));
+        yk::ParaStyle {
+            text: yk::TextStyle { cjk_font, latin_font, size: size * k },
+            line_height: size * HEAD_LINES[usize::from(level.clamp(1, 3)) - 1] * k,
+            space_before: f32::from(h.before) * k,
+            space_after: f32::from(h.after) * k,
+            justify: false,
+            keep_with_next: true,
+            center: h.center,
+            ..body.clone()
+        }
     };
+    let tint = |level: u8| Tint { color: rgb(look.color(level)), bold: doc.look.is_some() && look.head(level).bold };
     let marks = markers(doc.blocks(), f.typeset);
     let measure = page_spec(doc.page_setup(), body_text).measure();
     // Footnotes are 0.8 times the size of the text. The text has a hanging indent that fits the digits of the
@@ -705,9 +742,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         .zip(marks)
         .map(|((i, b), marker)| {
             let mut style = match b.attrs.kind {
-                BlockKind::Heading(1) => heading(16.0, 24.0, 12.0, 10.0),
-                BlockKind::Heading(2) => heading(13.0, 20.0, 10.0, 6.0),
-                BlockKind::Heading(_) => heading(11.0, 17.5, 8.0, 4.0),
+                BlockKind::Heading(l) => heading(l),
                 BlockKind::ListItem { depth, .. } => {
                     yk::ParaStyle { left_indent: 15.0 * k * f32::from(depth + 1), space_after: 2.0 * k, ..body.clone() }
                 }
@@ -749,7 +784,14 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             };
             let c = match b.picture() {
                 Some(p) => comp.picture(p, area),
-                None => comp.content(b, style.text, room),
+                None => {
+                    let tint = match b.kind() {
+                        BlockKind::Heading(l) => tint(l),
+                        BlockKind::Cell(c) if c.header => thick,
+                        _ => Tint::default(),
+                    };
+                    comp.content(b, style.text, room, tint)
+                }
             };
             origin.insert(b.id.to_string(), c.from);
             // In a font without the bullet character (common in fonts with Latin letters only), use one that
@@ -763,7 +805,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
-    let toc = doc.toc().map(|(i, t)| (i, toc_rows(doc, i, t, &mut comp, &body, &heading(13.0, 20.0, 10.0, 6.0), measure)));
+    let toc = doc.toc().map(|(i, t)| (i, toc_rows(doc, i, t, &mut comp, &body, &yk::ParaStyle { center: false, ..heading(2) }, (gothic, gothic_p), [Tint { color: pw_page::Color::BLACK, ..tint(2) }, thick], measure)));
     let mut numbers = TocNumbers::new(doc);
     let flow = flow(doc, paras, toc, k);
     let spec = page_spec(doc.page_setup(), body_text);
@@ -793,8 +835,8 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                 y: c.y,
                 w: c.width,
                 h: c.height,
-                stroke: Some((TABLE_RULE, 0.5)),
-                fill: c.header.then_some(TABLE_HEAD),
+                stroke: Some((rule, 0.5)),
+                fill: c.header.then_some(ground),
             });
         }
         if let Some((x, y, w)) = p.note_rule {
@@ -832,6 +874,13 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                     let l = yk::layout_paragraph(&set, &np, f32::MAX / 4.0, &opts).remove(0);
                     let mut items = Vec::new();
                     place_runs(yk::place_line(&set, &l, &style, &opts, right - l.width, y, false).runs, &[], &out.fonts, &mut items);
+                    if level == 1 && thick.bold {
+                        for i in &mut items {
+                            if let pw_page::Item::Glyphs(g) = i {
+                                g.bold = out.fonts[g.font].weight < 600;
+                            }
+                        }
+                    }
                     (items, right - l.width)
                 });
                 if !emit(Step::Numbered(at, pg)) {
@@ -859,33 +908,34 @@ fn toc_style(level: u8, body: &yk::ParaStyle, gothic: usize, gothic_p: usize) ->
 /// The paragraphs that lay out the title and the lines of the table of contents. So that the number of lines
 /// does not change with the digits of the numbers, space for 4 digits and the dotted line is left at the
 /// right, and each line is its own paragraph.
-fn toc_rows(doc: &Document, at: usize, toc: pw_model::Toc, comp: &mut Composer, body: &yk::ParaStyle, title: &yk::ParaStyle, measure: f32) -> Vec<yk::Paragraph> {
+fn toc_rows(doc: &Document, at: usize, toc: pw_model::Toc, comp: &mut Composer, body: &yk::ParaStyle, title: &yk::ParaStyle, (cjk_font, latin_font): (usize, usize), [title_tint, thick]: [Tint; 2], measure: f32) -> Vec<yk::Paragraph> {
     let lines = doc.toc_lines(toc.depth);
     if lines.is_empty() {
         return Vec::new();
     }
     let id = &doc.blocks()[at].id;
     let size = body.text.size;
-    let gothic = title.text;
-    let row = |comp: &mut Composer, name: String, text: &str, style: yk::ParaStyle| {
-        let c = comp.content(&Block::new(id.clone(), pw_model::BlockAttrs::new(BlockKind::Paragraph), text), style.text, measure);
+    let gothic = yk::TextStyle { cjk_font, latin_font, ..body.text };
+    let row = |comp: &mut Composer, name: String, text: &str, style: yk::ParaStyle, tint: Tint| {
+        let c = comp.content(&Block::new(id.clone(), pw_model::BlockAttrs::new(BlockKind::Paragraph), text), style.text, measure, tint);
         yk::Paragraph { id: Some(name), spans: c.spans, text: c.text, ruby: vec![], objects: vec![], marker: None, style }
     };
     let mut out = Vec::new();
     if toc.title {
-        out.push(row(comp, format!("{id}{TOC_ROW}"), doc.toc_title(), title.clone()));
+        out.push(row(comp, format!("{id}{TOC_ROW}"), doc.toc_title(), title.clone(), title_tint));
     }
     let digits = [gothic, body.text].map(|t| yk::measure_text(&comp.reg.set, "0000", &yk::TextStyle { size, ..t }));
     let digits = digits[0].max(digits[1]);
     let opts = comp.fonts.typeset.options();
     for (n, l) in lines.iter().enumerate() {
         let mut style = toc_style(l.level, body, gothic.cjk_font, gothic.latin_font);
+        let tint = if l.level == 1 { thick } else { Tint::default() };
         let first = style.left_indent;
         let mut rest = l.text.trim().to_string();
         loop {
             // Lets at least some characters fit on a line even on narrow paper
             let room = (measure - style.left_indent - digits - size * 1.5).max(size * 4.0);
-            let p = row(comp, format!("{id}{TOC_ROW}"), &rest, style.clone());
+            let p = row(comp, format!("{id}{TOC_ROW}"), &rest, style.clone(), tint);
             let made = yk::layout_paragraph(&comp.reg.set, &p, room, &opts);
             let cut = made.get(1).and_then(|l| l.stops.first()).map(|s| s.at).filter(|at| *at > 0 && p.text.is_char_boundary(*at));
             let Some(cut) = cut else {
@@ -894,7 +944,7 @@ fn toc_rows(doc: &Document, at: usize, toc: pw_model::Toc, comp: &mut Composer, 
             };
             let (head, tail) = (p.text[..cut].to_string(), p.text[cut..].to_string());
             // The lines of one heading do not go across pages
-            out.push(row(comp, format!("{id}{TOC_ROW}"), &head, yk::ParaStyle { keep_with_next: true, ..style.clone() }));
+            out.push(row(comp, format!("{id}{TOC_ROW}"), &head, yk::ParaStyle { keep_with_next: true, ..style.clone() }, tint));
             style.left_indent = first + size;
             rest = tail;
         }
@@ -1110,6 +1160,7 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
         for i in on.clone() {
             let (first, g, picked) = &paras[i];
             let line = |l: u32| g.cells.partition_point(|c| first + c.line < l);
+            let color = gk::ink(doc, i);
             let cells = line(here.start)..line(here.end);
             if !cells.is_empty() {
                 pg.block_ids.push(doc.blocks()[i].id.to_string());
@@ -1120,7 +1171,8 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
                 let (x, y) = gk::cell_origin(&geo, first + cell.line, cell);
                 let (x, y) = (gk::pt(x), gk::pt(y));
                 pg.spots.push(pw_page::Spot { block: pg.block_ids.len() as u32 - 1, offset: cell.offset as u32, x, y, w: c, h: c });
-                let made = fonts.cell(picked[at], (x, y, c), font_pt, g.char(cell), cell.tcy);
+                let mut made = fonts.cell(picked[at], (x, y, c), font_pt, g.char(cell), cell.tcy);
+                made.run.color = color;
                 if let Some([x, y, w, h]) = last.and_then(|l| fonts.dash_link(&l, &made)) {
                     pg.items.push(pw_page::Item::Rect { x, y, w, h, stroke: None, fill: Some(made.run.color) });
                 }
@@ -1148,10 +1200,13 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
                 pg.items.push(pw_page::Item::Cell(fonts.cell(body, (gk::pt(n.x), gk::pt(n.y), size), size, &text, true)));
             }
         }
-        for (first, g, _) in &paras[on] {
+        for i in on {
+            let (first, g, _) = &paras[i];
             for r in g.ruby(*first, &geo).into_iter().filter(|r| here.contains(&r.line)) {
                 let size = gk::pt(r.size);
-                pg.items.push(pw_page::Item::Cell(fonts.cell(body, (gk::pt(r.x), gk::pt(r.y), size), size, r.text, false)));
+                let mut made = fonts.cell(body, (gk::pt(r.x), gk::pt(r.y), size), size, r.text, false);
+                made.run.color = gk::ink(doc, i);
+                pg.items.push(pw_page::Item::Cell(made));
             }
         }
         if !emit(Step::Page(pg)) {

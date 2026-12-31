@@ -17,6 +17,7 @@ pub mod fonts;
 pub mod genko;
 pub mod images;
 pub mod layout;
+mod look;
 pub mod markdown;
 pub mod math;
 pub mod typeset;

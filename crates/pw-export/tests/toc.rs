@@ -1,6 +1,8 @@
 //! Table of contents: saving and reading, page numbers, and export.
 
-use pw_export::{SaveOptions, flow, layout, load, save};
+#[cfg(windows)]
+use pw_export::layout;
+use pw_export::{SaveOptions, flow, load, save};
 use pw_model::{Block, BlockAttrs, BlockKind as K, Document, IdGen, Mode, Toc};
 
 fn doc(kinds: &[(K, &str)]) -> Document {

@@ -138,7 +138,7 @@ impl<'a> Face<'a> {
 }
 
 /// Color (sRGB).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Color(pub u8, pub u8, pub u8);
 
 impl Color {

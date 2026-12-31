@@ -79,6 +79,10 @@ pub struct AppManifest {
     /// Base fonts (only when specified).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fonts: Option<FontsRecord>,
+    /// The look (only when it is not standard). Read without fixing its form, so that a broken value does not
+    /// keep the document from opening.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub look: Option<serde_json::Value>,
     /// Embedded fonts (only those the user chose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded_fonts: Vec<EmbeddedRecord>,
@@ -545,6 +549,9 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     if doc.fonts != BaseFonts::default() {
         hash.update(format!("\n{:?}", doc.fonts).as_bytes());
     }
+    if let Some(l) = &doc.look {
+        hash.update(format!("\n{l:?}").as_bytes());
+    }
     // Names of the embedded fonts go into the css, and whether there is a license text goes into the package
     // document
     for l in fonts.iter().filter_map(|f| f.license.as_ref()) {
@@ -625,6 +632,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             heading: doc.fonts.heading.clone(),
             math: doc.fonts.math.clone(),
         }),
+        look: doc.look.as_ref().map(crate::look::record),
         protected_ids: doc
             .blocks()
             .iter()
@@ -740,6 +748,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     if let Some(f) = manifest.as_ref().and_then(|m| m.fonts.clone()) {
         doc.fonts = BaseFonts { body: f.body, heading: f.heading, math: f.math };
     }
+    doc.look = manifest.as_ref().and_then(|m| m.look.as_ref()).and_then(crate::look::read);
     doc.embed_fonts = fonts.into_iter().filter(|f| !f.paired).map(|f| f.family).collect();
     doc.body_text = manifest
         .as_ref()
@@ -862,7 +871,7 @@ fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
     };
     let base = BaseFonts {
         body: doc.fonts.body.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.body(t, &doc.fonts, 400)) }),
-        heading: doc.fonts.heading.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.heading(t, &doc.fonts)) }),
+        heading: doc.fonts.heading.clone().or_else(|| if fonts.is_empty() { None } else { inside(book.heading_of(t, doc, 700)) }),
         math: None,
     };
     // The reader chooses the character size, so do not write it. Only the line spacing ratio follows the
@@ -871,11 +880,14 @@ fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
     let line = (line * 100.0).round() / 100.0;
     let family = |f: &Option<String>| f.as_ref().map(|f| format!("{}, ", flow::css_family(f))).unwrap_or_default();
     let (body, heading) = (family(&base.body), family(&base.heading));
+    // When the look is set to use the font of the text for headings
+    let as_body = doc.fonts.heading.is_none() && doc.look.as_ref().is_some_and(|l| l.body_heading);
+    let (heading, heading_generic) = if as_body { (body.clone(), &t.output.css_serif) } else { (heading, &t.output.css_sans) };
     let mut s = faces;
     s.push_str(&format!(
         "body {{ font-family: {body}{}; line-height: {line}; }}\n\
 h1, h2, h3, h4, h5, h6 {{ font-family: {heading}{}; }}\n",
-        t.output.css_serif, t.output.css_sans
+        t.output.css_serif, heading_generic
     ));
     s.push_str("\
 li.pw-wrap { list-style: none; }\n\
@@ -890,6 +902,7 @@ aside p { margin: 0; }\n\
 .pw-break { break-before: page; page-break-before: always; }\n\
 body > .pw-break:first-child, body > :first-child > li.pw-break:first-child { break-before: auto; page-break-before: auto; }\n",
     );
+    s.push_str(&crate::look::css(doc));
     if let Some(m) = book.math(&doc.fonts).filter(|m| fonts.iter().any(|f| f.family == m.font.family)) {
         s.push_str(&format!("math {{ font-family: {}, math; }}\n", flow::css_family(&m.font.family)));
     }

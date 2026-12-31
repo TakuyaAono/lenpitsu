@@ -69,7 +69,7 @@ fn used_chars(doc: &Document, book: &FontBook) -> BTreeMap<String, BTreeSet<char
     };
     let t = Typeset::of_doc(doc);
     let body = families(book.body(t, &doc.fonts, 400), &doc.fonts.body);
-    let heading = families(book.heading(t, &doc.fonts), &doc.fonts.heading);
+    let heading = families(book.heading_of(t, doc, 700), &doc.fonts.heading);
     let mut add = |names: &[String], chars: &mut dyn Iterator<Item = char>| {
         let chars: Vec<char> = chars.collect();
         for n in names {
@@ -114,7 +114,7 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
     let mut names: BTreeSet<String> = doc.embed_fonts.iter().map(|n| canonical(book, n)).collect();
     // The alphanumeric font paired with "Automatic" is not listed, but embedded together
     let t = Typeset::of_doc(doc);
-    for f in [book.body(t, &doc.fonts, 400), book.heading(t, &doc.fonts)].into_iter().flatten() {
+    for f in [book.body(t, &doc.fonts, 400), book.heading_of(t, doc, 700)].into_iter().flatten() {
         if names.contains(&f.0.font.family) {
             names.insert(f.1.font.family.clone());
         }

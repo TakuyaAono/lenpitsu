@@ -165,7 +165,7 @@ fn group_ruby_is_centered() {
     let para = Paragraph {
         id: None,
         text: text.into(),
-        spans: vec![], ruby: vec![Ruby { base: 0..6, text: "れんぴつ".into() }],
+        spans: vec![], ruby: vec![Ruby { base: 0..6, text: "れんぴつ".into(), tag: 0 }],
         objects: vec![],
         marker: None,
         style: style(),
@@ -205,7 +205,7 @@ fn long_words_and_readings_are_split() {
     let lines = layout_paragraph(&fonts, &plain("あいうえおかきくword"), 100.0, &Options::default());
     assert_eq!(lines[1].text, "word");
     let mut p = plain("東西南北春夏秋冬の話");
-    p.ruby = vec![Ruby { base: 0..24, text: "とうざいなんぼくしゅんかしゅうとう".into() }];
+    p.ruby = vec![Ruby { base: 0..24, text: "とうざいなんぼくしゅんかしゅうとう".into(), tag: 0 }];
     let lines = layout_paragraph(&fonts, &p, 50.0, &Options::default());
     assert!(lines.iter().all(|l| l.width <= 50.1), "{lines:?}");
     assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), p.text);
@@ -218,7 +218,7 @@ fn styles_inside_a_ruby_base() {
     let Ok(data) = std::fs::read("C:/Windows/Fonts/consola.ttf") else { return may_skip("consola.ttf") };
     let other = fonts.add(Font::new(Arc::new(data), 0).unwrap());
     let mut p = plain("漢字X");
-    p.ruby = vec![Ruby { base: 0..7, text: "かんじえっくす".into() }];
+    p.ruby = vec![Ruby { base: 0..7, text: "かんじえっくす".into(), tag: 0 }];
     let st = TextStyle { cjk_font: other, latin_font: other, size: 10.0 };
     p.spans = vec![Span { range: 6..7, style: st, shift: 0.0, tag: 3, note: None }];
     let lines = layout_paragraph(&fonts, &p, 100.0, &Options::default());
@@ -233,7 +233,7 @@ fn every_character_has_a_place() {
     let mut p = plain("夏休みの本「図鑑」は word と、漢字。");
     p.id = Some("p".into());
     let at = p.text.find("漢字").unwrap();
-    p.ruby = vec![yokogumi::Ruby { base: at..at + 6, text: "かんじ".into() }];
+    p.ruby = vec![yokogumi::Ruby { base: at..at + 6, text: "かんじ".into(), tag: 0 }];
     let page = yokogumi::PageSpec { width: 140.0, height: 300.0, margin_top: 10.0, margin_bottom: 10.0, margin_left: 20.0, margin_right: 20.0 };
     let pages = yokogumi::layout(&fonts, std::slice::from_ref(&p), &page, &Options::default());
     let spots = &pages[0].spots;
@@ -305,7 +305,7 @@ fn shaped_text_is_reused_without_changes() {
         for (i, w) in words.iter().chain(&words).enumerate() {
             let mut st = style();
             st.text.size = size;
-            let ruby = if i % 2 == 0 { vec![Ruby { base: 0..6, text: "わがはい".into() }] } else { vec![] };
+            let ruby = if i % 2 == 0 { vec![Ruby { base: 0..6, text: "わがはい".into(), tag: 0 }] } else { vec![] };
             let ruby = if w.starts_with("吾輩") { ruby } else { vec![] };
             let para = Paragraph { id: None, text: w.repeat(3), spans: vec![], ruby, objects: vec![], marker: None, style: st };
             let once = |f: &FontSet| layout_paragraph(f, &para, 120.0, &Options::default());

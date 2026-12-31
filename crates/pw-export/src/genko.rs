@@ -388,6 +388,17 @@ pub fn cell_origin(geo: &Geometry, line: u32, c: &GridCell) -> (f64, f64) {
     (x, if c.place == SlotPosition::Shared { y + geo.cell_mm * 0.35 } else { y })
 }
 
+/// The color of the text of paragraph `i` (from the look; only headings have one).
+pub fn ink(doc: &Document, i: usize) -> pw_page::Color {
+    match (&doc.look, doc.blocks()[i].kind()) {
+        (Some(l), pw_model::BlockKind::Heading(level)) => {
+            let [r, g, b] = l.color(level);
+            pw_page::Color(r, g, b)
+        }
+        _ => pw_page::Color::BLACK,
+    }
+}
+
 /// Fonts used for the characters of manuscript paper, and glyphs to put in cells.
 pub struct GridFonts {
     reg: Registry,

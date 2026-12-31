@@ -305,6 +305,8 @@ fn footnotes(notes: &[&str]) -> String {
 
 /// A table. Column widths are equal.
 fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, refs: &mut Refs<'a>, page: &str) {
+    let colors = doc.look.as_ref().map(|l| l.colors.clone()).unwrap_or_default();
+    let [line, ground] = [colors.line, colors.ground].map(|c| crate::look::hex(c).to_uppercase());
     let grid = Grid::of(blocks);
     let numeric = grid.numeric_cols(blocks);
     let p = doc.page_setup();
@@ -312,7 +314,7 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, refs: &mut Ref
     let col = measure / i32::from(grid.cols.max(1));
     s.push_str("<w:tbl><w:tblPr><w:tblW w:w=\"5000\" w:type=\"pct\"/><w:tblBorders>");
     for side in ["top", "left", "bottom", "right", "insideH", "insideV"] {
-        let _ = write!(s, "<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"8A867C\"/>");
+        let _ = write!(s, "<w:{side} w:val=\"single\" w:sz=\"4\" w:space=\"0\" w:color=\"{line}\"/>");
     }
     s.push_str("</w:tblBorders><w:tblLayout w:type=\"fixed\"/></w:tblPr><w:tblGrid>");
     for _ in 0..grid.cols {
@@ -349,7 +351,7 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, refs: &mut Ref
             }
             s.push_str(merge);
             if header {
-                s.push_str("<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"F0EEE8\"/>");
+                let _ = write!(s, "<w:shd w:val=\"clear\" w:color=\"auto\" w:fill=\"{ground}\"/>");
             }
             s.push_str("</w:tcPr>");
             for b in c.map_or(&[][..], |c| &blocks[c.blocks.clone()]) {
@@ -357,8 +359,10 @@ fn table<'a>(s: &mut String, blocks: &'a [Block], doc: &Document, refs: &mut Ref
                 // A page break before a table is put on its first paragraph
                 let page = if std::ptr::eq(b, &blocks[0]) { page } else { "" };
                 let right = if cols == 1 && numeric[usize::from(at)] { "<w:jc w:val=\"right\"/>" } else { "" };
-                if !page.is_empty() || !right.is_empty() {
-                    let _ = write!(s, "<w:pPr>{page}{right}</w:pPr>");
+                // The space between "standard" paragraphs does not apply inside cells
+                let gap = if doc.look.is_some() && doc.mode == Mode::Yokogaki { NO_GAP } else { "" };
+                if !page.is_empty() || !right.is_empty() || !gap.is_empty() {
+                    let _ = write!(s, "<w:pPr>{page}{gap}{right}</w:pPr>");
                 }
                 inline(s, b, refs, header, half_points(doc, b.kind()));
                 s.push_str("</w:p>");
@@ -443,16 +447,32 @@ fn section(doc: &Document) -> String {
     s
 }
 
+/// Leaves no space after the paragraph.
+const NO_GAP: &str = "<w:spacing w:after=\"0\"/>";
+
 /// Size of headings (half points, when the body text is 10pt).
 const HEADINGS: [u32; 6] = [32, 26, 22, 22, 22, 22];
 
 /// Character size (half points).
 fn half_points(doc: &Document, kind: BlockKind) -> u32 {
     let v = match kind {
-        BlockKind::Heading(l) => HEADINGS[usize::from(l.clamp(1, 6)) - 1],
+        BlockKind::Heading(l) => match doc.look.as_ref().filter(|_| doc.mode == Mode::Yokogaki) {
+            Some(look) => (u32::from(look.head(l).size) + 2) / 5,
+            None => HEADINGS[usize::from(l.clamp(1, 6)) - 1],
+        },
         _ => 20,
     };
     (v * u32::from(doc.horizontal_text().unwrap_or_default().size) / 100).max(2)
+}
+
+/// The heading font. If the look is set to "Same as the text", that of the text.
+fn heading_font(doc: &Document, t: &Typeset) -> String {
+    let as_body = doc.look.as_ref().is_some_and(|l| l.body_heading);
+    fonts(match (&doc.fonts.heading, as_body) {
+        (Some(f), _) => f,
+        (None, true) => doc.fonts.body.as_deref().unwrap_or(&t.output.docx_serif),
+        (None, false) => &t.output.docx_sans,
+    })
 }
 
 fn styles(doc: &Document) -> String {
@@ -470,27 +490,47 @@ fn styles(doc: &Document) -> String {
     let spacing = doc.horizontal_text().map_or_else(String::new, |t| {
         format!("<w:pPr><w:spacing w:line=\"{}\" w:lineRule=\"atLeast\"/></w:pPr>", u32::from(t.pitch) * 2)
     });
+    // 0.1 of a character, in units of 1/20 point (the size of the text is in units of 0.1 point)
+    let tenths = |v: u16| u32::from(v) * u32::from(doc.horizontal_text().unwrap_or_default().size) / 5;
+    let gap = match doc.look.as_ref().filter(|_| doc.mode == Mode::Yokogaki) {
+        Some(l) => format!("<w:pPr><w:spacing w:after=\"{}\"/></w:pPr>", tenths(l.gap)),
+        None => String::new(),
+    };
     let mut s = format!(
         "{HEAD}<w:styles {W_NS}><w:docDefaults><w:rPrDefault><w:rPr>{}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/>\
 <w:lang w:val=\"{lang}\" w:eastAsia=\"{}\"/></w:rPr></w:rPrDefault><w:pPrDefault>{spacing}</w:pPrDefault></w:docDefaults>\
-<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/></w:style>",
+<w:style w:type=\"paragraph\" w:default=\"1\" w:styleId=\"Normal\"><w:name w:val=\"Normal\"/><w:qFormat/>{gap}</w:style>",
         fonts(doc.fonts.body.as_deref().unwrap_or(&t.output.docx_serif)),
         t.output.docx_east_asia
     );
+    let heading = heading_font(doc, t);
     for i in 0..HEADINGS.len() {
         let (l, size) = (i + 1, half_points(doc, BlockKind::Heading(i as u8 + 1)));
+        let (mut spacing, mut bold, mut color) = ("<w:spacing w:before=\"200\" w:after=\"100\"/>".to_string(), "<w:b/><w:bCs/>", String::new());
+        if let Some(look) = &doc.look {
+            let h = look.head(l as u8);
+            if doc.mode == Mode::Yokogaki {
+                spacing = format!("<w:spacing w:before=\"{}\" w:after=\"{}\"/>{}", tenths(h.before), tenths(h.after), if h.center { "<w:jc w:val=\"center\"/>" } else { "" });
+                bold = if h.bold { bold } else { "" };
+            }
+            let c = look.color(l as u8);
+            if c != [0; 3] {
+                color = format!("<w:color w:val=\"{}\"/>", crate::look::hex(c).to_uppercase());
+            }
+        }
         let _ = write!(
             s,
             "<w:style w:type=\"paragraph\" w:styleId=\"Heading{l}\"><w:name w:val=\"heading {l}\"/><w:basedOn w:val=\"Normal\"/>\
-<w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"100\"/>\
-<w:outlineLvl w:val=\"{i}\"/></w:pPr><w:rPr>{}<w:b/><w:bCs/><w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>",
-            fonts(doc.fonts.heading.as_deref().unwrap_or(&t.output.docx_sans))
+<w:next w:val=\"Normal\"/><w:qFormat/><w:pPr><w:keepNext/>{spacing}\
+<w:outlineLvl w:val=\"{i}\"/></w:pPr><w:rPr>{heading}{bold}{color}<w:sz w:val=\"{size}\"/><w:szCs w:val=\"{size}\"/></w:rPr></w:style>"
         );
     }
     let note = (size * 4 / 5).max(2);
+    let no_gap = if gap.is_empty() { "" } else { NO_GAP };
+    let flat = if gap.is_empty() { String::new() } else { format!("<w:pPr>{NO_GAP}</w:pPr>") };
     let _ = write!(
         s,
-        "<w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\"><w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>\
+        "<w:style w:type=\"paragraph\" w:styleId=\"FootnoteText\"><w:name w:val=\"footnote text\"/><w:basedOn w:val=\"Normal\"/>{flat}\
 <w:rPr><w:sz w:val=\"{note}\"/><w:szCs w:val=\"{note}\"/></w:rPr></w:style>\
 <w:style w:type=\"character\" w:styleId=\"FootnoteReference\"><w:name w:val=\"footnote reference\"/>\
 <w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>"
@@ -498,7 +538,6 @@ fn styles(doc: &Document) -> String {
     if doc.toc().is_some() {
         let p = doc.page_setup();
         let right = twip(p.width) - twip(p.left) - twip(p.right);
-        let heading = fonts(doc.fonts.heading.as_deref().unwrap_or(&t.output.docx_sans));
         let title = half_points(doc, BlockKind::Heading(2));
         let _ = write!(
             s,
@@ -510,7 +549,7 @@ fn styles(doc: &Document) -> String {
             let _ = write!(
                 s,
                 "<w:style w:type=\"paragraph\" w:styleId=\"TOC{l}\"><w:name w:val=\"toc {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
-<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{right}\"/></w:tabs><w:ind w:left=\"{}\"/></w:pPr>{bold}</w:style>",
+<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{right}\"/></w:tabs>{no_gap}<w:ind w:left=\"{}\"/></w:pPr>{bold}</w:style>",
                 (l - 1) * size * 12
             );
         }

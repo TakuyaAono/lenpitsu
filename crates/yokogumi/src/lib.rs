@@ -165,6 +165,9 @@ pub struct Ruby {
     /// Range of the base characters (byte range in the string of the paragraph).
     pub base: Range<usize>,
     pub text: String,
+    /// A mark for the caller. It goes as it is into [`GlyphRun::tag`] of the ruby (not [`Span::tag`] of the
+    /// base text).
+    pub tag: u32,
 }
 
 /// Something placed in a line (math and so on). Put one [`OBJECT`] (U+FFFC) at position `at` of the text.
@@ -282,7 +285,7 @@ pub struct GlyphRun {
     pub baseline: f32,
     /// How far it was raised from the baseline of the line ([`Span::shift`]).
     pub shift: f32,
-    /// [`Span::tag`] (0 outside the ranges and for ruby).
+    /// [`Span::tag`] (0 outside the range). For ruby, [`Ruby::tag`].
     pub tag: u32,
     pub glyphs: Vec<PlacedGlyph>,
 }
@@ -855,8 +858,8 @@ fn split_ruby(para: &Paragraph, units: &[Unit], measure: f32) -> Option<Paragrap
     let mut p = para.clone();
     let r = p.ruby[at].clone();
     let (b, t) = (r.base.start + half(&para.text[r.base.clone()]), half(&r.text));
-    p.ruby[at] = Ruby { base: r.base.start..b, text: r.text[..t].to_string() };
-    p.ruby.insert(at + 1, Ruby { base: b..r.base.end, text: r.text[t..].to_string() });
+    p.ruby[at] = Ruby { base: r.base.start..b, text: r.text[..t].to_string(), tag: r.tag };
+    p.ruby.insert(at + 1, Ruby { base: b..r.base.end, text: r.text[t..].to_string(), tag: r.tag });
     Some(p)
 }
 
