@@ -3,7 +3,7 @@
 #![cfg(windows)]
 
 use pw_export::layout::layout;
-use pw_model::{Document, IdGen, PageSetup, table_blocks};
+use pw_model::{BlockAttrs, BlockKind, BodyText, Document, GridSetup, IdGen, Mode, PageSetup, table_blocks};
 
 /// A table whose heading row is `head` lines high, with a long footnote in the next row. The bottom margin is
 /// `bottom` (in units of 0.1 mm).
@@ -39,6 +39,31 @@ fn tall_headers_with_long_notes() {
             assert_eq!((count("始"), count("本"), count("長")), (1, 200, 300), "字が落ちたり、2 回出たりしない: {head} {bottom}");
         }
     }
+}
+
+/// Even with the smallest paper and the largest text, the safeguard (the number of pages) does not stop the
+/// layout.
+#[test]
+fn many_pages_are_not_taken_for_a_loop() {
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let mut blocks = Vec::new();
+    let note = "i<footnote>iiiiiiiiiiiiiiiiiiii</footnote>";
+    let kinds = [BlockKind::Heading(1), BlockKind::ListItem { ordered: true, depth: 3 }, BlockKind::Paragraph];
+    for i in 0..600 {
+        let (t, marks) = pw_model::read_source(&[note.to_string(), "漢 ".repeat(20), "$$x$$".into(), String::new()][i % 4]);
+        let mut b = m.new_block(BlockAttrs::new(kinds[i % 3]), &t).with_marks(marks);
+        b.attrs.break_before = true;
+        blocks.push(b);
+    }
+    blocks.extend(table_blocks(&mut m, 1, &vec![vec!["i".repeat(9); 8]; 300], 8, true));
+    let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+    d.page = Some(PageSetup { width: 0, height: 0, ..d.page_setup() }.normalized());
+    d.body_text = Some(BodyText { size: 400, pitch: 1600 }.normalized());
+    let p = layout(&d, "T").unwrap();
+    assert!(p.pages.len() > 2000, "{}", p.pages.len());
+    d.mode = Mode::Genko;
+    d.grid = Some(GridSetup { chars: 0, lines: 0, ..Default::default() }.normalized());
+    assert!(layout(&d, "T").unwrap().pages.len() > 600);
 }
 
 /// Reading a random formula always finishes.
