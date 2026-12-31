@@ -1219,12 +1219,16 @@ fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         let rows = [["2025", "12"], ["2026", "31"]].map(|r| r.map(String::from).to_vec());
         blocks.splice(3..3, pw_model::table_blocks(&mut m, 1, &rows, 2, true));
         let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.meta.language = lang.into();
         doc.look = match name {
             "letter" | "novel" | "large" => Look::themed(name),
             "crimson" => Some(Look::default().with_colors(Colors::named(name).unwrap())),
             "standard" | "styles-body" => None,
             _ => Look::themed("report"),
         };
+        if name == "large" {
+            doc.body_text = Some(pw_model::BodyText { size: 140, pitch: 245 });
+        }
         if name == "styles-genko" {
             doc.mode = Mode::Genko;
         }
@@ -1251,14 +1255,16 @@ fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             "themes" | "small" => Some(ids::THEME),
             "colors" => Some(ids::COLORS),
             "styles" | "styles-body" | "styles-genko" => Some(ids::EDIT_STYLES),
-            "page" => Some(ids::VIEW_PAGE),
+            // The size of the text does not show in the writing view
+            "page" | "large" => Some(ids::VIEW_PAGE),
             _ => None,
         };
         if let Some(c) = command {
             h.state_mut().run(c, &ctx);
         }
-        for _ in 0..if name == "page" { 40 } else { 8 } {
-            std::thread::sleep(std::time::Duration::from_millis(if name == "page" { 50 } else { 1 }));
+        let page = matches!(name, "page" | "large");
+        for _ in 0..if page { 40 } else { 8 } {
+            std::thread::sleep(std::time::Duration::from_millis(if page { 50 } else { 1 }));
             h.run_steps(1);
         }
         save(&mut h, dir, &format!("{lang}-look-{name}{suffix}.png"));

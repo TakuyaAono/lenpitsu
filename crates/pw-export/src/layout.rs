@@ -908,6 +908,7 @@ fn toc_style(level: u8, body: &yk::ParaStyle, gothic: usize, gothic_p: usize) ->
 /// The paragraphs that lay out the title and the lines of the table of contents. So that the number of lines
 /// does not change with the digits of the numbers, space for 4 digits and the dotted line is left at the
 /// right, and each line is its own paragraph.
+#[allow(clippy::too_many_arguments)]
 fn toc_rows(doc: &Document, at: usize, toc: pw_model::Toc, comp: &mut Composer, body: &yk::ParaStyle, title: &yk::ParaStyle, (cjk_font, latin_font): (usize, usize), [title_tint, thick]: [Tint; 2], measure: f32) -> Vec<yk::Paragraph> {
     let lines = doc.toc_lines(toc.depth);
     if lines.is_empty() {

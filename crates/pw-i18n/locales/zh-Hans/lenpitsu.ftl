@@ -1670,6 +1670,6 @@ look-reset = 还原此样式
 look-reset-all = 全部还原
 # Sample in the list of themes (shown in the language of the document)
 look-sample-1 = 总结
-look-sample-2 = 　按种类统计了图书的数量。
+look-sample-2 = 　按种类统计了各类图书的数量。
 look-sample-3 = 图书数量
 look-sample-4 = 　图鉴有所增加。

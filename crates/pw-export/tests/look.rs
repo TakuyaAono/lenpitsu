@@ -1,7 +1,7 @@
 //! Puts the look (theme, colors, form of the headings) into pages, the reflowable version and docx.
 
 use pw_export::{SaveOptions, load, save};
-use pw_model::{Block, BlockAttrs, BlockKind, BodyText, Cell, Colors, Document, IdGen, Look, Mark, MarkKind, Mode};
+use pw_model::{Block, BlockAttrs, BlockKind, BodyText, Cell, Document, IdGen, Look, Mark, MarkKind, Mode};
 
 fn doc(look: Option<Look>) -> Document {
     let mut m = Document::with_id_gen(IdGen::fixed(1));
@@ -80,6 +80,7 @@ fn docx_styles() {
 #[cfg(windows)]
 mod pages {
     use super::*;
+    use pw_model::Colors;
     use pw_page::{Color, GlyphRun, Item};
 
     fn runs(d: &Document) -> Vec<GlyphRun> {
