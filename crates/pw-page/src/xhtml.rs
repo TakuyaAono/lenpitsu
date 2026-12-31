@@ -123,6 +123,7 @@ fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
             text: c.text,
             letter_spacing: px(d),
             width: px(c.adv + d * c.count as f32),
+            line: run.line.map(|l| fx::Line { para: l.para, index: l.index, baseline: px(l.baseline), part: l.part }),
         }));
     }
 }

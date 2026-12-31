@@ -296,6 +296,8 @@ pub struct Page {
     pub width: f32,
     pub height: f32,
     pub runs: Vec<GlyphRun>,
+    /// The range of `runs` for each line.
+    pub lines: Vec<LineAt>,
     /// Frames of table cells (drawn below the characters).
     pub cells: Vec<CellBox>,
     /// Things in lines.
@@ -306,6 +308,30 @@ pub struct Page {
     pub spots: Vec<Spot>,
     /// The separator line above the footnotes (left end x, y, length).
     pub note_rule: Option<(f32, f32, f32)>,
+}
+
+impl Page {
+    /// Adds a line. `first`: whether it is the first line on this page of the paragraph (a list bullet and
+    /// the like counts as one of its own).
+    fn push_line(&mut self, line: PlacedLine, first: bool) {
+        let at = self.runs.len();
+        self.runs.extend(line.runs);
+        let para = self.lines.last().map_or(0, |l| l.para + usize::from(first));
+        self.lines.push(LineAt { runs: at..self.runs.len(), para, baseline: line.baseline, objects: line.objects.iter().map(|o| o.1).collect() });
+    }
+}
+
+/// One line on a page.
+#[derive(Debug, Clone, PartialEq)]
+pub struct LineAt {
+    /// The range of [`Page::runs`].
+    pub runs: std::ops::Range<usize>,
+    /// The number of the paragraph within the page (lines of the same paragraph have the same number).
+    pub para: usize,
+    /// The y of the baseline (before superscripts and subscripts are moved).
+    pub baseline: f32,
+    /// The left edges of inline objects.
+    pub objects: Vec<f32>,
 }
 
 /// The place of one character on the page (for finding the character at a point pressed on screen).
@@ -1251,17 +1277,17 @@ fn set_line(
         if u.first == Class::Space {
             let w = spaces.iter().find(|sp| sp.0 == k).map(|sp| sp.1).unwrap_or(u.width);
             // Place spaces as glyphs too (so that words do not run together on text extraction)
-            push_glyphs(&mut line.runs, u, &u.glyphs, x);
+            push_glyphs(&mut line, u, &u.glyphs, x);
             x += w;
         } else if let Some(oi) = u.object {
             line.objects.push((oi, x));
             x += u.width;
         } else {
-            push_glyphs(&mut line.runs, u, &u.glyphs, x + u.glyph_shift);
+            push_glyphs(&mut line, u, &u.glyphs, x + u.glyph_shift);
             for (at, b) in &u.base {
                 match b.object {
                     Some(oi) => line.objects.push((oi, x + at)),
-                    None => push_glyphs(&mut line.runs, b, &b.glyphs, x + at + b.glyph_shift),
+                    None => push_glyphs(&mut line, b, &b.glyphs, x + at + b.glyph_shift),
                 }
             }
             if let Some(r) = &u.ruby {
@@ -1306,22 +1332,25 @@ fn push_stops(stops: &mut Vec<Stop>, u: &Unit, x: f32) {
 
 /// Adds glyphs of the text to the line. `baseline` is a provisional value (0 = text, -1 = ruby), replaced
 /// when placed on the page.
-fn push_glyphs(runs: &mut Vec<GlyphRun>, u: &Unit, glyphs: &[ShapedGlyph], x: f32) {
+fn push_glyphs(line: &mut Line, u: &Unit, glyphs: &[ShapedGlyph], x: f32) {
     if glyphs.is_empty() {
         return;
     }
     let placed = place(glyphs, x);
-    match runs.last_mut() {
+    // Split where it crosses an inline object
+    let object = line.objects.last().map_or(f32::MIN, |o| o.1);
+    match line.runs.last_mut() {
         Some(r)
             if r.font == u.font
                 && (r.size - u.em).abs() < 0.001
                 && r.baseline == 0.0
                 && r.shift == u.shift
-                && r.tag == u.tag =>
+                && r.tag == u.tag
+                && r.glyphs.last().is_some_and(|g| g.x >= object) =>
         {
             r.glyphs.extend(placed);
         }
-        _ => runs.push(GlyphRun { font: u.font, size: u.em, baseline: 0.0, shift: u.shift, tag: u.tag, glyphs: placed }),
+        _ => line.runs.push(GlyphRun { font: u.font, size: u.em, baseline: 0.0, shift: u.shift, tag: u.tag, glyphs: placed }),
     }
 }
 
@@ -1603,12 +1632,12 @@ pub fn layout_notes_each(fonts: &FontSet, flow: &[Flow], notes: &Notes, page: &P
                 let mp = Paragraph { text: m.clone(), spans: Vec::new(), ruby: Vec::new(), objects: vec![], marker: None, id: None, style: st.clone() };
                 let ml = layout_paragraph(fonts, &mp, f32::MAX / 4.0, opts);
                 let mx = x0 - ml[0].width - st.text.size * 0.5;
-                pg.runs.extend(place_line(fonts, &ml[0], st, opts, mx, y, at_top).runs);
+                pg.push_line(place_line(fonts, &ml[0], st, opts, mx, y, at_top), true);
             }
             push_objects(pg, p, &placed.objects);
             push_spots(pg, p, line, x0, y, placed.height);
-            pg.runs.extend(placed.runs);
             y += placed.height;
+            pg.push_line(placed, li == 0);
             at_top = false;
         }
         y += st.space_after;

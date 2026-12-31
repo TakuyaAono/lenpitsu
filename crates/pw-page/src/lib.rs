@@ -179,7 +179,24 @@ pub struct GlyphRun {
     pub bold: bool,
     /// Draw slanted (for Japanese text without an italic face).
     pub italic: bool,
+    /// The line it is on (the fixed-layout XHTML merges each paragraph into one element). `None` for ruby and
+    /// formulas.
+    pub line: Option<LineAt>,
     pub glyphs: Vec<Glyph>,
+}
+
+/// A line within a paragraph.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LineAt {
+    /// The number of the paragraph within the page.
+    pub para: usize,
+    /// The number of the line within the page.
+    pub index: usize,
+    /// The y of the baseline of the line (before superscripts and subscripts are moved).
+    pub baseline: f32,
+    /// Whether it comes after a formula or something similar within the line (the number of objects to its
+    /// left).
+    pub part: usize,
 }
 
 /// One vertical character (or one group of tate-chu-yoko) placed in a manuscript paper cell.
@@ -471,7 +488,7 @@ fn place_cell(font_id: usize, square: (f32, f32, f32), font_size: f32, (text, tc
         text: text.to_string(),
         tcy,
         stand_in: false,
-        run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, bold: false, italic: false, glyphs },
+        run: GlyphRun { font: font_id, size: font_size, color: Color::BLACK, baseline, hscale, bold: false, italic: false, line: None, glyphs },
     }
 }
 

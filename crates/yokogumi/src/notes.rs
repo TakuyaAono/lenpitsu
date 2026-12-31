@@ -145,6 +145,7 @@ impl<'a> Foot<'a> {
         let mut y = bottom - self.height_of(on.iter().copied()) + self.notes.gap.0;
         pg.note_rule = Some((self.page.margin_left, y, self.page.measure() / 3.0));
         y += self.notes.gap.1;
+        let mut prev = None;
         for (n, l) in on {
             let p = &self.notes.paragraphs[n];
             let st = &p.style;
@@ -153,10 +154,11 @@ impl<'a> Foot<'a> {
                 let mp = Paragraph { text: m.clone(), spans: vec![], ruby: vec![], objects: vec![], marker: None, id: None, style: st.clone() };
                 for ml in layout_paragraph(self.fonts, &mp, f32::MAX / 4.0, self.opts).iter().take(1) {
                     let mx = x - ml.width - st.text.size * 0.5;
-                    pg.runs.extend(place_line(self.fonts, ml, st, self.opts, mx, y, false).runs);
+                    pg.push_line(place_line(self.fonts, ml, st, self.opts, mx, y, false), true);
                 }
             }
-            pg.runs.extend(place_line(self.fonts, &self.lines(n)[l], st, self.opts, x, y, false).runs);
+            pg.push_line(place_line(self.fonts, &self.lines(n)[l], st, self.opts, x, y, false), prev != Some(n));
+            prev = Some(n);
             y += st.line_height;
         }
     }

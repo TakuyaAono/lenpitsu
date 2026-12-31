@@ -84,6 +84,24 @@ pub struct Text {
     /// Total advance (px, including letter spacing). If known, the run is merged into one element with the
     /// next run on the same line. 0 means do not merge.
     pub width: f64,
+    /// The line within a paragraph. When known, a paragraph becomes one element and the text inside each line
+    /// flows continuously. Even if the reader has a different font, no gaps or overlaps appear inside lines
+    /// (line breaks and line spacing do not change).
+    pub line: Option<Line>,
+}
+
+/// The line a run is on.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Line {
+    /// The number of the paragraph within the page.
+    pub para: usize,
+    /// The number of the line within the page.
+    pub index: usize,
+    /// The y of the baseline of the line (before superscripts and subscripts are moved).
+    pub baseline: f64,
+    /// The number of objects in between (formulas and so on) within the line. Where it changes, the text does
+    /// not flow on; its place is set.
+    pub part: usize,
 }
 
 /// One vertical character (or one tate-chu-yoko group) placed in a cell. `x`, `y` are the top left of the
@@ -177,12 +195,52 @@ pub fn num(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.to_string() }
 }
 
-fn font_style(f: &FontRef) -> String {
+fn family(f: &FontRef) -> String {
     let mut s = format!("font-family:'{}'", f.family.replace('\'', ""));
     if let Some(g) = &f.generic {
         let _ = write!(s, ",{g}");
     }
     s.push(';');
+    s
+}
+
+/// The look that differs for only part of a line (only what differs from `base` is written).
+fn span_style(g: &Seg, b: &Seg) -> String {
+    let (t, base, sp, base_sp) = (g.t, b.t, g.spacing, b.spacing);
+    let (f, b) = (&t.font, &base.font);
+    let weight = |f: &FontRef| if f.synthetic_bold { 700 } else { f.weight };
+    let synth = |f: &FontRef| f.synthetic_bold || f.italic;
+    let mut s = String::new();
+    if family(f) != family(b) {
+        s.push_str(&family(f));
+    }
+    if weight(f) != weight(b) {
+        let _ = write!(s, "font-weight:{};", weight(f));
+    }
+    if f.italic != b.italic {
+        let _ = write!(s, "font-style:{};", if f.italic { "italic" } else { "normal" });
+    }
+    if synth(f) != synth(b) {
+        let _ = write!(s, "font-synthesis:{};", if synth(f) { "weight style" } else { "none" });
+    }
+    if (t.size - base.size).abs() >= 0.005 {
+        let _ = write!(s, "font-size:{}px;", num(t.size));
+    }
+    if (raise(t) - raise(base)).abs() >= 0.005 {
+        let _ = write!(s, "vertical-align:{}px;", num(raise(t) - raise(base)));
+    }
+    if t.color != base.color {
+        let _ = write!(s, "color:{};", t.color);
+    }
+    if (sp - base_sp).abs() >= 0.005 {
+        let _ = write!(s, "letter-spacing:{}px;", num(sp));
+    }
+    s.pop();
+    s
+}
+
+fn font_style(f: &FontRef) -> String {
+    let mut s = family(f);
     if f.synthetic_bold {
         s.push_str("font-weight:700;");
     } else if f.weight != 400 {
@@ -267,6 +325,25 @@ pub fn page_xhtml(page: &Page, opts: &PageOptions) -> String {
         let item = &page.items[i];
         i += 1;
         match item {
+            Item::Text(t) if t.line.is_some() => {
+                // Collect the runs of the same paragraph. Ruby and other things in between go after the
+                // paragraph
+                let para = |t: &Text| t.line.map(|l| l.para);
+                let (mut own, mut rest) = (vec![t], Vec::new());
+                while let Some(n) = page.items.get(i) {
+                    match n {
+                        Item::Text(n) if para(n) == para(t) => own.push(n),
+                        Item::Text(n) if n.line.is_none() => rest.push(n),
+                        Item::Path(_) => {}
+                        _ => break,
+                    }
+                    i += 1;
+                }
+                write_paragraph(&mut s, &own);
+                for r in rest.chunk_by(|a, b| can_merge(a, b)) {
+                    write_text_run(&mut s, r);
+                }
+            }
             Item::Text(t) => {
                 // Merge runs that continue on the same line into one element (so that search, selection and
                 // reading aloud do not break the line)
@@ -330,7 +407,7 @@ pub fn page_xhtml(page: &Page, opts: &PageOptions) -> String {
 }
 
 fn can_merge(a: &Text, b: &Text) -> bool {
-    if a.width <= 0.0 || a.font != b.font || a.color != b.color {
+    if a.line.is_some() || b.line.is_some() || a.width <= 0.0 || a.font != b.font || a.color != b.color {
         return false;
     }
     if (a.size - b.size).abs() > 0.01 || (a.baseline - b.baseline).abs() > 0.01 {
@@ -340,58 +417,151 @@ fn can_merge(a: &Text, b: &Text) -> bool {
     gap > -0.5 * a.size && gap < 1.5 * a.size
 }
 
-/// Writes merged runs. The space after each character (letter spacing plus the gap to the next run) is
-/// expressed with `letter-spacing`.
-fn write_text_run(s: &mut String, run: &[&Text]) {
-    let t0 = run[0];
-    let mut chars: Vec<(char, f64)> = Vec::new();
+/// A sequence of characters with the same look and the same space after them (letter spacing plus the gap to
+/// the next run).
+struct Seg<'a> {
+    t: &'a Text,
+    spacing: f64,
+    text: String,
+}
+
+impl Seg<'_> {
+    fn like(&self, o: &Seg) -> bool {
+        let (a, b) = (self.t, o.t);
+        a.font == b.font && a.color == b.color && (a.size - b.size).abs() < 0.005 && (raise(a) - raise(b)).abs() < 0.005 && (self.spacing - o.spacing).abs() < 0.005
+    }
+}
+
+/// How much to raise from the baseline of the line.
+fn raise(t: &Text) -> f64 {
+    t.line.map_or(0.0, |l| l.baseline - t.baseline)
+}
+
+/// Splits runs that flow continuously into sequences with the same look.
+fn segments<'a>(run: &[&'a Text]) -> Vec<Seg<'a>> {
+    let mut segs: Vec<Seg> = Vec::new();
     for (k, t) in run.iter().enumerate() {
         let gap = run.get(k + 1).map(|n| n.x - (t.x + t.width)).unwrap_or(0.0);
         let n = t.text.chars().count();
         for (ci, c) in t.text.chars().enumerate() {
-            let extra = if ci + 1 == n { gap } else { 0.0 };
-            chars.push((c, t.letter_spacing + extra));
+            let one = Seg { t, spacing: t.letter_spacing + if ci + 1 == n { gap } else { 0.0 }, text: c.to_string() };
+            match segs.last_mut() {
+                Some(l) if l.like(&one) => l.text.push(c),
+                _ => segs.push(one),
+            }
         }
     }
-    // The most common letter spacing goes on the merged element as a whole. Only lines without any text
-    // placed directly looked shifted down on Kindle (2026-12-31)
-    let same = |a: f64, b: f64| (a - b).abs() < 0.005;
-    let count = |sp: f64| chars.iter().filter(|c| same(c.1, sp)).count();
-    let mut base = chars.first().map_or(0.0, |c| c.1);
-    let mut most = count(base);
-    let mut last = base;
-    for &(_, sp) in &chars {
-        if !same(sp, last) && !same(sp, base) && count(sp) > most {
-            (base, most) = (sp, count(sp));
+    segs
+}
+
+/// The most common look. Goes on the merged element as a whole.
+fn common<'s, 'a>(segs: &[&'s Seg<'a>]) -> &'s Seg<'a> {
+    let mut best = (segs[0], 0);
+    for (i, a) in segs.iter().enumerate() {
+        if segs[..i].iter().any(|b| b.like(a)) {
+            continue;
         }
-        last = sp;
+        let n: usize = segs.iter().filter(|b| b.like(a)).map(|b| b.text.chars().count()).sum();
+        if n > best.1 {
+            best = (a, n);
+        }
     }
-    let spacing = if same(base, 0.0) { String::new() } else { format!("letter-spacing:{}px;", num(base)) };
-    let _ = write!(
-        s,
-        "<div class=\"t\" style=\"left:{}px;top:{}px;font-size:{}px;{}{spacing}color:{}\"><span class=\"b\"></span>",
-        num(t0.x),
-        num(t0.baseline - 2.0 * t0.size),
-        num(t0.size),
-        escape(&font_style(&t0.font)),
-        escape(&t0.color),
-    );
-    let mut k = 0;
-    while k < chars.len() {
-        let sp = chars[k].1;
-        let mut e = k + 1;
-        while e < chars.len() && (chars[e].1 - sp).abs() < 0.005 {
-            e += 1;
-        }
-        let text: String = chars[k..e].iter().map(|c| c.0).collect();
-        if same(sp, base) {
-            s.push_str(&escape(&text));
+    best.0
+}
+
+/// The look of the whole.
+fn base_style(b: &Seg) -> String {
+    let spacing = if b.spacing.abs() < 0.005 { String::new() } else { format!("letter-spacing:{}px;", num(b.spacing)) };
+    format!("font-size:{}px;{}{spacing}color:{}", num(b.t.size), escape(&font_style(&b.t.font)), escape(&b.t.color))
+}
+
+/// The strut that sets the baseline. Its height is written in px. With em, text shifts up on readers that
+/// shrink the text (Kindle).
+fn strut(size: f64) -> String {
+    format!("<span class=\"b\" style=\"height:{}px\"></span>", num(2.0 * size))
+}
+
+fn write_segments(s: &mut String, segs: &[Seg], base: &Seg) {
+    for g in segs {
+        let style = span_style(g, base);
+        if style.is_empty() {
+            s.push_str(&escape(&g.text));
         } else {
-            let _ = write!(s, "<span style=\"letter-spacing:{}px\">{}</span>", num(sp), escape(&text));
+            let _ = write!(s, "<span style=\"{}\">{}</span>", escape(&style), escape(&g.text));
         }
-        k = e;
     }
+}
+
+/// Writes merged runs.
+fn write_text_run(s: &mut String, run: &[&Text]) {
+    let segs = segments(run);
+    if segs.is_empty() {
+        return;
+    }
+    let base = common(&segs.iter().collect::<Vec<_>>());
+    let t = base.t;
+    let _ = write!(s, "<div class=\"t\" style=\"left:{}px;top:{}px;{}\">{}", num(run[0].x), num(t.baseline - 2.0 * t.size), base_style(base), strut(t.size));
+    write_segments(s, &segs, base);
     s.push_str("</div>\n");
+}
+
+/// Writes a paragraph as one element. Each line is a box with a fixed height, and the text inside flows
+/// continuously. Only where a formula or something similar is in the middle of a line is the place of the
+/// text after it set.
+fn write_paragraph(s: &mut String, texts: &[&Text]) {
+    // For each line, the groups that can flow continuously
+    struct Row<'a> {
+        baseline: f64,
+        x: f64,
+        parts: Vec<(f64, Vec<Seg<'a>>)>,
+    }
+    let line = |t: &Text| t.line.map_or((0, t.baseline), |l| (l.index, l.baseline));
+    let rows: Vec<Row> = texts
+        .chunk_by(|a, b| line(a).0 == line(b).0)
+        .map(|r| {
+            // Where punctuation follows punctuation, the text goes back only by the space inside the
+            // character width. Where there is a large gap, there is a formula or something similar
+            let flows = |a: &&Text, b: &&Text| {
+                let gap = b.x - (a.x + a.width);
+                let em = a.size.max(b.size);
+                a.line.map(|l| l.part) == b.line.map(|l| l.part) && a.width > 0.0 && gap > -1.1 * em && gap < 0.75 * em
+            };
+            let parts = r.chunk_by(flows).map(|p| (p[0].x, segments(p))).filter(|p| !p.1.is_empty()).collect();
+            Row { baseline: line(r[0]).1, x: r[0].x, parts }
+        })
+        .filter(|r: &Row| !r.parts.is_empty())
+        .collect();
+    let all: Vec<&Seg> = rows.iter().flat_map(|r| &r.parts).flat_map(|p| &p.1).collect();
+    if all.is_empty() {
+        return;
+    }
+    let base = common(&all);
+    let size = base.t.size;
+    let (x0, y0) = (rows[0].x, rows[0].baseline);
+    let _ = write!(s, "<p class=\"t\" style=\"left:{}px;top:{}px;{}\">", num(x0), num(y0 - 2.0 * size), base_style(base));
+    for (i, r) in rows.iter().enumerate() {
+        // The height of a line reaches to the baseline of the next line. It is the difference of rounded
+        // values, so that errors do not add up
+        let y = |r: &Row| (r.baseline * 100.0).round() / 100.0;
+        let height = rows.get(i + 1).map(|n| format!("height:{}px", num(y(n) - y(r))));
+        let indent = ((r.x - x0).abs() >= 0.005).then(|| format!("margin-left:{}px", num(r.x - x0)));
+        let style = [indent, height].into_iter().flatten().collect::<Vec<_>>().join(";");
+        s.push_str(if style.is_empty() { "<span class=\"n\"" } else { "<span class=\"n\" style=\"" });
+        s.push_str(&style);
+        s.push_str(if style.is_empty() { ">" } else { "\">" });
+        for (k, (x, segs)) in r.parts.iter().enumerate() {
+            if k > 0 {
+                let _ = write!(s, "<span class=\"a\" style=\"left:{}px;top:{}px\">", num(x - x0), num(y(r) - y(&rows[0])));
+            }
+            s.push_str(&strut(size));
+            write_segments(s, segs, base);
+            if k > 0 {
+                s.push_str("</span>");
+            }
+        }
+        s.push_str("</span>");
+    }
+    s.push_str("</p>\n");
 }
 
 /// CSS shared by all pages (including the `@font-face` declarations). A [`FontFace`] with an empty `src` is
@@ -421,10 +591,12 @@ pub fn page_css(fonts: &[FontFace]) -> String {
 body { position: relative; overflow: hidden; background: #ffffff; }
 .pg { position: absolute; left: 0; top: 0; width: 100%; height: 100%; }
 .g { position: absolute; left: 0; top: 0; }
-.t { position: absolute; white-space: pre; line-height: 0; margin: 0; padding: 0;
+.t { position: absolute; text-indent: 0; text-align: left; white-space: pre; line-height: 0; margin: 0; padding: 0;
      font-kerning: none; font-variant-ligatures: none; font-synthesis: none; letter-spacing: 0;
      text-spacing-trim: space-all; text-autospace: no-autospace; }
-.t > .b { display: inline-block; width: 0; height: 2em; vertical-align: baseline; }
+.n { display: block; }
+.a { position: absolute; display: block; }
+.b { display: inline-block; width: 0; vertical-align: baseline; }
 .v { position: absolute; writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; -webkit-writing-mode: vertical-rl;
      text-orientation: upright; -epub-text-orientation: upright; -webkit-text-orientation: upright; text-align: center; white-space: pre; margin: 0; padding: 0;
      font-kerning: none; font-synthesis: none; overflow: visible;
