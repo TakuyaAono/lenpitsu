@@ -85,6 +85,7 @@ schemars = "1.2.3"
 # pw-mcp: regular expressions of search (MIT OR Apache-2.0)
 regex = "1.13.2"
 pw-mcp = { path = "crates/pw-mcp" }
+mcp-connect = { path = "crates/mcp-connect", version = "0.1.0" }
 ja-diff = { path = "crates/ja-diff", version = "0.1.0" }
 # Property tests (MIT OR Apache-2.0)
 proptest = "1.12.0"

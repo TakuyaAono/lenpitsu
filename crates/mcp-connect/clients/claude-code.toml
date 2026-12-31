@@ -1,7 +1,7 @@
 # Claude Code (Anthropic)
-# Claude Code rewrites its settings file while it runs, so leave it to the claude mcp command instead of
-# writing directly. Only definitions embedded in Lenpitsu may use [cli] (definition files placed by the user
-# never run commands).
+# Claude Code rewrites its settings file while it runs, so it is not written directly but left to the claude
+# mcp command. Only the definitions embedded in this crate can use [cli] (definition files added by users do
+# not run commands).
 name = "Claude Code"
 order = 20
 training = "claude"

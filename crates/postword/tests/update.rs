@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use egui::{Event, Key};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use postword::clients::{Panel, Status, def};
+use postword::clients::{Panel, Status, built_in};
 use postword::fetch::FetchError;
 use postword::settings::Settings;
 use postword::update::{DAY, GUARD_MARK, LIST};
@@ -88,7 +88,7 @@ fn window(s: Start) -> Test {
     app.set_settings_path(s.settings);
     let claude = s.claude;
     let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
-    app.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+    app.set_clients(Panel::sample_from(move || built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
     let (a, r, o) = (asked.clone(), reply.clone(), opened.clone());
     let get = move |url: &str, sink: &mut dyn FnMut(&[u8]) -> bool| {
         a.lock().unwrap().push(url.to_string());

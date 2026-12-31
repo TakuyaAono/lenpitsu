@@ -7,13 +7,14 @@
 //! registered. While a client is running the relay, that exe cannot be replaced and builds fail, so pass a
 //! copy of the relay in another folder when trying things out.
 
-use postword::clients::{self, def};
+use postword::clients;
 
 fn main() -> std::process::ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let relay = args.get(2).map(std::path::PathBuf::from).or_else(clients::relay_path).expect("中継の場所");
     println!("中継: {}", relay.display());
-    let (defs, errors) = def::load(def::user_dir().as_deref());
+    let app = clients::app(Some(relay));
+    let (defs, errors) = app.definitions();
     for (file, e) in errors {
         eprintln!("{file}: {e}");
     }
@@ -21,13 +22,13 @@ fn main() -> std::process::ExitCode {
     for d in defs.iter().filter(|d| args.first().is_none_or(|a| *a == d.id)) {
         found = true;
         let r = match args.get(1).map(String::as_str) {
-            Some("add") => clients::register(d, &relay),
-            Some("remove") => clients::unregister(d, &relay),
+            Some("add") => app.connect(d),
+            Some("remove") => app.disconnect(d),
             _ => Ok(()),
         };
         ok &= r.is_ok();
-        println!("{}: {r:?} → {:?}", d.id, clients::status(d, &relay));
-        for p in d.config_files(&def::system_env) {
+        println!("{}: {r:?} → {:?}", d.id, app.status(d));
+        for p in d.config_files(&clients::system_env) {
             println!("    {}", p.display());
         }
     }

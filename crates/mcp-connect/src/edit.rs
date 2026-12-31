@@ -5,40 +5,43 @@ use std::path::{Path, PathBuf};
 
 use jsonc_parser::ParseOptions;
 use jsonc_parser::cst::{CstInputValue, CstObject, CstRootNode};
-use pw_i18n::t;
 use serde_json::Value;
 
-use super::SERVER_NAME;
-use super::def::{Config, Format};
+use crate::Error;
+use crate::def::{Config, Format};
+
+fn file(e: impl std::fmt::Display) -> Error {
+    Error::File(e.to_string())
+}
 
 /// The file as a string (empty if there is none), and whether it had a BOM.
-fn read(path: &Path) -> Result<(String, bool), String> {
+fn read(path: &Path) -> Result<(String, bool), Error> {
     match std::fs::read_to_string(path) {
         Ok(s) => Ok(match s.strip_prefix('\u{feff}') {
             Some(rest) => (rest.to_string(), true),
             None => (s, false),
         }),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok((String::new(), false)),
-        Err(e) => Err(e.to_string()),
+        Err(e) => Err(file(e)),
     }
 }
 
-/// The Lenpitsu entry (`None` if there is none).
-pub fn entry(path: &Path, config: &Config) -> Result<Option<Value>, String> {
+/// The entry `name` (`None` if there is none).
+pub fn entry(path: &Path, config: &Config, name: &str) -> Result<Option<Value>, Error> {
     let (text, _) = read(path)?;
     let root: Value = match config.format {
         _ if text.trim().is_empty() => return Ok(None),
         Format::Json => {
-            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|e| e.to_string())?;
+            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(file)?;
             root.to_serde_value().unwrap_or(Value::Null)
         }
         Format::Toml => {
-            let table = toml::from_str::<toml::Table>(&text).map_err(|e| e.to_string())?;
-            serde_json::to_value(table).map_err(|e| e.to_string())?
+            let table = toml::from_str::<toml::Table>(&text).map_err(file)?;
+            serde_json::to_value(table).map_err(file)?
         }
     };
     let servers = config.servers.iter().try_fold(&root, |v, k| v.get(k));
-    Ok(servers.and_then(|s| s.get(SERVER_NAME)).cloned())
+    Ok(servers.and_then(|s| s.get(name)).cloned())
 }
 
 /// The command an entry starts (a string, or the first of a list).
@@ -47,23 +50,23 @@ pub fn command_of(entry: &Value) -> Option<&str> {
     c.as_str().or_else(|| c.as_array()?.first()?.as_str())
 }
 
-/// Adds Lenpitsu (replaces it if present).
-pub fn add(path: &Path, config: &Config, relay: &Path) -> Result<(), String> {
+/// Adds `name` (replaces it if it exists).
+pub fn add(path: &Path, config: &Config, name: &str, relay: &Path) -> Result<(), Error> {
     let (text, bom) = read(path)?;
     let relay = relay.to_string_lossy();
-    let bad_servers = || t!("client-config-bad-servers", key = config.servers.join("."));
+    let bad_servers = || Error::BadServers(config.servers.join("."));
     let new = match config.format {
         Format::Json => {
-            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|e| e.to_string())?;
-            let mut obj: CstObject = root.object_value_or_create().ok_or_else(|| t!("client-config-not-object"))?;
+            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(file)?;
+            let mut obj: CstObject = root.object_value_or_create().ok_or(Error::NotAnObject)?;
             for k in &config.servers {
                 obj = obj.object_value_or_create(k).ok_or_else(bad_servers)?;
             }
             let value = json_input(&toml::Value::Table(config.entry.clone()), &relay);
-            match obj.get(SERVER_NAME) {
+            match obj.get(name) {
                 Some(p) => p.set_value(value),
                 None => {
-                    obj.append(SERVER_NAME, value);
+                    obj.append(name, value);
                 }
             }
             let mut s = root.to_string();
@@ -73,7 +76,7 @@ pub fn add(path: &Path, config: &Config, relay: &Path) -> Result<(), String> {
             s
         }
         Format::Toml => {
-            let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+            let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(file)?;
             let mut table: &mut dyn toml_edit::TableLike = doc.as_table_mut();
             for k in &config.servers {
                 if !table.contains_key(k) {
@@ -88,41 +91,41 @@ pub fn add(path: &Path, config: &Config, relay: &Path) -> Result<(), String> {
             for (k, v) in &config.entry {
                 entry.insert(k, toml_edit::Item::Value(toml_input(v, &relay)));
             }
-            table.insert(SERVER_NAME, toml_edit::Item::Table(entry));
+            table.insert(name, toml_edit::Item::Table(entry));
             doc.to_string()
         }
     };
-    write(path, &new, bom)
+    write(path, &new, bom, name)
 }
 
-/// Removes Lenpitsu (does nothing if absent).
-pub fn remove(path: &Path, config: &Config) -> Result<(), String> {
-    if entry(path, config)?.is_none() {
+/// Removes `name` (does nothing if there is none).
+pub fn remove(path: &Path, config: &Config, name: &str) -> Result<(), Error> {
+    if entry(path, config, name)?.is_none() {
         return Ok(());
     }
     let (text, bom) = read(path)?;
     let new = match config.format {
         Format::Json => {
-            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(|e| e.to_string())?;
+            let root = CstRootNode::parse(&text, &ParseOptions::default()).map_err(file)?;
             let servers = config.servers.iter().try_fold(root.object_value(), |o, k| Some(o?.object_value(k))).flatten();
-            if let Some(p) = servers.and_then(|s| s.get(SERVER_NAME)) {
+            if let Some(p) = servers.and_then(|s| s.get(name)) {
                 p.remove();
             }
             root.to_string()
         }
         Format::Toml => {
-            let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(|e| e.to_string())?;
+            let mut doc = text.parse::<toml_edit::DocumentMut>().map_err(file)?;
             let mut table: Option<&mut dyn toml_edit::TableLike> = Some(doc.as_table_mut());
             for k in &config.servers {
                 table = table.and_then(|t| t.get_mut(k)).and_then(|i| i.as_table_like_mut());
             }
             if let Some(t) = table {
-                t.remove(SERVER_NAME);
+                t.remove(name);
             }
             doc.to_string()
         }
     };
-    write(path, &new, bom)
+    write(path, &new, bom, name)
 }
 
 fn json_input(v: &toml::Value, relay: &str) -> CstInputValue {
@@ -155,20 +158,50 @@ fn toml_input(v: &toml::Value, relay: &str) -> toml_edit::Value {
 }
 
 /// Backup of the contents before the first rewrite.
-pub fn backup_path(path: &Path) -> PathBuf {
+pub fn backup_path(path: &Path, name: &str) -> PathBuf {
     let mut n = path.file_name().unwrap_or_default().to_os_string();
-    n.push(".lenpitsu-backup");
+    n.push(format!(".{name}-backup"));
     path.with_file_name(n)
 }
 
-fn write(path: &Path, text: &str, bom: bool) -> Result<(), String> {
+fn write(path: &Path, text: &str, bom: bool, name: &str) -> Result<(), Error> {
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+        std::fs::create_dir_all(dir).map_err(file)?;
     }
-    let backup = backup_path(path);
+    let backup = backup_path(path, name);
     if path.is_file() && !backup.exists() {
-        std::fs::copy(path, &backup).map_err(|e| t!("client-backup-failed", error = e.to_string()))?;
+        std::fs::copy(path, &backup).map_err(|e| Error::Backup(e.to_string()))?;
     }
     let text = if bom { format!("\u{feff}{text}") } else { text.to_string() };
-    crate::app::write_atomic(path, text.as_bytes()).map_err(|e| e.to_string())
+    write_atomic(path, text.as_bytes()).map_err(file)
+}
+
+/// Writes a temporary file, fsyncs it and replaces the original.
+fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    let dir = path.parent().unwrap_or(Path::new("."));
+    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
+    {
+        let mut f = std::fs::File::create(&tmp)?;
+        let done = f.write_all(bytes).and_then(|()| f.sync_all());
+        drop(f);
+        // Do not leave a partly written file (such as when there is not enough space)
+        done.inspect_err(|_| {
+            let _ = std::fs::remove_file(&tmp);
+        })?;
+    }
+    // The file cannot be replaced while an antivirus or sync program is reading it. Wait a little and try
+    // again
+    let mut done = std::fs::rename(&tmp, path);
+    for _ in 0..10 {
+        if done.is_ok() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+        done = std::fs::rename(&tmp, path);
+    }
+    done.inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }

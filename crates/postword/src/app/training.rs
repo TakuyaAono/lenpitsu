@@ -12,34 +12,31 @@ use pw_ui::widgets::{self, ButtonKind};
 
 use super::App;
 use crate::clients::Definition;
-use crate::clients::def::Training;
+use crate::clients::Training;
 
 /// The date the steps were checked (year, month, day). When the steps or links are corrected, correct this
 /// too.
 const CHECKED: (i64, i64, i64) = (2026, 12, 26);
 
-impl Training {
-    /// The page where the setting is changed. No link that opens the setting of ChatGPT directly has been
-    /// found.
-    fn page(self) -> &'static str {
-        match self {
-            Self::Claude => "https://claude.ai/settings/data-privacy-controls",
-            Self::ChatGpt => "https://chatgpt.com/",
-        }
+/// The page where the setting is changed. No link that opens the setting of ChatGPT directly has been found.
+fn settings_page(side: Training) -> &'static str {
+    match side {
+        Training::Claude => "https://claude.ai/settings/data-privacy-controls",
+        Training::ChatGpt => "https://chatgpt.com/",
     }
+}
 
-    fn official(self) -> &'static str {
-        match self {
-            Self::Claude => "https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings",
-            Self::ChatGpt => "https://help.openai.com/ja-jp/articles/7730893-how-do-i-manage-my-data-in-chatgpt",
-        }
+fn official(side: Training) -> &'static str {
+    match side {
+        Training::Claude => "https://privacy.claude.com/en/articles/12109829-how-do-i-change-my-model-improvement-privacy-settings",
+        Training::ChatGpt => "https://help.openai.com/ja-jp/articles/7730893-how-do-i-manage-my-data-in-chatgpt",
     }
+}
 
-    fn steps(self) -> [String; 2] {
-        match self {
-            Self::Claude => [t!("training-claude-1"), t!("training-claude-2")],
-            Self::ChatGpt => [t!("training-chatgpt-1"), t!("training-chatgpt-2")],
-        }
+fn steps(side: Training) -> [String; 2] {
+    match side {
+        Training::Claude => [t!("training-claude-1"), t!("training-claude-2")],
+        Training::ChatGpt => [t!("training-chatgpt-1"), t!("training-chatgpt-2")],
     }
 }
 
@@ -113,7 +110,7 @@ impl App {
                         g.side = if i == 1 { Training::ChatGpt } else { Training::Claude };
                     }
                 }
-                for (i, text) in g.side.steps().into_iter().enumerate() {
+                for (i, text) in steps(g.side).into_iter().enumerate() {
                     crate::clients::step(ui, i + 1, |ui| {
                         ui.add(egui::Label::new(theme::body(text)).wrap());
                     });
@@ -129,10 +126,10 @@ impl App {
                     let page = if g.side == Training::Claude { t!("training-open") } else { t!("training-open-chatgpt") };
                     let mut open = None;
                     if widgets::button(ui, ButtonKind::Normal, &page).clicked() {
-                        open = Some(g.side.page());
+                        open = Some(settings_page(g.side));
                     }
                     if widgets::link(ui, &t!("training-official")).clicked() {
-                        open = Some(g.side.official());
+                        open = Some(official(g.side));
                     }
                     if let Some(url) = open {
                         ui.ctx().open_url(egui::OpenUrl::new_tab(url));

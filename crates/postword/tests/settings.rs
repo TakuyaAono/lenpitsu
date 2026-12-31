@@ -11,7 +11,7 @@ use egui::accesskit::Role;
 use egui::{Event, Key, Modifiers};
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use postword::clients::{Panel, Status, def};
+use postword::clients::{Panel, Status, built_in};
 use postword::{App, SettingsTab};
 use pw_core::ids;
 use pw_model::Document;
@@ -40,7 +40,7 @@ fn sample(changing: Option<&str>) -> (Panel, std::sync::mpsc::Sender<Result<(), 
         "lm-studio" => Status::NotRegistered,
         _ => Status::NotInstalled,
     };
-    Panel::sample(def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), changing)
+    Panel::sample(built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect(), changing)
 }
 
 /// The 3 ribbon buttons open their sections of the same window. While it is open nothing goes into the text,
@@ -99,7 +99,7 @@ fn desktop(state: &Rc<RefCell<Status>>, changing: bool) -> (Panel, std::sync::mp
     let state = state.clone();
     let read = move || {
         let of = |id: &str| if id == "claude-desktop" { state.borrow().clone() } else { Status::NotRegistered };
-        def::load(None).0.into_iter().map(|d| (d.clone(), of(&d.id))).collect()
+        built_in().into_iter().map(|d| (d.clone(), of(&d.id))).collect()
     };
     Panel::sample_from(read, changing.then_some("claude-desktop"))
 }

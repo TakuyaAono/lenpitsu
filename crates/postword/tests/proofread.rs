@@ -11,7 +11,7 @@ use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use postword::claude_link::MAX_URL;
-use postword::clients::{Panel, Status, def};
+use postword::clients::{Panel, Status, built_in};
 use postword::proof_kinds::{Kind, Own};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
@@ -36,7 +36,7 @@ fn start(doc: Document, lang: &str, claude: Status, settings: Option<&Path>) -> 
     app.set_autosave_root(None);
     app.set_settings_path(settings.map(Path::to_path_buf));
     let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
-    let list = move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect();
+    let list = move || built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect();
     app.set_clients(Panel::sample_from(list, None).0);
     let (o, b) = (opened.clone(), broken.clone());
     app.set_link_opener(Box::new(move |url| {
@@ -305,7 +305,7 @@ fn the_update_notice_stays_until_it_is_done_or_closed() {
         let now = state.clone();
         let read = move || {
             let of = |id: &str| if id == "claude-desktop" { now.borrow().clone() } else { Status::NotInstalled };
-            def::load(None).0.into_iter().map(|d| (d.clone(), of(&d.id))).collect()
+            built_in().into_iter().map(|d| (d.clone(), of(&d.id))).collect()
         };
         t.h.state_mut().set_clients(Panel::sample_from(read, None).0);
         t.h.state_mut().tell_connections();

@@ -179,7 +179,7 @@ fn about_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 /// neither read nor written.
 fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use postword::SettingsTab;
-    use postword::clients::{Panel, Status, def};
+    use postword::clients::{Panel, Status, built_in};
     let open = |tab: SettingsTab| {
         let mut a = app(if lang == "ja" { "原稿" } else { "Draft" }, false, 0);
         a.set_settings_path(None);
@@ -187,7 +187,7 @@ fn settings_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         a
     };
     let clients = |state: &dyn Fn(&str) -> Status| {
-        def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect::<Vec<_>>()
+        built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect::<Vec<_>>()
     };
     let usual = |id: &str| match id {
         "claude-desktop" => Status::Registered,
@@ -1694,7 +1694,7 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 /// The notice of a new version, and "Lenpitsu updates" in Settings. Does not connect to GitHub.
 #[cfg(windows)]
 fn update_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
-    use postword::clients::{Panel, Status, def};
+    use postword::clients::{Panel, Status, built_in};
     use postword::fetch::FetchError;
     use postword::{SettingsTab, update};
     use pw_i18n::tr;
@@ -1707,7 +1707,7 @@ fn update_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         let mut a = App::new(sample_document(), None);
         a.set_autosave_root(None);
         let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
-        a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+        a.set_clients(Panel::sample_from(move || built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
         let get = move |_: &str, sink: &mut dyn FnMut(&[u8]) -> bool| reply.clone().map(|b| {
             sink(&b);
         });
@@ -1818,7 +1818,7 @@ impl pw_ask::Waiting for FakeAi {
 
 /// The scenes of ChatGPT in "Ask AI to proofread".
 fn chatgpt_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
-    use postword::clients::{Panel, Status, def};
+    use postword::clients::{Panel, Status, built_in};
     use pw_ask::AskError;
     use pw_core::ids;
     use pw_i18n::tr;
@@ -1834,7 +1834,7 @@ fn chatgpt_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         doc.apply(pw_model::Transaction { ops: vec![op], ..pw_model::Transaction::user() }).unwrap();
         let mut a = App::new(doc, None);
         a.set_autosave_root(None);
-        a.set_clients(Panel::sample_from(|| def::load(None).0.into_iter().map(|d| (d.clone(), if d.id == "claude-desktop" { Status::Registered } else { Status::NotInstalled })).collect(), None).0);
+        a.set_clients(Panel::sample_from(|| built_in().into_iter().map(|d| (d.clone(), if d.id == "claude-desktop" { Status::Registered } else { Status::NotInstalled })).collect(), None).0);
         a.set_chatgpt(std::sync::Arc::new(ai));
         let mut h = harness(a, scale);
         if let Some(s) = size {
@@ -1904,7 +1904,7 @@ fn chatgpt_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 }
 
 fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
-    use postword::clients::{Panel, Status, def};
+    use postword::clients::{Panel, Status, built_in};
     use pw_core::ids;
     use pw_i18n::tr;
     let start_with = |doc: pw_model::Document, claude: Status, opens: bool, size: Option<Vec2>| {
@@ -1912,7 +1912,7 @@ fn proofread_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         a.set_autosave_root(None);
         a.set_link_opener(Box::new(move |_| if opens { Ok(()) } else { Err(std::io::ErrorKind::NotFound.into()) }));
         let state = move |id: &str| if id == "claude-desktop" { claude.clone() } else { Status::NotInstalled };
-        a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+        a.set_clients(Panel::sample_from(move || built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
         let mut h = harness(a, scale);
         if let Some(s) = size {
             h.set_size(s);

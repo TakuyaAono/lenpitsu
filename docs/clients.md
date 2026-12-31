@@ -1,10 +1,12 @@
 # Definition files of AI clients
 
+The separate crate `mcp-connect` (`crates/mcp-connect`) does the registering, and the texts and notes of the screen are in `crates/postword/src/clients/`. `{name}` in a definition is replaced with the name of the registration (`lenpitsu`).
+
 The "Connect" button in "Connecting AI" reads a **definition file** per client and adds the relay of Lenpitsu to the settings of that client. It is not made for one particular AI.
 
 A definition file is TOML that only says what to write, where, and in which settings file. It is not code that runs.
 
-- Embedded definitions: `crates/postword/clients/*.toml`
+- Embedded definitions: `crates/mcp-connect/clients/*.toml`
 - Definitions added by the user: `%APPDATA%\PostWord\clients\*.toml` (`~/.config/lenpitsu/clients/*.toml` on Linux). With the same file name as an embedded definition, the added one takes precedence (the same idea as language files). Read when "Connecting AI" in "Settings" opens
 
 ## Format
@@ -106,7 +108,7 @@ Free personal use of Gemini CLI ended on 2026-06-18, so it is deprecated and pla
 ## Embedding a new client
 
 1. Check the place and form of the settings file in the official documentation, and write the URL and the date of checking in a comment of the definition file
-2. Put `crates/postword/clients/<name>.toml` in place and add it to `EMBEDDED` in `crates/postword/src/clients/def.rs` (a test fails if you forget)
+2. Put `crates/mcp-connect/clients/<name>.toml` in place, and add it to `EMBEDDED` in `crates/mcp-connect/src/def.rs` (if you forget, a test fails)
 3. Check it with the real client
 
 `cargo run -p postword --example connect_clients` shows the state of all of them, and `-- <name> add <relay>` and `-- <name> remove` do the same as the buttons, without a window.

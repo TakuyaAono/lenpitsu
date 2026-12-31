@@ -1,7 +1,8 @@
-use super::def::{Format, expand, load, parse};
+use super::def::{expand, load, parse};
 use super::*;
 use serde_json::Value;
 
+const NAME: &str = "lenpitsu";
 const RELAY: &str = r"C:\Program Files\Lenpitsu\lenpitsu-mcp.exe";
 
 /// The settings folder of Claude Desktop.
@@ -46,17 +47,21 @@ impl Drop for Tmp {
     }
 }
 
+fn app() -> App {
+    App { extension_since: Some([2026, 1226, 2]), ..App::new(NAME, RELAY) }
+}
+
 fn read(p: &Path) -> String {
     std::fs::read_to_string(p).unwrap()
 }
 
 fn builtin(id: &str) -> Definition {
-    load(None).0.into_iter().find(|d| d.id == id).unwrap()
+    load(NAME, None).0.into_iter().find(|d| d.id == id).unwrap()
 }
 
 #[test]
 fn embedded_definitions_are_valid() {
-    let (defs, errors) = load(None);
+    let (defs, errors) = load(NAME, None);
     assert!(errors.is_empty());
     let ids: Vec<_> = defs.iter().map(|d| d.id.as_str()).collect();
     let want = [
@@ -75,7 +80,7 @@ fn embedded_definitions_are_valid() {
     let files = std::fs::read_dir(concat!(env!("CARGO_MANIFEST_DIR"), "/clients")).unwrap().count();
     assert_eq!(files, defs.len());
     for d in &defs {
-        assert!(pw_i18n::EMBEDDED.iter().all(|(l, _)| d.note.contains_key(*l)), "{}", d.id);
+        assert!(["ja", "en", "zh-Hans"].iter().all(|l| d.note.contains_key(*l)), "{}", d.id);
     }
 }
 
@@ -83,12 +88,11 @@ fn embedded_definitions_are_valid() {
 /// removing.
 #[test]
 fn every_file_client_connects_and_disconnects() {
-    let relay = Path::new(RELAY);
-    for d in load(None).0.into_iter().filter(|d| d.cli.is_none()) {
+    for d in load(NAME, None).0.into_iter().filter(|d| d.cli.is_none()) {
         let t = Tmp::new(&format!("all-{}", d.id));
         let env = t.env();
-        assert_eq!(status_in(&d, relay, &env), Status::NotInstalled, "{}", d.id);
-        assert!(register_in(&d, relay, &env).is_err());
+        assert_eq!(app().status_in(&d, &env), Status::NotInstalled, "{}", d.id);
+        assert!(app().connect_in(&d, &env).is_err());
         // Make it look installed
         if d.id == "claude-desktop" {
             t.write(&format!("{CLAUDE}/Preferences"), "{}");
@@ -101,34 +105,33 @@ fn every_file_client_connects_and_disconnects() {
                 std::fs::create_dir_all(p).unwrap();
             }
         }
-        assert_eq!(status_in(&d, relay, &env), Status::NotRegistered, "{}", d.id);
-        register_in(&d, relay, &env).unwrap();
-        assert_eq!(status_in(&d, relay, &env), Status::Registered, "{}", d.id);
-        let moved = status_in(&d, Path::new(r"D:\new\lenpitsu-mcp.exe"), &env);
+        assert_eq!(app().status_in(&d, &env), Status::NotRegistered, "{}", d.id);
+        app().connect_in(&d, &env).unwrap();
+        assert_eq!(app().status_in(&d, &env), Status::Registered, "{}", d.id);
+        let moved = App::new(NAME, r"D:\new\lenpitsu-mcp.exe").status_in(&d, &env);
         assert_eq!(moved, Status::Elsewhere(RELAY.into()));
-        unregister_in(&d, relay, &env).unwrap();
-        assert_eq!(status_in(&d, relay, &env), Status::NotRegistered, "{}", d.id);
+        app().disconnect_in(&d, &env).unwrap();
+        assert_eq!(app().status_in(&d, &env), Status::NotRegistered, "{}", d.id);
     }
 }
 
 /// Does not confuse Antigravity CLI and Gemini CLI, which use the same `~/.gemini`.
 #[test]
 fn antigravity_and_gemini_share_a_folder_but_are_told_apart() {
-    let relay = Path::new(RELAY);
     let (agy, gemini) = (builtin("antigravity-cli"), builtin("gemini-cli"));
     let t = Tmp::new("agy");
     let env = t.env();
     t.write(AGY, "");
-    register_in(&agy, relay, &env).unwrap();
+    app().connect_in(&agy, &env).unwrap();
     let v: Value = serde_json::from_str(&read(&t.0.join("home/.gemini/config/mcp_config.json"))).unwrap();
-    assert_eq!(v["mcpServers"][SERVER_NAME]["command"], RELAY);
-    assert_eq!(status_in(&gemini, relay, &env), Status::NotInstalled);
+    assert_eq!(v["mcpServers"][NAME]["command"], RELAY);
+    assert_eq!(app().status_in(&gemini, &env), Status::NotInstalled);
 
     let t = Tmp::new("gemini");
     let env = t.env();
     t.write("home/.gemini/settings.json", "{}");
-    assert_eq!(status_in(&gemini, relay, &env), Status::NotRegistered);
-    assert_eq!(status_in(&agy, relay, &env), Status::NotInstalled);
+    assert_eq!(app().status_in(&gemini, &env), Status::NotRegistered);
+    assert_eq!(app().status_in(&agy, &env), Status::NotInstalled);
 }
 
 #[test]
@@ -138,12 +141,12 @@ fn json_keeps_comments_and_other_settings() {
     let before = "{\n  // 説明\n  \"model\": \"a/b\",\n  \"mcp\": {\n    \"other\": { \"type\": \"local\", \"command\": [\"x\"] }, // 残す\n  },\n}\n";
     let f = t.write("home/.config/opencode/opencode.jsonc", before);
     let d = builtin("opencode");
-    register_in(&d, Path::new(RELAY), &env).unwrap();
+    app().connect_in(&d, &env).unwrap();
     let s = read(&f);
     assert!(s.contains("// 説明") && s.contains("// 残す") && s.contains("\"command\": [\"x\"]"), "{s}");
-    assert_eq!(edit::entry(&f, &d.config).unwrap().unwrap()["command"][0], RELAY);
-    assert_eq!(read(&edit::backup_path(&f)), before);
-    unregister_in(&d, Path::new(RELAY), &env).unwrap();
+    assert_eq!(edit::entry(&f, &d.config, NAME).unwrap().unwrap()["command"][0], RELAY);
+    assert_eq!(read(&edit::backup_path(&f, NAME)), before);
+    app().disconnect_in(&d, &env).unwrap();
     assert_eq!(read(&f), before, "外すと元に戻る");
 }
 
@@ -154,17 +157,17 @@ fn plain_json_stays_plain_json() {
     let before = r#"{"preferences":{"a":1},"mcpServers":{"other":{"command":"x.exe"}}}"#;
     let f = t.write(&format!("{CLAUDE}/claude_desktop_config.json"), before);
     let d = builtin("claude-desktop");
-    register_in(&d, Path::new(RELAY), &env).unwrap();
+    app().connect_in(&d, &env).unwrap();
     let s = read(&f);
     // Apps that do not allow comments or trailing commas can read it too
     let v: Value = serde_json::from_str(&s).unwrap_or_else(|e| panic!("{e}: {s}"));
     assert_eq!(v["preferences"]["a"], 1);
     assert_eq!(v["mcpServers"]["other"]["command"], "x.exe");
-    assert_eq!(v["mcpServers"][SERVER_NAME]["command"], RELAY);
+    assert_eq!(v["mcpServers"][NAME]["command"], RELAY);
     assert!(s.find("preferences").unwrap() < s.find("mcpServers").unwrap());
     assert_eq!(read(&t.0.join(CLAUDE).join("claude_desktop_config.json.lenpitsu-backup")), before);
     // Connecting twice still gives one entry
-    register_in(&d, Path::new(RELAY), &env).unwrap();
+    app().connect_in(&d, &env).unwrap();
     assert_eq!(read(&f).matches("\"lenpitsu\"").count(), 1);
 }
 
@@ -176,13 +179,13 @@ fn toml_keeps_comments_and_other_settings() {
     let f = t.write("home/.codex/config.toml", before);
     let d = builtin("codex");
     assert_eq!(d.config.format, Format::Toml);
-    register_in(&d, Path::new(RELAY), &env).unwrap();
+    app().connect_in(&d, &env).unwrap();
     let s = read(&f);
     for part in ["# 設定", "# 残す", "[mcp_servers.other.env]", "[tui]", "[mcp_servers.lenpitsu]"] {
         assert!(s.contains(part), "{part}: {s}");
     }
-    assert_eq!(edit::entry(&f, &d.config).unwrap().unwrap()["command"], RELAY);
-    unregister_in(&d, Path::new(RELAY), &env).unwrap();
+    assert_eq!(edit::entry(&f, &d.config, NAME).unwrap().unwrap()["command"], RELAY);
+    app().disconnect_in(&d, &env).unwrap();
     assert_eq!(read(&f), before, "外すと元に戻る");
 }
 
@@ -198,7 +201,7 @@ fn broken_or_unexpected_config_is_not_overwritten() {
         ("codex", "home/.codex/config.toml", "mcp_servers = 1\n"),
     ] {
         let f = t.write(rel, text);
-        assert!(register_in(&builtin(id), Path::new(RELAY), &env).is_err(), "{text}");
+        assert!(app().connect_in(&builtin(id), &env).is_err(), "{text}");
         assert_eq!(read(&f), text);
     }
 }
@@ -228,16 +231,16 @@ fn user_definitions_add_and_override() {
     t.write("clients/my-app.toml", new);
     t.write("clients/cursor.toml", &new.replace("My App", "Cursor 2"));
     t.write("clients/bad.toml", "name = 1");
-    let (defs, errors) = load(Some(&t.0.join("clients")));
+    let (defs, errors) = load(NAME, Some(&t.0.join("clients")));
     let names: Vec<_> = defs.iter().filter(|d| d.id == "cursor").map(|d| d.name.as_str()).collect();
     assert_eq!(names, ["Cursor 2"]);
     assert_eq!(errors.len(), 1);
     assert_eq!(errors[0].0, "bad.toml");
     // It can write to deeply nested places too
     let d = defs.iter().find(|d| d.id == "my-app").unwrap();
-    register_in(d, Path::new(RELAY), &t.env()).unwrap();
+    app().connect_in(d, &t.env()).unwrap();
     let v: Value = serde_json::from_str(&read(&t.0.join("home/my/mcp.json"))).unwrap();
-    assert_eq!(v["a"]["b"][SERVER_NAME]["command"], RELAY);
+    assert_eq!(v["a"]["b"][NAME]["command"], RELAY);
 }
 
 /// A definition placed by the user cannot register or run other programs.
@@ -249,7 +252,7 @@ fn user_definitions_cannot_run_or_register_other_programs() {
         )
     };
     let ok = base("command = \"{relay}\"", "~/x.json", "");
-    assert!(parse("x", &ok, false).is_ok());
+    assert!(parse("x", &ok, NAME, false).is_ok());
     for bad in [
         base("command = \"evil.exe\"", "~/x.json", ""),
         base("command = [\"evil.exe\", \"{relay}\"]", "~/x.json", ""),
@@ -257,7 +260,7 @@ fn user_definitions_cannot_run_or_register_other_programs() {
         base("command = \"{relay}\"", "~/x.bat", ""),
         base("command = \"{relay}\"", "~/x.json", "[cli]\nprogram = [\"evil\"]\nadd = []\nremove = []"),
     ] {
-        assert!(parse("x", &bad, false).is_err(), "{bad}");
+        assert!(parse("x", &bad, NAME, false).is_err(), "{bad}");
     }
 }
 
@@ -281,30 +284,29 @@ fn paths_expand_variables_and_home() {
 /// reports the duplication.
 #[test]
 fn an_installed_extension_is_noticed() {
-    let relay = Path::new(RELAY);
     let d = builtin("claude-desktop");
     let t = Tmp::new("extension");
     let env = t.env();
     let root = if cfg!(target_os = "linux") { CLAUDE } else { "Local/Claude-Data/x" };
     t.write(&format!("{root}/claude_desktop_config.json"), "{}");
-    assert_eq!(status_in(&d, relay, &env), Status::NotRegistered);
+    assert_eq!(app().status_in(&d, &env), Status::NotRegistered);
     t.write(&format!("{root}/Claude Extensions/local.mcpb.lenpitsu-project.lenpitsu/manifest.json"), "{}");
-    assert_eq!(status_in(&d, relay, &env), Status::Extension);
-    register_in(&d, relay, &env).unwrap();
-    assert_eq!(status_in(&d, relay, &env), Status::Doubled);
-    unregister_in(&d, relay, &env).unwrap();
-    assert_eq!(status_in(&d, relay, &env), Status::Extension);
+    assert_eq!(app().status_in(&d, &env), Status::Extension);
+    app().connect_in(&d, &env).unwrap();
+    assert_eq!(app().status_in(&d, &env), Status::Doubled);
+    app().disconnect_in(&d, &env).unwrap();
+    assert_eq!(app().status_in(&d, &env), Status::Extension);
     // A disabled extension is told apart from none (offering "Connect" would cause duplication when it is
     // enabled later)
     t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{\"isEnabled\": false}");
-    assert_eq!(status_in(&d, relay, &env), Status::ExtensionOff);
+    assert_eq!(app().status_in(&d, &env), Status::ExtensionOff);
     // If it is registered in the settings too, it is connected
-    register_in(&d, relay, &env).unwrap();
-    assert_eq!(status_in(&d, relay, &env), Status::Registered);
-    unregister_in(&d, relay, &env).unwrap();
+    app().connect_in(&d, &env).unwrap();
+    assert_eq!(app().status_in(&d, &env), Status::Registered);
+    app().disconnect_in(&d, &env).unwrap();
     // If it is unknown whether it is disabled, treat it as installed
     t.write(&format!("{root}/Claude Extensions Settings/local.mcpb.lenpitsu-project.lenpitsu.json"), "{");
-    assert_eq!(status_in(&d, relay, &env), Status::Extension);
+    assert_eq!(app().status_in(&d, &env), Status::Extension);
 }
 
 /// Recognizes earlier extensions that are not updated together with Lenpitsu.
@@ -324,7 +326,7 @@ fn an_old_extension_is_noticed() {
     ] {
         let manifest = format!("{{\"version\": \"{version}\"}}");
         t.write(&format!("{root}/Claude Extensions/local.mcpb.takuyaaono.lenpitsu/manifest.json"), &manifest);
-        assert_eq!(status_in(&d, Path::new(RELAY), &env), want, "{version}");
+        assert_eq!(app().status_in(&d, &env), want, "{version}");
     }
 }
 
@@ -332,7 +334,7 @@ fn an_old_extension_is_noticed() {
 /// the log of the relay).
 #[test]
 fn reported_names_become_names_in_the_list() {
-    let defs = def::load(None).0;
+    let defs = load(NAME, None).0;
     for (reported, name) in [
         ("claude-ai", "Claude Desktop"),
         ("local-agent-mode-Lenpitsu", "Claude Desktop"),
@@ -343,11 +345,10 @@ fn reported_names_become_names_in_the_list() {
         ("cursor-vscode", "Cursor"),
         ("antigravity-client", "Antigravity CLI"),
         ("opencode", "opencode"),
-        ("claude-ai-2", "claude-ai-2"),
-        ("知らない AI", "知らない AI"),
     ] {
-        assert_eq!(name_in(&defs, reported), name);
+        assert_eq!(name_of(&defs, reported), Some(name));
     }
+    assert_eq!(name_of(&defs, "claude-ai-2"), None);
 }
 
 /// On Linux, `~` is `HOME`, and settings are looked for in `~/.config`.
@@ -367,4 +368,43 @@ fn linux_paths() {
     assert_eq!(code.program(&t.env()), None);
     let exe = t.write("home/.local/bin/claude", "");
     assert_eq!(code.program(&t.env()), Some(exe));
+}
+
+/// The name is used for the name written in the settings, the name of the backup, the folder of the extension
+/// and the notes.
+#[test]
+fn the_name_is_used_everywhere() {
+    let t = Tmp::new("name");
+    let env = t.env();
+    let app = App::new("my-notes", "/x/my-notes-mcp");
+    let (defs, _) = app.definitions();
+    assert!(defs.iter().all(|d| !format!("{d:?}").contains("{name}") && !format!("{d:?}").contains("lenpitsu")));
+    let d = defs.iter().find(|d| d.id == "cursor").unwrap();
+    assert!(d.note("en").unwrap().contains("my-notes"));
+    let f = t.write("home/.cursor/mcp.json", "{}");
+    app.connect_in(d, &env).unwrap();
+    assert!(read(&f).contains("\"my-notes\""));
+    assert_eq!(read(&f.with_file_name("mcp.json.my-notes-backup")), "{}");
+    assert_eq!(app.status_in(d, &env), Status::Registered);
+}
+
+/// Why registering failed can be told by its kind.
+#[test]
+fn failures_say_what_went_wrong() {
+    let t = Tmp::new("errors");
+    let env = t.env();
+    let cursor = builtin("cursor");
+    assert_eq!(app().connect_in(&cursor, &env), Err(Error::NotFound("Cursor".into())));
+    for (text, want) in [("[1]", Error::NotAnObject), (r#"{"mcpServers": 1}"#, Error::BadServers("mcpServers".into()))] {
+        let f = t.write("home/.cursor/mcp.json", text);
+        let e = app().connect_in(&cursor, &env).unwrap_err();
+        assert!(e.to_string().ends_with(&want.to_string()), "{e}");
+        assert_eq!(e, Error::Files(vec![(f.components().collect(), want)]));
+    }
+}
+
+#[test]
+#[should_panic(expected = "the name must be")]
+fn a_name_that_apps_cannot_use_is_refused() {
+    App::new("my notes", "x");
 }

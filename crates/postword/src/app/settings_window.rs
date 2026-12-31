@@ -13,7 +13,7 @@ use pw_ui::widgets::{self, ButtonKind, NoticeKind};
 
 use super::App;
 use super::training::Guide;
-use crate::clients::def::Training;
+use crate::clients::Training;
 use crate::settings::Settings;
 
 /// The list on the left of the window.

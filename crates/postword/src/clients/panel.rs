@@ -8,8 +8,7 @@ use pw_i18n::t;
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon, NoticeKind};
 
-use super::def::{self, Definition};
-use super::{EXTENSION_FILE, Status, extension_file, register, relay_path, status, unregister};
+use super::{Definition, EXTENSION_FILE, Status, app, extension_file, relay_path, told};
 
 /// The registration change being run (client commands take seconds, so they run on another thread).
 struct Busy {
@@ -124,12 +123,12 @@ impl Panel {
         }
         self.file = extension_file();
         self.relay = relay_path();
-        let relay = self.relay.clone().unwrap_or_default();
-        let (defs, errors) = def::load(def::user_dir().as_deref());
+        let app = app(self.relay.clone());
+        let (defs, errors) = app.definitions();
         let clients = defs
             .into_iter()
             .map(|d| {
-                let s = status(&d, &relay);
+                let s = app.status(&d);
                 (d, s)
             })
             .collect();
@@ -225,7 +224,9 @@ impl Panel {
         }
         let ctx = ctx.clone();
         std::thread::spawn(move || {
-            let _ = tx.send(if add { register(&d, &relay) } else { unregister(&d, &relay) });
+            let app = app(Some(relay));
+            let done = if add { app.connect(&d) } else { app.disconnect(&d) };
+            let _ = tx.send(done.map_err(|e| told(&e)));
             ctx.request_repaint();
         });
     }
@@ -275,7 +276,7 @@ impl Panel {
             Some((d, Act::Disconnect)) => self.start(&ctx, d, false, relay),
             Some((d, Act::Update)) => {
                 let file = self.file.clone().unwrap_or_else(|| EXTENSION_FILE.into());
-                let r = if self.sample.is_some() { Ok(()) } else { super::open_extension(&d, &file) };
+                let r = if self.sample.is_some() { Ok(()) } else { offer_extension(&d, &file) };
                 // Whether it was passed can be seen on screen. If not, shows the reason and the steps
                 self.result = r.err().map(|e| (d.id.clone(), Err(e)));
                 self.open.insert(d.id);
@@ -411,7 +412,10 @@ impl Panel {
                     mark(ui, Icon::Check, theme::INSERT_GREEN, text.trim_end().to_string());
                 }
                 Status::Elsewhere(path) => {
-                    mark(ui, Icon::Warn, theme::WARN, t!("client-elsewhere")).on_hover_text(path);
+                    mark(ui, Icon::Warn, theme::WARN, t!("client-elsewhere")).on_hover_text(match path.as_str() {
+                        "" => t!("client-no-command"),
+                        path => path.to_string(),
+                    });
                 }
                 Status::Extension => {
                     mark(ui, Icon::Check, theme::INSERT_GREEN, t!("client-extension"));
@@ -525,4 +529,14 @@ fn file_box(ui: &mut egui::Ui, client: &str) -> bool {
         .inner
     };
     frame.show(ui, |ui| ui.horizontal(row).inner).inner
+}
+
+/// Hands the extension file to the client. If there is nothing to hand it to, opens the folder with the file
+/// selected.
+fn offer_extension(d: &Definition, file: &Path) -> Result<(), String> {
+    match app(None).offer_extension(d, file) {
+        Ok(true) => Ok(()),
+        Ok(false) => crate::folder::show(file).map_err(|e| e.to_string()),
+        Err(e) => Err(e.to_string()),
+    }
 }

@@ -1,12 +1,11 @@
-//! Client definition files (TOML), one per client.
+//! The definition file of a client (TOML). One for each client.
 //!
-//! `%APPDATA%\PostWord\clients\*.toml` are added to the embedded definitions
-//! (`crates/postword/clients/*.toml`). With the same file name, the user's file wins (as with language
-//! files). For the format, see `docs/clients.md`.
+//! Definitions added by the user are put on top of the embedded ones (`clients/*.toml`). With the same file
+//! name, the added file wins.
 //!
-//! A definition only says what to write where in which settings file; it is not code to run. Definitions
-//! placed by the user cannot use commands (`[cli]`), and the command to start must always be the Lenpitsu
-//! relay (`{relay}`).
+//! A definition only says "what to write, where in which settings file"; it is not code that runs.
+//! Definitions added by the user cannot use commands (`[cli]`), and the command they register must be the MCP
+//! server of the app (`{relay}`).
 
 use std::path::{Component, Path, PathBuf};
 
@@ -15,10 +14,12 @@ use serde::Deserialize;
 /// Function that looks up environment variables (replaced in tests).
 pub type Env<'a> = &'a dyn Fn(&str) -> Option<String>;
 
+/// The environment variables of the running process.
 pub fn system_env(name: &str) -> Option<String> {
     std::env::var(name).ok().filter(|v| !v.is_empty())
 }
 
+/// The definition of one AI app.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Definition {
@@ -30,14 +31,15 @@ pub struct Definition {
     /// Sort order (smaller is higher).
     #[serde(default = "default_order")]
     pub order: i32,
-    /// Names the app gives when it connects (`clientInfo.name` of MCP). A `*` at the end matches anything.
-    /// Used for the name in the bar at the bottom.
+    /// The names it gives itself when it connects (`clientInfo.name` of MCP). A `*` at the end means anything
+    /// after it.
     #[serde(default)]
     pub client_names: Vec<String>,
     /// If any one of these exists, the client counts as installed. If empty, judged by the location of the
     /// settings file.
     #[serde(default)]
     pub installed: Vec<String>,
+    /// What to write, where in which settings file.
     pub config: Config,
     /// Commands to run instead of writing a settings file (embedded definitions only).
     pub cli: Option<Cli>,
@@ -54,7 +56,7 @@ pub struct Definition {
     pub note: std::collections::BTreeMap<String, String>,
 }
 
-/// Which company's settings to show guidance for.
+/// Which company's guide to the settings to show (the app that uses this prepares the guide itself).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Training {
@@ -66,12 +68,15 @@ fn default_order() -> i32 {
     1000
 }
 
+/// Where the settings file is, and what to write.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Config {
+    /// The form of the settings file.
     pub format: Format,
     /// Candidates for the location of the settings file.
     pub paths: Vec<String>,
+    /// Which of the candidates to write to.
     #[serde(default)]
     pub pick: Pick,
     /// Sequence of keys that leads to the list of servers.
@@ -85,6 +90,7 @@ pub struct Config {
 pub enum Format {
     /// JSON (may have comments and trailing commas).
     Json,
+    /// TOML.
     Toml,
 }
 
@@ -99,17 +105,17 @@ pub enum Pick {
     All,
 }
 
+/// The command of the AI app used for registering and removing.
 #[derive(Clone, Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Cli {
     /// Candidates for the executable (a location, or a name to look up in PATH).
     pub program: Vec<String>,
+    /// The arguments for registering.
     pub add: Vec<String>,
+    /// The arguments for removing.
     pub remove: Vec<String>,
 }
-
-/// Extensions from this version on hand over to the relay next to Lenpitsu, so they need not be reinstalled.
-const LAST_NEEDED: [u64; 3] = [2026, 1226, 2];
 
 /// How to tell whether it is installed as an extension.
 #[derive(Clone, Debug, Deserialize)]
@@ -144,28 +150,23 @@ pub struct Linux {
 
 /// Embedded definitions.
 const EMBEDDED: &[(&str, &str)] = &[
-    ("claude-desktop", include_str!("../../clients/claude-desktop.toml")),
-    ("claude-code", include_str!("../../clients/claude-code.toml")),
-    ("codex", include_str!("../../clients/codex.toml")),
-    ("lm-studio", include_str!("../../clients/lm-studio.toml")),
-    ("vscode", include_str!("../../clients/vscode.toml")),
-    ("cursor", include_str!("../../clients/cursor.toml")),
-    ("antigravity-cli", include_str!("../../clients/antigravity-cli.toml")),
-    ("opencode", include_str!("../../clients/opencode.toml")),
-    ("gemini-cli", include_str!("../../clients/gemini-cli.toml")),
+    ("claude-desktop", include_str!("../clients/claude-desktop.toml")),
+    ("claude-code", include_str!("../clients/claude-code.toml")),
+    ("codex", include_str!("../clients/codex.toml")),
+    ("lm-studio", include_str!("../clients/lm-studio.toml")),
+    ("vscode", include_str!("../clients/vscode.toml")),
+    ("cursor", include_str!("../clients/cursor.toml")),
+    ("antigravity-cli", include_str!("../clients/antigravity-cli.toml")),
+    ("opencode", include_str!("../clients/opencode.toml")),
+    ("gemini-cli", include_str!("../clients/gemini-cli.toml")),
 ];
-
-/// Where the user places definition files.
-pub fn user_dir() -> Option<PathBuf> {
-    pw_dirs::config().map(|d| d.join("clients"))
-}
 
 /// Reads the embedded definitions and those in `user_dir`. Files that could not be read are returned second,
 /// as file name and reason.
-pub fn load(user_dir: Option<&Path>) -> (Vec<Definition>, Vec<(String, String)>) {
+pub(crate) fn load(name: &str, user_dir: Option<&Path>) -> (Vec<Definition>, Vec<(String, String)>) {
     let mut defs: Vec<Definition> = EMBEDDED
         .iter()
-        .map(|(id, text)| parse(id, text, true).unwrap_or_else(|e| panic!("埋め込みの定義 {id}: {e}")))
+        .map(|(id, text)| parse(id, text, name, true).unwrap_or_else(|e| panic!("埋め込みの定義 {id}: {e}")))
         .collect();
     let mut errors = Vec::new();
     let mut files: Vec<PathBuf> = user_dir
@@ -177,7 +178,7 @@ pub fn load(user_dir: Option<&Path>) -> (Vec<Definition>, Vec<(String, String)>)
     files.sort();
     for p in files {
         let id = p.file_stem().unwrap_or_default().to_string_lossy().to_string();
-        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| parse(&id, &t, false)) {
+        match std::fs::read_to_string(&p).map_err(|e| e.to_string()).and_then(|t| parse(&id, &t, name, false)) {
             Ok(d) => {
                 defs.retain(|x| x.id != d.id);
                 defs.push(d);
@@ -189,9 +190,10 @@ pub fn load(user_dir: Option<&Path>) -> (Vec<Definition>, Vec<(String, String)>)
     (defs, errors)
 }
 
-/// Reads and checks a definition. Commands (`[cli]`) are refused unless `embedded`.
-pub fn parse(id: &str, text: &str, embedded: bool) -> Result<Definition, String> {
-    let mut d: Definition = toml::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| e.to_string())?;
+/// Reads a definition and checks it. `{name}` is replaced with `name` (only letters, digits, `-` and `_`).
+/// Commands (`[cli]`) are not accepted unless `embedded`.
+pub(crate) fn parse(id: &str, text: &str, name: &str, embedded: bool) -> Result<Definition, String> {
+    let mut d: Definition = toml::from_str(&text.trim_start_matches('\u{feff}').replace("{name}", name)).map_err(|e| e.to_string())?;
     d.id = id.to_string();
     if cfg!(target_os = "linux") {
         d.use_linux();
@@ -200,7 +202,7 @@ pub fn parse(id: &str, text: &str, embedded: bool) -> Result<Definition, String>
         return Err("name, config.paths and config.servers must not be empty".into());
     }
     if d.cli.is_some() && !embedded {
-        return Err("[cli] is only allowed in the definitions built into Lenpitsu".into());
+        return Err("[cli] is only allowed in the built-in definitions".into());
     }
     let command = d.config.entry.get("command");
     let first = command.and_then(|c| c.as_str().or_else(|| c.as_array()?.first()?.as_str()));
@@ -227,7 +229,7 @@ fn user_home(env: Env<'_>) -> Option<String> {
 
 /// Replaces `{variable}`, `{variable|fallback}` and a leading `~`. `None` if the variable is missing.
 /// Also `None` if the result is not an absolute path or contains `..`.
-pub fn expand(pattern: &str, env: Env<'_>) -> Option<PathBuf> {
+pub(crate) fn expand(pattern: &str, env: Env<'_>) -> Option<PathBuf> {
     let home = |s: &str| -> Option<String> {
         match s.strip_prefix('~') {
             Some(rest) if rest.is_empty() || rest.starts_with(['/', '\\']) => Some(user_home(env)? + rest),
@@ -317,15 +319,15 @@ impl Definition {
     }
 
     /// The executable to give the extension file to.
-    pub fn extension_opener(&self, env: Env<'_>) -> Option<PathBuf> {
+    pub(crate) fn extension_opener(&self, env: Env<'_>) -> Option<PathBuf> {
         // The target of an "app execution alias" of Windows cannot be opened, so `is_file` does not find it
         let exists = |p: &PathBuf| std::fs::symlink_metadata(p).is_ok_and(|m| !m.is_dir());
         self.extension.as_ref()?.open.iter().filter_map(|p| expand(p, env)).find(exists)
     }
 
-    /// Whether any extension dates from before the design that hands over to the relay next to Lenpitsu
-    /// (judged by the version in `manifest.json`; false if it cannot be read).
-    pub fn extension_is_old(&self, env: Env<'_>) -> bool {
+    /// Whether there is an extension of a version before `since` (from the version in `manifest.json`; false
+    /// if it cannot be read).
+    pub(crate) fn extension_before(&self, since: [u64; 3], env: Env<'_>) -> bool {
         let Some(x) = &self.extension else { return false };
         let dirs = x.paths.iter().filter_map(|p| expand(p, env)).flat_map(|p| glob(&p));
         let version = |d: PathBuf| -> Option<[u64; 3]> {
@@ -333,12 +335,12 @@ impl Definition {
             let n: Vec<u64> = v.get("version")?.as_str()?.split('.').map_while(|n| n.parse().ok()).collect();
             n.try_into().ok()
         };
-        dirs.filter_map(version).any(|v| v < LAST_NEEDED)
+        dirs.filter_map(version).any(|v| v < since)
     }
 
-    /// Whether the Lenpitsu extension is installed. `Some(false)` means installed but disabled. If unknown,
-    /// it counts as not disabled.
-    pub fn extension_on(&self, env: Env<'_>) -> Option<bool> {
+    /// Whether the extension is installed. `Some(false)` means installed but turned off. If unknown, it
+    /// counts as not turned off.
+    pub(crate) fn extension_on(&self, env: Env<'_>) -> Option<bool> {
         let x = self.extension.as_ref()?;
         let dirs = x.paths.iter().filter_map(|p| expand(p, env)).flat_map(|p| glob(&p)).filter(|p| p.is_dir());
         dirs.map(|d| {
@@ -353,7 +355,7 @@ impl Definition {
     }
 
     /// The executable of the command.
-    pub fn program(&self, env: Env<'_>) -> Option<PathBuf> {
+    pub(crate) fn program(&self, env: Env<'_>) -> Option<PathBuf> {
         let on_path = |n: &str| std::env::split_paths(&env("PATH")?).map(|d| d.join(n)).find(|p| p.is_file());
         self.cli.as_ref()?.program.iter().find_map(|p| {
             if p.contains(['/', '\\']) { expand(p, env).filter(|p| p.is_file()) } else { on_path(p) }

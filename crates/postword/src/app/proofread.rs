@@ -24,7 +24,7 @@ use super::proof_run::{Login, Run, Trouble, bar, upcast};
 use super::popup::{finish, frame, title_row};
 use super::training::Guide;
 use crate::claude_link::{Opener, new_chat};
-use crate::clients::def::Training;
+use crate::clients::Training;
 use crate::clients::{Panel, Status};
 use crate::proof_kinds::Kind;
 use crate::settings::{Helper, ProofreadPrefs};

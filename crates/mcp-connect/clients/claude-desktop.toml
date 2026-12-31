@@ -15,14 +15,14 @@ paths = [
 ]
 servers = ["mcpServers"]
 
-# When the Lenpitsu extension (.mcpb) is installed, a folder appears here. Whether it is enabled is isEnabled
-# in the .json of the same name in the neighboring "Claude Extensions Settings" (checked on a real PC on
-# 2026-12-24)
+# If the extension of the app (.mcpb) is installed, a folder appears here. Whether it is enabled is in
+# isEnabled of the .json with the same name in "Claude Extensions Settings" next to it (checked on a real PC
+# on 2026-12-24)
 [extension]
 paths = [
-  "{LOCALAPPDATA}/Claude-Data/*/Claude Extensions/*.lenpitsu",
-  "{LOCALAPPDATA}/Packages/Claude_*/LocalCache/Roaming/Claude/Claude Extensions/*.lenpitsu",
-  "{APPDATA}/Claude/Claude Extensions/*.lenpitsu",
+  "{LOCALAPPDATA}/Claude-Data/*/Claude Extensions/*.{name}",
+  "{LOCALAPPDATA}/Packages/Claude_*/LocalCache/Roaming/Claude/Claude Extensions/*.{name}",
+  "{APPDATA}/Claude/Claude Extensions/*.{name}",
 ]
 settings = "Claude Extensions Settings"
 enabled = "isEnabled"
@@ -39,7 +39,7 @@ args = []
 # extensions has not been checked on a real system)
 [linux]
 paths = ["{XDG_CONFIG_HOME|~/.config}/Claude/claude_desktop_config.json"]
-extension = ["{XDG_CONFIG_HOME|~/.config}/Claude/Claude Extensions/*.lenpitsu"]
+extension = ["{XDG_CONFIG_HOME|~/.config}/Claude/Claude Extensions/*.{name}"]
 
 [note]
 ja = "Claude Desktop を一度終了して（通知領域のアイコンからも終了）、起動し直すと使えます。"

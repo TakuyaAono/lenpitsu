@@ -660,14 +660,14 @@ fn insertion_underlines_are_not_covered_by_the_next_row() {
 /// the rest of that paragraph (for reference). After the answer, everything can be read again.
 #[test]
 fn a_selected_part_is_all_that_is_given() {
-    use postword::clients::{Panel, Status, def};
+    use postword::clients::{Panel, Status, built_in};
     let doc = common::paragraphs(&["はじめの段落。", "手前の段落。", "ここは外。選んだ誤字です。ここも外。", "すぐ後の段落。", "おわりの段落。"]);
     let mut a = App::new(doc, None);
     a.set_autosave_root(None);
     a.set_settings_path(None);
     a.set_link_opener(Box::new(|_| Ok(())));
     let state = |id: &str| if id == "claude-desktop" { Status::Registered } else { Status::NotInstalled };
-    a.set_clients(Panel::sample_from(move || def::load(None).0.into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
+    a.set_clients(Panel::sample_from(move || built_in().into_iter().map(|d| (d.clone(), state(&d.id))).collect(), None).0);
     let mut h = common::show(a, (1280.0, 800.0), 0.25, 2);
     let doc = h.state().session().doc().clone();
     let at = |o| pw_model::Position::new(doc.blocks()[2].id.clone(), o);

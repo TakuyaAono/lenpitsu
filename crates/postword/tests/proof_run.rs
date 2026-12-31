@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use egui::accesskit::Role;
 use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
-use postword::clients::{Panel, Status, def};
+use postword::clients::{Panel, Status, built_in};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
 use pw_ask::{AskError, Asker, Cancel, Model, Page, Question, SignIn, Waiting};
@@ -138,7 +138,7 @@ fn start(doc: Document, signed_in: bool, settings: Option<PathBuf>) -> Test {
     let mut app = App::new(doc, None);
     app.set_autosave_root(None);
     app.set_settings_path(settings);
-    app.set_clients(Panel::sample_from(|| def::load(None).0.into_iter().map(|d| (d, Status::NotInstalled)).collect(), None).0);
+    app.set_clients(Panel::sample_from(|| built_in().into_iter().map(|d| (d, Status::NotInstalled)).collect(), None).0);
     app.set_link_opener(Box::new(|_| panic!("Claude は開かない")));
     app.set_chatgpt(Arc::new(ai.clone()));
     Test { h: common::show(app, (1280.0, 800.0), 0.25, 2), ai }

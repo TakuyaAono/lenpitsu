@@ -1,0 +1,17 @@
+[package]
+name = "mcp-connect"
+version = "0.1.0"
+description = "Register your app's MCP server in the AI apps on this PC (Claude Desktop, Codex, Cursor and others) with one call, keeping their settings files intact"
+readme = "README.md"
+keywords = ["mcp", "claude", "codex", "cursor", "config"]
+categories = ["config", "development-tools"]
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+jsonc-parser.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+toml_edit.workspace = true
