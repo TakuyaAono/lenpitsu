@@ -41,6 +41,7 @@ It has been tried on few systems, all of them virtual environments with Ubuntu 2
 - Version history: keep the current text as a version, then compare or go back later. The history stays on your PC
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
+- Fonts: free Japanese, Chinese and Latin fonts can be downloaded from inside Lenpitsu (Windows). Fixed-layout EPUB files include the fonts you use, if they may be redistributed, with only the characters you used. If a font cannot be included, Lenpitsu tells you after saving
 - Autosave, and recovery after a crash. Before it first saves over an EPUB made by another app, it keeps a copy of the original on your PC
 - Japanese, English and Simplified Chinese, both on screen and in documents. Other display languages can be added with a [language file](docs/locales.md)
 
@@ -85,7 +86,7 @@ Tested, including reading a document: Claude Desktop, Claude Code, Codex, LM Stu
 ## Network use and privacy
 
 - Lenpitsu itself goes online in three cases only
-  - When you choose to download a font. Your document is not sent
+  - When you press "Get" for one or more fonts, or "Get and include" (Windows only). Nothing is downloaded until you press the button. The files come from GitHub, where the makers and distributors of the fonts publish them. Your document is not sent
   - When it starts, to check GitHub for a new version (Windows only, at most once a day). It sends only a request for the list of versions, never your document. You can turn this off under Lenpitsu updates in Settings
   - When you choose ChatGPT for Ask AI to proofread, and when you sign in, sign out or load the list of models in Settings (Windows only; see Proofreading with ChatGPT below)
 - It accepts connections from AI apps on the same PC only
