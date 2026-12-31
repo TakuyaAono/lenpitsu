@@ -64,22 +64,21 @@ impl Held {
 }
 
 /// Brings a position into the document (the start if there are no blocks, the end if it is past the number of
-/// characters). Brings it to a position in the document. It is not put on a table of contents that manuscript
-/// paper does not show, but on the paragraph right after it (or before it if there is none).
+/// characters). It is not put on a table of contents that manuscript paper does not show, but on the
+/// paragraph right after it (or before it if there is none).
 pub fn clamp(doc: &Document, p: &Position) -> Position {
-    let hidden = doc.toc().map(|t| t.0).filter(|i| doc.mode == pw_model::Mode::Genko && doc.blocks()[*i].id == p.block);
-    if let Some(i) = hidden {
-        if let Some(n) = doc.blocks().get(i + 1) {
+    let blocks = doc.blocks();
+    let i = doc.index_of(&p.block);
+    let at = i.unwrap_or(0);
+    if blocks[at].kind().toc().is_some() && doc.mode == pw_model::Mode::Genko {
+        if let Some(n) = blocks.get(at + 1) {
             return Position::new(n.id.clone(), 0);
         }
-        if let Some(n) = i.checked_sub(1).map(|j| &doc.blocks()[j]) {
+        if let Some(n) = at.checked_sub(1).map(|j| &blocks[j]) {
             return Position::new(n.id.clone(), n.len());
         }
     }
-    match doc.block(&p.block) {
-        Some(b) => Position::new(p.block.clone(), p.offset.min(b.len())),
-        None => Position::new(doc.blocks()[0].id.clone(), 0),
-    }
+    Position::new(blocks[at].id.clone(), if i.is_some() { p.offset.min(blocks[at].len()) } else { 0 })
 }
 
 pub fn clamp_sel(doc: &Document, s: &Selection) -> Selection {

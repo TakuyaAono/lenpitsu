@@ -8,7 +8,7 @@ use pw_model::{
     Session, table_blocks, table_range,
 };
 
-use crate::edit::commit;
+use crate::edit::{clamp_sel, commit};
 
 /// Upper limit on the table size (when inserting from the UI).
 pub const MAX_COLS: usize = 20;
@@ -124,7 +124,9 @@ pub fn apply(session: &mut Session, sel: &Selection, op: TableOp, now_ms: u64) -
                     at
                 }
             };
-            commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)
+            let sel = commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)?;
+            // If the next one is a table of contents that manuscript paper does not show, goes past it
+            Ok(clamp_sel(session.doc(), &sel))
         }
         TableOp::ToggleHeader => {
             let on = !grid.has_header();

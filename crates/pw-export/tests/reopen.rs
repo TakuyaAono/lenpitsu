@@ -2,7 +2,7 @@
 
 use proptest::prelude::*;
 use pw_export::{SaveOptions, load, save};
-use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, Mark, MarkKind, Mode, Picture, text};
+use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, Mark, MarkKind, Mode, Picture, Toc, text};
 
 /// The seeds of the text: characters with a meaning in XML, control characters, those that join into one
 /// letter, and invisible ones.
@@ -37,7 +37,7 @@ struct Piece {
 fn piece() -> impl Strategy<Value = Piece> {
     let marks = proptest::collection::vec((0u8..12, any::<usize>(), any::<usize>(), field()), 0..5);
     let rows = (1usize..4).prop_flat_map(|n| proptest::collection::vec(proptest::collection::vec(words(), n), 1..4));
-    (0u8..12, 0u8..9, words(), marks, proptest::option::of((any::<bool>(), any::<usize>(), field())), any::<bool>(), any::<bool>(), rows).prop_map(
+    (0u8..13, 0u8..9, words(), marks, proptest::option::of((any::<bool>(), any::<usize>(), field())), any::<bool>(), any::<bool>(), rows).prop_map(
         |(kind, level, text, marks, object, page_break, protected, rows)| Piece { kind, level, text, marks, object, page_break, protected, rows },
     )
 }
@@ -57,6 +57,14 @@ fn build(pieces: &[Piece]) -> Vec<Block> {
                 let mut pic = Picture::new(image, 100 + u16::from(p.level) * 100);
                 pic.alt = Picture::clean_alt(p.text.replace(|c: char| c < ' ' || matches!(c, '\u{fffe}' | '\u{ffff}'), "").trim()).trim().into();
                 let mut b = m.new_block(BlockAttrs::picture(pic), "");
+                b.attrs.break_before = p.page_break;
+                out.push(b);
+                continue;
+            }
+            // Only one table of contents
+            12 if out.iter().any(|b| b.kind().toc().is_some()) => continue,
+            12 => {
+                let mut b = m.new_block(BlockAttrs::new(BlockKind::Toc(Toc { depth: p.level % 3 + 1, title: p.protected })), "");
                 b.attrs.break_before = p.page_break;
                 out.push(b);
                 continue;

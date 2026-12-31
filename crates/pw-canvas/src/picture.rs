@@ -6,7 +6,7 @@
 
 use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Coalesce, Document, ModelError, Op, Picture, Position, Selection, Session, table_range};
 
-use crate::edit::{commit, drop_stale_break, ordered};
+use crate::edit::{clamp_sel, commit, drop_stale_break, ordered};
 
 /// Where to insert a picture.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -85,7 +85,8 @@ pub fn delete(session: &mut Session, sel: &Selection, id: &BlockId, now_ms: u64)
     };
     let mut ops = vec![op];
     doc.keep_page_breaks(&mut ops)?;
-    commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)
+    let sel = commit(session, sel, ops, Selection::caret(at), Coalesce::Never, now_ms)?;
+    Ok(clamp_sel(session.doc(), &sel))
 }
 
 /// An Op that turns a picture paragraph into an empty paragraph.

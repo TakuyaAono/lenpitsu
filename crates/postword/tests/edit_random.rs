@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use pw_canvas::edit;
 use pw_canvas::table::{self, TableOp};
-use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, MarkKind, Picture, Position, Selection, Session};
+use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, MarkKind, Mode, Picture, Position, Selection, Session, Toc};
 
 const TEXTS: &[&str] = &[
     "あ", "漢字", "abc ", "👨\u{200d}👩\u{200d}👧", "🇯", "🏽", "👍", "\u{200d}", "か\u{3099}", "\u{3099}", "、", "「", "12", "\u{3000}", " ", "一行\n二行", "\n", "a\tb", "x\u{b}y", "前\u{c}後", "\u{200b}", "\u{202e}",
@@ -36,6 +36,9 @@ enum Act {
     Table(usize, usize),
     TableOp(u8),
     NextCell(bool),
+    /// Inserts a table of contents (moves there if there is one). With a number, changes the settings of the
+    /// selected one (3 deletes it).
+    Toc(Option<u8>),
     Undo,
     Redo,
 }
@@ -56,6 +59,7 @@ fn act() -> impl Strategy<Value = Act> {
         1 => (1usize..4, 1usize..4).prop_map(|(r, c)| Act::Table(r, c)),
         2 => (0u8..8).prop_map(Act::TableOp),
         1 => any::<bool>().prop_map(Act::NextCell),
+        2 => proptest::option::of(0u8..4).prop_map(Act::Toc),
         1 => Just(Act::Undo),
         1 => Just(Act::Redo),
     ]
@@ -158,8 +162,17 @@ fn shape(d: &Document) -> Vec<String> {
     kinds(d.blocks()).into_iter().enumerate().map(look).collect()
 }
 
-fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
+/// With `genko`, tries a document that was turned into manuscript paper after a table of contents was
+/// inserted in horizontal writing (the table of contents is not visible).
+fn run(steps: Vec<Step>, genko: Option<usize>) -> Result<(), TestCaseError> {
     let mut s = Session::new(start());
+    if let Some(at) = genko {
+        let at = Selection::caret(place(s.doc(), (at, 0)));
+        let _ = pw_canvas::toc::insert(&mut s, &at, 0);
+        let mut d = s.doc().clone();
+        d.mode = Mode::Genko;
+        s = Session::new(d);
+    }
     let first = s.doc().blocks().to_vec();
     let mut sel = Selection::caret(place(s.doc(), (0, 0)));
     for (n, (act, pick)) in steps.into_iter().enumerate() {
@@ -214,7 +227,7 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 }
                 let rest = flat(s.doc().blocks());
                 prop_assert_eq!(&rest, if *cut { &gone } else { &old });
-                let to = Selection::caret(place(s.doc(), *to));
+                let to = edit::clamp_sel(s.doc(), &Selection::caret(place(s.doc(), *to)));
                 let c = at(s.doc(), &to.focus);
                 want = Some(no_tabs(&format!("{}{}{}", &rest[..c], flat(&blocks), &rest[c..])));
                 copied = Some(blocks);
@@ -274,6 +287,12 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
                 }
                 table::apply(&mut s, &sel, op, now)
             }
+            Act::Toc(None) => pw_canvas::toc::insert(&mut s, &sel, now).map(|x| x.0),
+            Act::Toc(Some(k)) => match pw_canvas::toc::toc_at(s.doc(), &sel) {
+                Some((id, _)) if *k == 3 => pw_canvas::picture::delete(&mut s, &sel, &id, now),
+                Some((id, t)) => pw_canvas::toc::set(&mut s, &sel, &id, Toc { depth: k + 1, title: !t.title }, now),
+                None => Ok(sel.clone()),
+            },
             Act::NextCell(back) => table::next_cell(&mut s, &sel, *back, now),
             Act::Undo | Act::Redo => {
                 want = None;
@@ -286,7 +305,7 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
             Ok(next) => {
                 // Tables and pictures may go after the paragraph or the table where they are pasted. Only the
                 // number of letters is compared
-                let moved = copied.as_ref().is_some_and(|c| c.iter().any(|b| b.kind().cell().is_some() || b.picture().is_some()));
+                let moved = copied.as_ref().is_some_and(|c| c.iter().any(|b| b.kind().cell().is_some() || b.is_whole()));
                 // When both sides of the deleted part join into one letter, the typed letters go after it
                 let glued = !pw_model::text::graphemes(&gone).iter().scan(0, |n, g| Some(std::mem::replace(n, *n + g.len()))).chain([gone.len()]).any(|n| n == a);
                 if moved || glued && want.is_some() {
@@ -300,6 +319,9 @@ fn run(steps: Vec<Step>) -> Result<(), TestCaseError> {
             // Typed and pasted text is never dropped
             Err(e) if want.is_some() && matches!(act, Act::Type(..) | Act::Move(..)) => return Err(TestCaseError::fail(format!("{act:?} が失敗: {e:?}"))),
             Err(_) => prop_assert_eq!(s.doc().blocks(), &before[..], "失敗した {:?} が文書を変えた", act),
+        }
+        if genko.is_some() {
+            prop_assert!(s.doc().toc().is_some(), "見えない目次が、{:?} で消えた", act);
         }
         prop_assert!(s.doc().check_invariants().is_ok(), "{:?} のあと {:?}", act, s.doc().check_invariants());
     }
@@ -324,8 +346,8 @@ proptest! {
     #![proptest_config(ProptestConfig { cases: cases(300), failure_persistence: None, ..ProptestConfig::default() })]
 
     #[test]
-    fn untouched_text_never_changes(steps in proptest::collection::vec(step(), 1..25)) {
-        run(steps)?;
+    fn untouched_text_never_changes(steps in proptest::collection::vec(step(), 1..25), genko in proptest::option::weighted(0.2, 0usize..20)) {
+        run(steps, genko)?;
     }
 }
 
