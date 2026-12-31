@@ -13,7 +13,7 @@ use proptest::prelude::*;
 use proptest::sample::select;
 use pw_canvas::edit;
 use pw_canvas::table::{self, TableOp};
-use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, MarkKind, Mode, Picture, Position, Selection, Session, Toc};
+use pw_model::{Block, BlockAttrs, BlockKind, Document, IdGen, ImageData, Look, MarkKind, Mode, Op, Picture, Position, Selection, Session, Toc};
 
 const TEXTS: &[&str] = &[
     "あ", "漢字", "abc ", "👨\u{200d}👩\u{200d}👧", "🇯", "🏽", "👍", "\u{200d}", "か\u{3099}", "\u{3099}", "、", "「", "12", "\u{3000}", " ", "一行\n二行", "\n", "a\tb", "x\u{b}y", "前\u{c}後", "\u{200b}", "\u{202e}",
@@ -39,6 +39,9 @@ enum Act {
     /// Inserts a table of contents (moves there if there is one). With a number, changes the settings of the
     /// selected one (3 deletes it).
     Toc(Option<u8>),
+    /// Changes the look. If true, after taking back the change just before (as when trying several in a row
+    /// in the list).
+    Look(usize, bool),
     Undo,
     Redo,
 }
@@ -60,6 +63,7 @@ fn act() -> impl Strategy<Value = Act> {
         2 => (0u8..8).prop_map(Act::TableOp),
         1 => any::<bool>().prop_map(Act::NextCell),
         2 => proptest::option::of(0u8..4).prop_map(Act::Toc),
+        1 => (0usize..5, any::<bool>()).prop_map(|(t, b)| Act::Look(t, b)),
         1 => Just(Act::Undo),
         1 => Just(Act::Redo),
     ]
@@ -175,6 +179,7 @@ fn run(steps: Vec<Step>, genko: Option<usize>) -> Result<(), TestCaseError> {
     }
     let first = s.doc().blocks().to_vec();
     let mut sel = Selection::caret(place(s.doc(), (0, 0)));
+    let mut tried = None;
     for (n, (act, pick)) in steps.into_iter().enumerate() {
         let now = n as u64 * 100;
         if let Some((a, len)) = pick {
@@ -293,6 +298,17 @@ fn run(steps: Vec<Step>, genko: Option<usize>) -> Result<(), TestCaseError> {
                 Some((id, t)) => pw_canvas::toc::set(&mut s, &sel, &id, Toc { depth: k + 1, title: !t.title }, now),
                 None => Ok(sel.clone()),
             },
+            Act::Look(t, again) => {
+                let stamp = |s: &Session| (s.last_seq(), s.doc().rev());
+                if *again && tried == Some(stamp(&s)) {
+                    s.take_back();
+                }
+                let after = Look::themed(Look::THEMES[*t]).and_then(Look::normalized);
+                let op = Op::SetLook { before: s.doc().look.clone(), after };
+                let done = edit::apply_ops(&mut s, &sel, vec![op], now);
+                tried = Some(stamp(&s));
+                done
+            }
             Act::NextCell(back) => table::next_cell(&mut s, &sel, *back, now),
             Act::Undo | Act::Redo => {
                 want = None;
@@ -325,8 +341,9 @@ fn run(steps: Vec<Step>, genko: Option<usize>) -> Result<(), TestCaseError> {
         }
         prop_assert!(s.doc().check_invariants().is_ok(), "{:?} のあと {:?}", act, s.doc().check_invariants());
     }
-    let end = s.doc().blocks().to_vec();
+    let (end, look) = (s.doc().blocks().to_vec(), s.doc().look.clone());
     while s.undo().is_some() {}
+    prop_assert_eq!(&s.doc().look, &None);
     prop_assert_eq!(s.doc().blocks(), &first[..]);
     while s.redo().is_some() {}
     // If it ended with an undo on the way, redo goes on to the end. One more round trip gives the same
@@ -336,8 +353,11 @@ fn run(steps: Vec<Step>, genko: Option<usize>) -> Result<(), TestCaseError> {
     prop_assert_eq!(s.doc().blocks(), &last[..]);
     for blocks in [end, last] {
         let mut d = Document::from_blocks(blocks, IdGen::fixed(3)).unwrap();
+        d.look = look.clone();
         let bytes = pw_export::save(&mut d, &pw_export::SaveOptions { draft: true, ..Default::default() }).unwrap();
-        prop_assert_eq!(shape(&pw_export::load(&bytes).unwrap().doc), shape(&d), "保存して開き直したもの");
+        let back = pw_export::load(&bytes).unwrap().doc;
+        prop_assert_eq!(&back.look, &d.look);
+        prop_assert_eq!(shape(&back), shape(&d), "保存して開き直したもの");
     }
     Ok(())
 }
