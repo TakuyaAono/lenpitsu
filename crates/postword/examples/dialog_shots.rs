@@ -1811,6 +1811,20 @@ fn font_first_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
         h.set_size(Vec2::new(1280.0, 800.0));
         h.run_steps(4);
     }
+    // "Add fonts", with all the fonts of one source selected
+    let mut g = start("b.toml");
+    g.get_all_by_label(&tr("font-first-later")).last().unwrap().click();
+    g.run_steps(4);
+    g.state_mut().open_font_get();
+    g.run_steps(5);
+    g.get_all_by_label(&tr("font-pick-all")).next().unwrap().click();
+    g.run_steps(4);
+    save(&mut g, dir, &format!("{lang}-font-get-all{suffix}.png"));
+    if scale == 1.0 {
+        g.set_size(Vec2::new(640.0, 400.0));
+        g.run_steps(4);
+        save(&mut g, dir, &format!("{lang}-font-get-all-small.png"));
+    }
     // While downloading, and when it failed
     h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
     h.run_steps(2);

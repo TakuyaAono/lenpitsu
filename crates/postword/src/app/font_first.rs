@@ -10,7 +10,7 @@ use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, NoticeKind};
 
 use super::App;
-use super::font_get::{Act, Batch, Fetch, Look, entry_row, list_problems, mb, own_fonts, own_row, source_heading, usable};
+use super::font_get::{Act, Batch, Fetch, Look, all_picked, entry_row, list_problems, mb, own_fonts, own_row, pick, source_heading, usable};
 use crate::font_catalog::{Entry, Source, catalog};
 
 /// The open window.
@@ -163,7 +163,10 @@ impl App {
                         }
                     }
                     for (source, list) in &groups {
-                        source_heading(ui, source, true);
+                        let all = if choosing { all_picked(&dir, list, &w.picked) } else { None };
+                        if source_heading(ui, source, true, all) {
+                            act = Some(Act::PickAll(list.clone(), all == Some(false)));
+                        }
                         widgets::row_list(ui, |ui| {
                             for (i, e) in list.iter().copied().enumerate() {
                                 let look = Look { rule: i > 0, buttons: false, waiting: running.is_some(), pick: choosing.then(|| w.picked.contains(&e.id)), ..Look::FULL };
@@ -179,10 +182,8 @@ impl App {
             w.height = out.inner;
             ctx.request_discard("font first height");
         }
-        if let Some(Act::Pick(id)) = act
-            && !w.picked.remove(&id)
-        {
-            w.picked.insert(id);
+        if let Some(a) = &act {
+            pick(&dir, &mut w.picked, a);
         }
         // "Try again" downloads only the rest
         let start = match (phase, out.button) {
@@ -253,7 +254,7 @@ impl App {
         ui.scope(|ui| {
             ui.spacing_mut().item_spacing.y = 0.0;
             for (source, list) in &groups {
-                source_heading(ui, source, false);
+                source_heading(ui, source, false, None);
                 widgets::row_list(ui, |ui| {
                     for (i, e) in list.iter().copied().enumerate() {
                         act = entry_row(ui, g, &dir, e, Look { waiting: g.waits(e), ..look(i) }).or(act.take());

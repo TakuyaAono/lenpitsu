@@ -26,7 +26,8 @@ type H = Harness<'static, App>;
 /// The number of times the network was used, and a connection that fails while `down`.
 struct Net {
     calls: AtomicUsize,
-    /// 0: works, 1: only gothic fails, 2: everything fails, 3: waits in the middle of a download.
+    /// 0: works, 1: only gothic fails, 2: everything fails, 3: waits in the middle of a download, 4: only
+    /// mincho fails.
     mode: AtomicUsize,
 }
 
@@ -71,7 +72,7 @@ impl Place {
         a.set_font_fetch(Arc::new(move |url, sink| {
             net.calls.fetch_add(1, Ordering::SeqCst);
             let mode = net.mode.load(Ordering::SeqCst);
-            if mode == 2 || mode == 1 && url.ends_with("g.ttc") {
+            if mode == 2 || mode == 1 && url.ends_with("g.ttc") || mode == 4 && url.ends_with("m.ttc") {
                 return Err(FetchError::Network(String::new()));
             }
             let data: &[u8] = if url.ends_with("OFL.txt") {
@@ -238,6 +239,55 @@ fn fonts_are_offered_once_and_can_be_got() {
     assert!(has_fonts(&out), "{:?}", h.state().message());
     assert!(h.state().message().unwrap().contains("例の明朝"), "{:?}", h.state().message());
     assert!(!h.state().is_dirty());
+    drop(h);
+
+    // "Select all" for each source. The first window
+    let get = |n: usize, size: usize| t!("font-first-get", count = n, size = mb(size));
+    let (all, none) = (tr("font-pick-all"), tr("font-pick-none"));
+    let mut h = p.start("c.toml", "f4", false);
+    press(&mut h, &none);
+    assert!(h.get_by_label(&tr("font-get")).accesskit_node_disabled());
+    press(&mut h, &all);
+    assert!(h.query_by_label(&both).is_some() && h.query_by_label(&none).is_some());
+    toggle(&mut h, "例の明朝");
+    assert!(h.query_by_label(&all).is_some(), "1 つ外すと、また全部を選べる");
+    press(&mut h, &tr("font-first-later"));
+
+    // The "Add fonts" window. Nothing is selected at first. Even if the first one fails, it moves on
+    h.state_mut().open_font_get();
+    h.run_steps(6);
+    assert!(h.query_by_label(&get(1, p.gothic.len())).is_none(), "初めの窓の選択を持ち込まない");
+    press(&mut h, &all);
+    p.net.mode.store(4, Ordering::SeqCst);
+    press(&mut h, &both);
+    let failed = t!("font-first-failed", fonts = "例の明朝");
+    wait(&mut h, "続ける", |h| h.state().message().is_some_and(|m| m.contains(&failed)));
+    assert!(h.state().message().unwrap().contains(&t!("font-get-done", font = "例のゴシック")));
+    let have = |id: &str| p.root.join("f4").join(id).join("OFL.txt").is_file();
+    assert!(have("t-gothic") && !have("t-mincho"));
+    assert!(has(&h, "font-get-network"), "取れなかったものの行に、理由を出す");
+    // Only what is left is selected and can be tried again. When everything is there, "Select all" does not
+    // appear
+    p.net.mode.store(0, Ordering::SeqCst);
+    press(&mut h, &get(1, p.mincho.len()));
+    wait(&mut h, "残り", |_| have("t-mincho"));
+    wait(&mut h, "終わり", |h| h.query_all_by_label(&tr("font-get")).last().is_some_and(|n| n.accesskit_node_disabled()));
+    assert!(h.query_by_label(&all).is_none() && h.query_by_label(&none).is_none());
+    // Stopping in the middle does not download the rest either
+    for _ in 0..2 {
+        h.get_all_by_label(&tr("font-remove")).next().unwrap().click();
+        h.run_steps(4);
+    }
+    wait(&mut h, "消える", |h| h.query_by_label(&all).is_some());
+    press(&mut h, &all);
+    p.net.mode.store(3, Ordering::SeqCst);
+    press(&mut h, &both);
+    assert!(h.query_by_label(&all).is_none() && h.query_by_label(&none).is_none(), "入手の間は選べない");
+    h.get_all_by_label(&tr("font-get-stop")).last().unwrap().click();
+    h.run_steps(4);
+    p.net.mode.store(0, Ordering::SeqCst);
+    wait(&mut h, "止まる", |h| h.query_by_label(&both).is_some());
+    assert!(!have("t-gothic") && !have("t-mincho"));
     h.state_mut().set_font_dir(None);
     drop(h);
     std::fs::remove_dir_all(&p.root).ok();

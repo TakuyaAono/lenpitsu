@@ -1,6 +1,6 @@
 //! The "Add fonts" window. Downloads run on a background thread and continue when the window is closed.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -43,8 +43,35 @@ pub(super) struct FontGet {
     samples: HashMap<String, egui::TextureHandle>,
     /// All the parts of the lists that could not be read are shown.
     pub all_problems: bool,
+    /// The selected ones in the "Add fonts" window.
+    picked: BTreeSet<String>,
     /// Height of the contents of the window (measured in the previous frame).
     height: f32,
+}
+
+/// The state of "Select all" of a source. `None` if there is nothing to select, true if everything is
+/// selected.
+pub(super) fn all_picked(dir: &Path, list: &[&'static Entry], picked: &BTreeSet<String>) -> Option<bool> {
+    let mut left = list.iter().filter(|e| !usable(dir, e)).peekable();
+    left.peek()?;
+    Some(left.all(|e| picked.contains(&e.id)))
+}
+
+/// Selecting and clearing.
+pub(super) fn pick(dir: &Path, picked: &mut BTreeSet<String>, act: &Act) {
+    match act {
+        Act::Pick(id) => {
+            if !picked.remove(id) {
+                picked.insert(id.clone());
+            }
+        }
+        Act::PickAll(list, on) => {
+            for e in list.iter().filter(|e| !usable(dir, e)) {
+                if *on { picked.insert(e.id.clone()) } else { picked.remove(&e.id) };
+            }
+        }
+        _ => {}
+    }
 }
 
 impl FontGet {
@@ -83,6 +110,8 @@ pub(super) enum Act {
     AddFiles,
     /// Selects or clears it.
     Pick(String),
+    /// Selects (true) or clears everything of a source.
+    PickAll(Vec<&'static Entry>, bool),
 }
 
 /// Whether it can be used already (downloaded, or this PC has a version that can be put into documents). BIZ
@@ -166,6 +195,7 @@ impl App {
     pub fn open_font_get(&mut self) {
         self.font_get.open = true;
         self.font_get.file_error = None;
+        self.font_get.picked.clear();
     }
 
     /// Receives the end of background downloads (even while the window is closed).
@@ -368,6 +398,21 @@ impl App {
         let t = pw_export::typeset::Typeset::of_doc(self.session.doc());
         let groups = catalog().groups(&t.language, &pw_i18n::language());
         let mine = catalog().own();
+        let running = self.font_get.batch.is_some();
+        if !running {
+            // Downloaded ones do not stay selected (so that they are not still selected after they are
+            // removed)
+            self.font_get.picked.retain(|id| catalog().get(id).is_some_and(|e| !usable(&dir, e)));
+        }
+        let picked: Vec<&'static Entry> = groups.iter().flat_map(|g| &g.1).copied().filter(|e| self.font_get.picked.contains(&e.id) && !usable(&dir, e)).collect();
+        // While a batch is downloading, it becomes the stop button
+        let go = if running {
+            t!("font-get-stop")
+        } else if picked.is_empty() {
+            t!("font-get")
+        } else {
+            t!("font-first-get", count = picked.len(), size = mb(picked.iter().map(|e| e.bytes()).sum()))
+        };
         let d = Dialog {
             id: egui::Id::unique("pw-font-get"),
             title: &title,
@@ -376,8 +421,11 @@ impl App {
             body: Some(self.font_get.height),
             note: &note,
             left_button: None,
-            buttons: &[FooterButton { kind: ButtonKind::Normal, text: &close, enabled: true }],
-            focus_button: Some(0),
+            buttons: &[
+                FooterButton { kind: if running { ButtonKind::Normal } else { ButtonKind::Primary }, text: &go, enabled: running || !picked.is_empty() },
+                FooterButton { kind: ButtonKind::Normal, text: &close, enabled: true },
+            ],
+            focus_button: Some(1),
         };
         let mut act = None;
         let g = &mut self.font_get;
@@ -387,10 +435,14 @@ impl App {
                 egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 16 }).show(ui, |ui| {
                     list_problems(ui, &mut g.all_problems);
                     for (source, list) in &groups {
-                        source_heading(ui, source, true);
+                        let all = if running { None } else { all_picked(&dir, list, &g.picked) };
+                        if source_heading(ui, source, true, all) {
+                            act = Some(Act::PickAll(list.clone(), all == Some(false)));
+                        }
                         widgets::row_list(ui, |ui| {
                             for (i, e) in list.iter().copied().enumerate() {
-                                act = entry_row(ui, g, &dir, e, Look { rule: i > 0, ..Look::FULL }).or(act.take());
+                                let look = Look { rule: i > 0, waiting: g.waits(e), pick: (!running).then(|| g.picked.contains(&e.id)), ..Look::FULL };
+                                act = entry_row(ui, g, &dir, e, look).or(act.take());
                             }
                         });
                     }
@@ -433,8 +485,18 @@ impl App {
             self.font_get.height = out.inner;
             ctx.request_discard("font get height");
         }
+        if let Some(a) = &act {
+            pick(&dir, &mut self.font_get.picked, a);
+        }
         self.font_act(act, &dir, ctx);
-        if out.cancelled || out.button == Some(0) {
+        if out.button == Some(0) {
+            if running {
+                self.stop_offered();
+            } else {
+                self.start_offered(picked, ctx);
+            }
+        }
+        if out.cancelled || out.button == Some(1) {
             self.font_get.open = false;
             if !self.dialog_open() {
                 self.canvas.focus();
@@ -463,16 +525,22 @@ impl App {
                     self.add_font_files(&f, ctx);
                 }
             }
-            Some(Act::Pick(_)) | None => {}
+            Some(Act::Pick(_) | Act::PickAll(..)) | None => {}
         }
     }
 }
 
-/// The heading of a source. With `link`, the page of the source is shown on the right.
-pub(super) fn source_heading(ui: &mut Ui, source: &Source, link: bool) {
+/// The heading of a source. With `link`, the page of the source is shown on the right. `all` comes from
+/// [`all_picked`]; if there is one, "Select all" or "Clear selection" is placed. True if that was pressed.
+pub(super) fn source_heading(ui: &mut Ui, source: &Source, link: bool, all: Option<bool>) -> bool {
+    let mut pressed = false;
     ui.add_space(if link { 20.0 } else { 12.0 });
     ui.horizontal(|ui| {
         ui.label(theme::heading(&source.name));
+        if let Some(on) = all {
+            ui.add_space(4.0);
+            pressed = widgets::small_button(ui, &if on { t!("font-pick-none") } else { t!("font-pick-all") }).clicked();
+        }
         if link {
             let shown = source.site.trim_start_matches("https://").trim_end_matches('/');
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
@@ -483,6 +551,7 @@ pub(super) fn source_heading(ui: &mut Ui, source: &Source, link: bool) {
         }
     });
     ui.add_space(8.0);
+    pressed
 }
 
 /// The parts of the lists that could not be read. If there are two or more, pressing shows them all.
