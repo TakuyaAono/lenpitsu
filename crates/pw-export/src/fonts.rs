@@ -104,6 +104,11 @@ pub fn names_in_file(data: &[u8]) -> Vec<String> {
     out
 }
 
+/// All the family names written in the file (names in English, Japanese and so on).
+pub fn all_names_in_file(data: &[u8]) -> Vec<String> {
+    (0..64).map_while(|i| pw_page::Face::new(data, i)).flat_map(|f| f.family_names()).collect()
+}
+
 impl Loaded {
     /// Whether it can be used for the language of this definition.
     pub fn covers(&self, t: &Typeset) -> bool {

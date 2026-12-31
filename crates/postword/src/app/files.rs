@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use pw_canvas::Canvas;
 use pw_core::AiPolicy;
 use pw_export::UNTITLED;
-use pw_model::{Document, Session};
+use pw_model::{Document, FontEmbedding, Session};
 use pw_ui::theme;
 
 use super::{App, font_embed, math, ruby};
@@ -385,7 +385,7 @@ impl App {
         }
     }
 
-    fn do_pending(&mut self, p: Pending) {
+    pub(super) fn do_pending(&mut self, p: Pending) {
         match p {
             Pending::New => self.replace_document(crate::lang::new_document(), None),
             Pending::Open => self.open_dialog(),
@@ -478,10 +478,16 @@ impl App {
                     file_name: format!("{}.epub", file_stem_for(&self.title)),
                     dir: self.save_hint.as_ref().or(self.path.as_ref()).and_then(|h| h.parent()).map(Path::to_path_buf),
                     reflow_only: self.reflow_only,
+                    fonts: self.session.doc().embedding != FontEmbedding::Never,
                     parent: self.hwnd,
                 };
                 match crate::save_dialog::ask(&request) {
-                    Ok(Some(c)) => (c.path, c.reflow_only),
+                    Ok(Some(c)) => {
+                        if !c.reflow_only {
+                            self.embed_on_save(c.fonts);
+                        }
+                        (c.path, c.reflow_only)
+                    }
                     Ok(None) => return,
                     Err(e) => {
                         self.notify(t!("file-save-failed", error = e));
@@ -491,6 +497,17 @@ impl App {
             }
         };
         self.save_checked(path, reflow_only, then);
+    }
+
+    /// Puts the check box of "Save as" into the settings of the document. Cleared means "None"; checked in a
+    /// document set to "None" means "Redistributable fonts". Otherwise nothing changes.
+    pub fn embed_on_save(&mut self, on: bool) {
+        let doc = self.session.doc_for_ops();
+        match (on, doc.embedding) {
+            (false, _) => doc.embedding = FontEmbedding::Never,
+            (true, FontEmbedding::Never) => doc.embedding = FontEmbedding::Auto,
+            (true, _) => {}
+        }
     }
 
     /// Saves to the known destination. If that overwrites a file changed elsewhere after it was opened, or a
@@ -509,7 +526,7 @@ impl App {
         if self.losses.as_ref().is_some_and(|l| same_file(&l.file, &path)) {
             self.overwrite = Some(Overwrite { path, reflow_only, changed: false, then });
         } else {
-            self.start_save(super::status::Saving { path, reflow_only, then, drop_losses: false, shown: false });
+            self.start_save(super::status::Saving { path, reflow_only, then, drop_losses: false, got: None, shown: false });
         }
     }
 
@@ -530,13 +547,31 @@ impl App {
         }
     }
 
+    /// Saves to the same place again after getting fonts. If the file changed elsewhere, the usual
+    /// confirmation appears.
+    pub(super) fn save_with_got(&mut self, path: PathBuf, then: Option<Pending>, got: super::font_warn::Got) {
+        if self.on_disk.as_ref().is_some_and(|d| d.changed(&path)) {
+            self.save_checked(path, self.reflow_only, then);
+        } else {
+            self.start_save(super::status::Saving { path, reflow_only: self.reflow_only, then, drop_losses: false, got: Some(got), shown: false });
+        }
+    }
+
     fn finish_save(&mut self, s: super::status::Saving) {
+        let named = self.path.as_deref() != Some(&s.path);
         if self.save_as(&s.path, s.reflow_only) {
             if s.drop_losses {
                 // The original contents are gone
                 self.losses = None;
             }
-            if let Some(p) = s.then {
+            if let Some(g) = &s.got {
+                self.tell_got(g);
+            }
+            if self.warn_left_fonts(named || s.got.is_some(), s.path, s.then.clone()) {
+                if let Some(g) = s.got {
+                    self.show_get_failure(g);
+                }
+            } else if let Some(p) = s.then {
                 self.do_pending(p);
             }
         }
@@ -592,7 +627,7 @@ impl App {
                     // If there are also things Lenpitsu cannot handle, ask about those next
                     self.save_over(o.path, o.reflow_only, o.then);
                 } else {
-                    self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, shown: false });
+                    self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, got: None, shown: false });
                 }
             }
             _ if out.cancelled || out.button.is_some() => self.overwrite = None,
@@ -721,6 +756,11 @@ impl App {
                 if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
                     msg = format!("{msg} {}", t!("file-exported-pictures", count = frames));
                 }
+                if form == Export::EpubFixed
+                    && let Some(s) = self.left_fonts_note()
+                {
+                    msg = format!("{msg} {s}");
+                }
                 if form == Export::Docx && self.has_shown_toc() {
                     msg = format!("{msg} {}", t!("toc-docx-note"));
                 }
@@ -758,8 +798,8 @@ impl App {
                 pw_export::markdown::write_with(self.session.doc(), &folder, &images).into_bytes()
             }
             Export::EpubFixed => {
-                let opts = pw_export::SaveOptions { untitled: title, ..Default::default() };
-                pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &self.layout_cache)?
+                let opts = pw_export::SaveOptions { untitled: title, free_fonts: self.free_fonts(), ..Default::default() };
+                pw_export::save_fixed_with(self.session.doc_for_ops(), &opts, &mut self.layout_cache)?
             }
             Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
@@ -813,6 +853,7 @@ impl App {
             draft,
             title_from_file: self.session.doc().meta.title_from_file,
             untitled,
+            free_fonts: self.free_fonts(),
         }
     }
 
@@ -968,6 +1009,9 @@ impl App {
         self.settings = None;
         self.about = None;
         self.overwrite = None;
+        if self.font_first.take().is_some() {
+            self.mark_fonts_offered();
+        }
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
         self.commit_ime();
         if self.needs_confirm() {

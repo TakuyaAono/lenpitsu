@@ -1144,9 +1144,6 @@ doc-fonts-sample-heading = The Library in Spring 春の図書室
 doc-fonts-sample-1 = I opened a half-read book by the window.
 doc-fonts-sample-2 = 雨の音が遠くなる。 April 2026
 font-get-title = Add fonts
-font-get-google = Get from Google Fonts
-font-get-noto = Get from the official Noto project
-font-get-free = Free to use
 font-get-note = Goes online only when you get a font. Your document is never sent
 font-get = Get
 font-get-stop = Stop
@@ -1156,8 +1153,23 @@ font-got = Added
 font-on-pc = On this PC
 font-remove = Remove
 font-removed = Removed { $font } from Lenpitsu
-font-own = Use fonts you already have
-    .note = Fonts installed in Windows are already in the list. Add others from a file.
+font-own-group = Fonts you added
+font-own-note = Fonts installed in Windows are already in the list. Add others from a file.
+font-suggested = Suggested
+font-few-kanji = Some rare kanji are shown in another font
+font-sample-later = A sample appears after you get it
+font-made-by = Made by { $maker }
+font-size = { $size } MB
+font-first-license = Read the license
+settings-font-file = Added from a file
+# Messages about the font list files. $key is the name of an item in the file, shown as it is
+font-list-spare = Could not read the font list ({ $file }). Using the copy built into Lenpitsu.
+font-list-line = Could not read line { $line } of { $file }. Showing only the fonts that could be read.
+font-list-same = “{ $id }” in { $file } is already used in the Lenpitsu list. Use another name.
+font-list-license = “{ $id }” in { $file } has a license this version cannot use (only OFL-1.1 can be used).
+font-list-item = Cannot use “{ $id }” in { $file }: { $reason }
+font-list-wrong = “{ $key }” is not written correctly
+font-list-more = { $count } more
 font-add-file = Add from a file…
 file-filter-font = Fonts
 font-get-done = { $font } is ready to use
@@ -1174,6 +1186,8 @@ font-kind-gothic = Sans serif
 font-kind-maru-gothic = Rounded
 font-kind-ud-mincho = UD serif
 font-kind-ud-gothic = UD sans serif
+font-kind-serif = Serif
+font-kind-sans = Sans serif
 
 # Fonts to include
 font-embed-title = Choose fonts to include
@@ -1190,10 +1204,6 @@ font-embed-done = { $count ->
    *[other] { $count } fonts will be included the next time you save
 }
 font-embed-done-none = No fonts will be included
-font-embed-section = Included fonts
-font-embed-off = No fonts are included
-font-embed-on = { $fonts }
-font-embed-why = Included fonts let readers see the same letter shapes even without the fonts on their device.
 font-embed-replaced = { $from } → { $to }
 font-embed-undo = Undo
 font-embed-part = Only the characters you use are included
@@ -1207,6 +1217,66 @@ font-embed-get = Get from Google Fonts…
 font-embed-get-hint = The version on this PC cannot be embedded, but the Google Fonts version can
 font-embed-missing = Not on this PC, so it cannot be included
 font-embed-carried = Kept as it is in the file you opened
+
+embed = Included fonts
+embed-auto = Redistributable fonts
+embed-choose = Choose
+embed-none = None
+embed-in = Included: { $fonts } (only the characters you use)
+embed-out = Cannot be included: { $fonts }
+embed-why = Only the characters you use are included. Letter shapes may still differ on e-readers that ignore the fonts in the file.
+embed-none-note = Letter shapes may change for readers who do not have the same fonts. You will not be told when you save.
+embed-reflow-note = Shown in the font each reader chooses.
+embed-change = Change in Saved form and language
+embed-save-check = Include fonts (fixed form)
+embed-warn = Some fonts were not included
+embed-warn-body = “{ $title }” is saved, but these fonts are not in the file. The letter shapes may look different on other PCs and e-readers.
+embed-no = Not redistributable
+embed-unknown = Not known
+embed-get-hint = The { $source } version can be included ({ $size } MB)
+embed-may-choose = You can decide whether to include it with “Choose…”
+embed-warn-once = You will not be told again about these fonts
+embed-quiet = Do not show font warnings for this document
+embed-quiet-back = You can change this any time in Document settings
+embed-quiet-note = Applies only when you save on this PC. People you give the document to may still see the warning.
+embed-get = Get and include
+embed-pick = Choose…
+embed-leave = Leave as is
+embed-getting = Getting { $font }
+embed-get-failed = Could not get the font. { $reason }. Your document is saved.
+embed-got = Saved with { $fonts } included
+embed-got-pages = Saved with { $fonts } included. The number of pages changed from { $old } to { $new }
+embed-left-out = Fonts not included in the document: { $fonts }
+embed-save-failed = Could not save the font warning setting: { $error }
+
+font-first = Get fonts
+font-first-body = Get these fonts to include them in your documents. Letter shapes are then more likely to stay the same on other PCs and e-readers.
+font-first-two = { $a } and { $b }
+font-first-later-note = You can write without them. After you get them, choose them under Fonts in Document settings. You can also get them later from Fonts in Settings.
+font-first-get = { $count ->
+    [one] Get 1 font ({ $size } MB)
+   *[other] Get { $count } fonts ({ $size } MB)
+}
+font-first-later = Later
+font-first-getting = Getting the fonts you chose. You can start writing now.
+font-first-close = Close and start writing
+font-first-goes-on = The fonts keep coming after you close this
+font-first-done = Your fonts are ready to use.
+font-first-start = Start writing
+font-first-again = Try again ({ $size } MB)
+font-first-some = { $count ->
+    [one] Could not get 1 font. You can still write.
+   *[other] Could not get { $count } fonts. You can still write.
+}
+font-first-none = Could not get the fonts. You can still write.
+font-first-failed = Could not get { $fonts }. Try again from Fonts in Settings
+font-first-saving = Still getting { $fonts }. Save again after that to include them
+settings-font = Fonts
+settings-font-intro = Add fonts for your documents. You can use them in any document on this PC.
+settings-font-added = Added fonts
+settings-font-size = { $size } MB in total
+settings-font-empty = None yet.
+settings-font-where = Choose the font for a document under Fonts in Document settings.
 font-license = License
 font-license-none = This font has no license text
 font-class = Type

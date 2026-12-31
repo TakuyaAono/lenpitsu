@@ -216,6 +216,7 @@ fn everything_comes_back() {
     d.grid = Some(pw_model::GridSetup { chars: 30, strict: true, ..Default::default() });
     d.body_text = Some(pw_model::BodyText { size: 110, pitch: 200 });
     d.fonts.body = Some("Yu Mincho".into());
+    d.embedding = pw_model::FontEmbedding::Chosen;
     d.embed_fonts = vec!["Yu Mincho".into()];
 
     let mut h = t.open(d);

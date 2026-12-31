@@ -202,15 +202,16 @@ fn embedding_from_the_document_settings_waits_for_apply() {
     let mut h = harness(doc);
     let choose = |h: &mut Harness<'_, App>| {
         run(h, ids::FONTS);
-        h.get_by_label(&tr("font-embed-off"));
-        h.get_by_label(&tr("font-embed-open")).click();
-        h.run_steps(4);
+        for key in ["embed-change", "embed-choose", "font-embed-open"] {
+            h.get_by_label(&tr(key)).click();
+            h.run_steps(4);
+        }
         h.get_by_label(&tr("font-embed-all")).click();
         h.run_steps(2);
         h.get_all_by_label(&tr("doc-settings-apply")).last().unwrap().click();
         h.run_steps(4);
         assert!(h.query_by_label(&tr("font-embed-title")).is_none());
-        assert!(h.query_by_label(&tr("font-embed-off")).is_none());
+        assert!(h.query_by_label(&tr("font-embed-none")).is_none());
         assert!(h.state().session().doc().embed_fonts.is_empty(), "まだ入らない");
     };
     choose(&mut h);

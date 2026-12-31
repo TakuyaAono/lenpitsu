@@ -107,6 +107,8 @@ pub(super) struct Saving {
     pub then: Option<Pending>,
     /// Overwrites, discarding what Lenpitsu cannot handle in the original file.
     pub drop_losses: bool,
+    /// What to tell when saving again after getting fonts is done.
+    pub got: Option<super::font_warn::Got>,
     /// "Saving" has been shown on screen.
     pub shown: bool,
 }

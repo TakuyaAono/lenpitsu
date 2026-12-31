@@ -1766,7 +1766,10 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     h.state_mut().run(pw_core::ids::FONTS, &ctx);
     h.run_steps(4);
     save(&mut h, dir, &format!("{lang}-font-base{suffix}.png"));
-    h.get_by_label(&pw_i18n::tr("font-embed-open")).click();
+    for key in ["embed-change", "embed-choose", "font-embed-open"] {
+        h.get_by_label(&pw_i18n::tr(key)).click();
+        h.run_steps(4);
+    }
     h.run_steps(5);
     h.get_all_by_label(&pw_i18n::tr("font-replace")).last().unwrap().click();
     h.run_steps(4);
@@ -1784,6 +1787,114 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     }
 }
 
+/// The window on the first start, and "Fonts" in the settings.
+fn font_first_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_i18n::tr;
+    let root = std::env::temp_dir().join(format!("pw-first-shots-{}", std::process::id()));
+    let start = |name: &str| {
+        let mut a = App::new(sample_document(), None);
+        a.set_autosave_root(None);
+        a.set_font_dir(Some(root.join("fonts")));
+        a.set_settings_path(Some(root.join(name)));
+        a.set_font_fetch(std::sync::Arc::new(|_, _| Err(postword::fetch::FetchError::Network(String::new()))));
+        a.offer_fonts(false);
+        let mut h = harness(a, scale);
+        h.run_steps(5);
+        h
+    };
+    let mut h = start("a.toml");
+    save(&mut h, dir, &format!("{lang}-font-first{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-font-first-small.png"));
+        h.set_size(Vec2::new(1280.0, 800.0));
+        h.run_steps(4);
+    }
+    // While downloading, and when it failed
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    save(&mut h, dir, &format!("{lang}-font-first-failed{suffix}.png"));
+    h.get_all_by_label(&tr("dialog-close")).last().unwrap().click();
+    h.run_steps(4);
+    h.state_mut().open_settings(postword::SettingsTab::Font);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font-failed{suffix}.png"));
+    let mut h = start("a.toml");
+    h.state_mut().open_settings(postword::SettingsTab::Font);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font-empty{suffix}.png"));
+    for (id, file) in [("shippori-mincho", "ShipporiMincho-Regular.ttf"), ("shippori-mincho", "ShipporiMincho-Bold.ttf")] {
+        std::fs::create_dir_all(root.join("fonts").join(id)).unwrap();
+        std::fs::write(root.join("fonts").join(id).join(file), b"x").unwrap();
+    }
+    h.state_mut().fake_font_get("zen-old-mincho", "zen-maru-gothic");
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font{suffix}.png"));
+    h.state_mut().set_font_dir(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// The warning when saving, and "Included fonts" in the document settings.
+fn font_warn_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    let root = std::env::temp_dir().join(format!("pw-warn-shots-{}", std::process::id()));
+    std::fs::create_dir_all(&root).unwrap();
+    let mut a = App::new(sample_document(), None);
+    a.set_font_dir(Some(root.join("fonts")));
+    a.set_autosave_root(None);
+    let last = a.session().doc().blocks().last().unwrap().id.clone();
+    let sel = pw_model::Selection { anchor: pw_model::Position::new(last.clone(), 0), focus: pw_model::Position::new(last, 1) };
+    let _ = pw_canvas::edit::set_font(a.session_and_ai().0, &sel, Some("Yu Mincho"), 0);
+    let mut h = harness(a, scale);
+    h.run_steps(3);
+    let name = match lang { "ja" => "図書館の一年.epub", "en" => "A Year at the Library.epub", _ => "图书馆的一年.epub" };
+    h.state_mut().save_checked(root.join(name), false, None);
+    h.run_steps(5);
+    save(&mut h, dir, &format!("{lang}-embed-warn{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-embed-warn-small.png"));
+        h.set_size(Vec2::new(1280.0, 800.0));
+        h.run_steps(4);
+    }
+    h.get_by_label(&pw_i18n::tr("embed-leave")).click();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().run(pw_core::ids::FONTS, &ctx);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-embed-fonts-tab{suffix}.png"));
+    h.get_by_label(&pw_i18n::tr("embed-change")).click();
+    h.run_steps(4);
+    for (key, name) in [("embed-auto", "auto"), ("embed-choose", "choose"), ("embed-none", "none"), ("doc-settings-reflow", "reflow")] {
+        h.get_all_by_label_contains(&pw_i18n::tr(key)).last().unwrap().click();
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-embed-{name}{suffix}.png"));
+    }
+    h.state_mut().set_font_dir(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
+/// A sample of the user's list.
+const MY_FONTS: &str = r#"
+[[fonts]]
+id = "example-gyosho"
+name = "例の行書"
+families = ["Example Gyosho"]
+source = "google"
+kind = "mincho"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://example.com/"
+license_file = "OFL.txt"
+files = [{ path = "a.ttf", bytes = 4200000, sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }]
+"#;
+
 /// The "Add fonts" window. Downloaded fonts are dummy files; progress and failure are samples.
 fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let root = std::env::temp_dir().join(format!("pw-font-shots-{}", std::process::id()));
@@ -1795,11 +1906,17 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let mut a = App::new(sample_document(), None);
     a.set_font_dir(Some(fonts));
     a.fake_font_get("zen-old-mincho", "zen-maru-gothic");
+    // The user's list, and parts that cannot be read
+    postword::font_catalog::set_catalog(postword::font_catalog::Catalog::read(None, Some(MY_FONTS)));
     a.open_font_get();
     let mut h = harness(a, scale);
     h.run_steps(5);
     save(&mut h, dir, &format!("{lang}-font-get{suffix}.png"));
     if scale == 1.0 {
+        // The whole
+        h.set_size(Vec2::new(1000.0, 1500.0));
+        h.run_steps(6);
+        save(&mut h, dir, &format!("{lang}-font-get-all.png"));
         h.set_size(Vec2::new(640.0, 400.0));
         h.run_steps(4);
         save(&mut h, dir, &format!("{lang}-font-get-small.png"));
@@ -2331,6 +2448,8 @@ fn main() {
                 font_shots(&dir, lang, scale, suffix);
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
+                font_warn_shot(&dir, lang, scale, suffix);
+                font_first_shot(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);

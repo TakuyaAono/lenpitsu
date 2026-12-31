@@ -430,7 +430,12 @@ fn settings(old: &Document, old_reflow: bool, new: &Document, now: &DocFormat) -
     let (a, b) = (&old.fonts, &new.fonts);
     add(format!("{fonts} {}", t!("group-insert-math")), font(&a.math), font(&b.math));
     let names = |v: &[String]| or_none(&v.iter().map(|n| super::font_list::shown_name(n)).collect::<Vec<_>>().join(&t!("list-separator")));
-    add(t!("history-embedded"), names(&old.embed_fonts), names(&new.embed_fonts));
+    let how = |d: &Document| match d.embedding {
+        pw_model::FontEmbedding::Auto => t!("embed-auto"),
+        pw_model::FontEmbedding::Chosen => names(&d.embed_fonts),
+        pw_model::FontEmbedding::Never => t!("embed-none"),
+    };
+    add(t!("history-embedded"), how(old), how(new));
     let title = |d: &Document| if d.meta.title_from_file { t!("history-title-as-file") } else { d.meta.title.clone() };
     add(t!("doc-settings-doc-title"), title(old), title(new));
     add(t!("doc-settings-author"), or_none(&old.meta.author), or_none(&new.meta.author));

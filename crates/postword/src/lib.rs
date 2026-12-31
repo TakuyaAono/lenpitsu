@@ -7,6 +7,7 @@ pub mod claude_link;
 pub mod clients;
 pub mod fetch;
 mod folder;
+pub mod font_catalog;
 pub mod font_store;
 pub mod lang;
 #[cfg(not(windows))]

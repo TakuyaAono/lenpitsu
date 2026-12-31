@@ -20,7 +20,10 @@ type H = Harness<'static, App>;
 
 fn sized(width: f32, lang: &str) -> H {
     std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer(lang)));
-    let mut app = App::new(Document::new(), None);
+    let mut doc = Document::new();
+    // The font warning when saving is not checked here
+    doc.embedding = pw_model::FontEmbedding::Never;
+    let mut app = App::new(doc, None);
     app.set_autosave_root(None);
     common::show(app, (width, 700.0), 0.05, 3)
 }

@@ -22,7 +22,7 @@ mod toc;
 pub mod text;
 
 pub use block::{Block, BlockAttrs, BlockId, BlockKind};
-pub use doc::{Applied, Document, Metadata, Mode, ModelError, TitleState};
+pub use doc::{Applied, Document, FontEmbedding, Metadata, Mode, ModelError, TitleState};
 pub use history::{COALESCE_MS, Coalesce, Restored, RevertError, Session};
 pub use id::IdGen;
 pub use marks::{Mark, MarkKind, MarkSet, OBJECT};

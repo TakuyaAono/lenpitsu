@@ -41,7 +41,7 @@ fn a_font_file_can_be_added_used_and_removed() {
     h.run_steps(4);
     h.get_by_label(&tr("font-add")).click();
     h.run_steps(4);
-    h.get_by_label(&tr("font-get-google"));
+    h.get_by_label(&tr("font-own-group"));
 
     // Add a copy of a font Windows also has
     let src = PathBuf::from(std::env::var("WINDIR").unwrap()).join("Fonts/consola.ttf");
@@ -58,6 +58,8 @@ fn a_font_file_can_be_added_used_and_removed() {
     assert!(pw_export::fonts::book().added_files().contains(&to));
     // Let the canvas read it too before removing (it must be removable while in use)
     h.run_steps(4);
+    h.get_by_label(&tr("font-remove")).scroll_to_me();
+    h.run_steps(6);
     h.get_by_label(&tr("font-remove")).click();
     h.run_steps(2);
     assert!(!to.exists(), "{:?}", h.state().message());
@@ -67,6 +69,6 @@ fn a_font_file_can_be_added_used_and_removed() {
     h.run_steps(8);
     h.get_all_by_label(&tr("dialog-close")).last().unwrap().click();
     h.run_steps(3);
-    assert!(h.query_by_label(&tr("font-get-google")).is_none());
+    assert!(h.query_by_label(&tr("font-own-group")).is_none());
     std::fs::remove_dir_all(&root).ok();
 }

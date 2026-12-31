@@ -61,7 +61,7 @@ impl Icon {
             Icon::Folded | Icon::Unfolded | Icon::DotOn | Icon::DotOff => vec2(10.0, 10.0),
             Icon::Portrait | Icon::Landscape => vec2(16.0, 16.0),
             Icon::File => vec2(20.0, 24.0),
-            Icon::FixedPages | Icon::FlowingText => vec2(100.0, 62.0),
+            Icon::FixedPages | Icon::FlowingText => vec2(44.0, 28.0),
         }
     }
 
@@ -152,27 +152,22 @@ impl Icon {
             Icon::Portrait => page(3.5, 1.5, 9.0, 13.0, 0, 1.3),
             Icon::Landscape => page(1.5, 3.5, 13.0, 9.0, 0, 1.3),
             Icon::FixedPages => {
-                page(2.0, 2.0, 42.0, 58.0, 1, 1.4);
-                page(54.0, 2.0, 42.0, 58.0, 1, 1.4);
-                for i in 0..5 {
-                    let y = 12.0 + 9.0 * i as f32;
-                    line((9.0, y), (37.0, y), 1.4);
+                page(1.0, 1.0, 19.0, 26.0, 1, 1.3);
+                page(24.0, 1.0, 19.0, 26.0, 1, 1.3);
+                for i in 0..4 {
+                    let y = 7.0 + 5.0 * i as f32;
+                    line((5.0, y), (16.0, y), 1.3);
                 }
                 for i in 0..2 {
-                    let y = 12.0 + 9.0 * i as f32;
-                    line((61.0, y), (89.0, y), 1.4);
+                    let y = 7.0 + 5.0 * i as f32;
+                    line((28.0, y), (39.0, y), 1.3);
                 }
             }
             Icon::FlowingText => {
-                page(2.0, 2.0, 27.0, 58.0, 4, 1.4);
-                page(40.0, 10.0, 56.0, 42.0, 4, 1.4);
-                for i in 0..6 {
-                    let y = 11.0 + 8.0 * i as f32;
-                    line((8.0, y), (23.0, y), 1.4);
-                }
+                page(13.0, 1.0, 18.0, 26.0, 3, 1.3);
                 for i in 0..4 {
-                    let y = 18.0 + 8.0 * i as f32;
-                    line((47.0, y), (89.0, y), 1.4);
+                    let y = 7.0 + 5.0 * i as f32;
+                    line((17.0, y), (27.0, y), 1.3);
                 }
             }
         }
@@ -265,7 +260,7 @@ pub fn check_box(ui: &mut Ui, checked: bool, enabled: bool, name: &str) -> Respo
     resp
 }
 
-fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
+pub fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
     let r = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(18.0));
     let (fill, line) = match (checked, enabled) {
         (true, _) => (theme::AI_BLUE, theme::AI_BLUE),
@@ -1132,8 +1127,23 @@ fn segmented_widths(ui: &mut Ui, widths: &[f32], selected: usize, items: &[(Opti
     picked
 }
 
-/// A choice with a picture (one card).
+/// The height of a [`choice_card`]. It matches the tallest of the cards in a row.
+pub fn choice_card_height(ui: &Ui, width: f32, icon: Icon, name: &str, text: &str) -> f32 {
+    let (name, text) = choice_card_text(ui, width, icon, name, text);
+    (name.size().y + 2.0 + text.size().y).max(icon.size().y) + 28.0
+}
+
+type Galley = std::sync::Arc<egui::Galley>;
+
+fn choice_card_text(ui: &Ui, width: f32, icon: Icon, name: &str, text: &str) -> (Galley, Galley) {
+    let w = width - icon.size().x - 48.0;
+    let p = ui.painter();
+    (p.layout(name.to_string(), theme::bold(14.0), theme::INK, w), p.layout(text.to_string(), egui::FontId::proportional(13.0), theme::INK_SOFT, w))
+}
+
+/// A choice with a picture (one card, with the picture on the left).
 pub fn choice_card(ui: &mut Ui, size: Vec2, selected: bool, icon: Icon, name: &str, text: &str) -> Response {
+    let (title, body) = choice_card_text(ui, size.x, icon, name, text);
     let (rect, resp) = ui.allocate_exact_size(size, Sense::click());
     resp.widget_info(|| WidgetInfo::selected(Role::RadioButton, true, selected, format!("{name} {text}")));
     let (fill, stroke) = if selected {
@@ -1145,14 +1155,11 @@ pub fn choice_card(ui: &mut Ui, size: Vec2, selected: bool, icon: Icon, name: &s
     };
     let p = ui.painter();
     p.rect(rect, CornerRadius::same(8), fill, stroke, StrokeKind::Inside);
-    let at = rect.min + vec2(16.0, 16.0);
-    icon.paint(p, at, theme::INK_SOFT);
-    let y = at.y + icon.size().y + 12.0;
-    let g = p.layout_no_wrap(name.to_string(), theme::bold(14.0), theme::INK);
-    let y2 = y + g.size().y + 2.0;
-    p.galley(pos2(at.x, y), g, theme::INK);
-    let g = p.layout(text.to_string(), egui::FontId::proportional(13.0), theme::INK_SOFT, size.x - 32.0);
-    p.galley(pos2(at.x, y2), g, theme::INK_SOFT);
+    icon.paint(p, pos2(rect.left() + 16.0, rect.center().y - icon.size().y / 2.0), theme::INK_SOFT);
+    let at = rect.min + vec2(icon.size().x + 32.0, 14.0);
+    let below = title.size().y + 2.0;
+    p.galley(at, title, theme::INK);
+    p.galley(at + vec2(0.0, below), body, theme::INK_SOFT);
     if resp.has_focus() {
         focus_ring(ui, rect);
     }

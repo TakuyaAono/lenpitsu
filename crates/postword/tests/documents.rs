@@ -145,6 +145,7 @@ fn recovery_keeps_fonts_missing_from_this_pc() {
     let mut a = app(&t.0);
     let d = a.session_and_ai().0.doc_for_ops();
     d.fonts.body = Some(real.into());
+    d.embedding = pw_model::FontEmbedding::Chosen;
     d.embed_fonts = vec![real.into()];
     let bytes = pw_export::epub::save(d, &Default::default()).unwrap();
     // Rename a font to get a document with a font that is not on this PC
@@ -295,4 +296,22 @@ fn a_file_changed_elsewhere_is_not_overwritten_silently() {
     std::fs::remove_file(&file).unwrap();
     save(&mut h);
     assert!(!asked(&h) && file.is_file());
+}
+
+/// The check box of "Save as" becomes the setting of the document and stays. What the user chose does not
+/// change if it is left checked.
+#[test]
+fn the_save_dialog_decides_whether_fonts_go_in() {
+    use pw_model::FontEmbedding::{Auto, Chosen, Never};
+    let mut a = App::new(pw_model::Document::new(), None);
+    a.set_autosave_root(None);
+    let to = std::env::temp_dir().join(format!("pw-save-check-{}.epub", std::process::id()));
+    for (was, on, now) in [(Auto, true, Auto), (Auto, false, Never), (Never, false, Never), (Never, true, Auto), (Chosen, true, Chosen), (Chosen, false, Never)] {
+        a.session_and_ai().0.doc_for_ops().embedding = was;
+        a.embed_on_save(on);
+        a.save_checked(to.clone(), false, None);
+        let doc = pw_export::load(&std::fs::read(&to).unwrap()).unwrap().doc;
+        assert_eq!(doc.embedding, now, "{was:?} {on}");
+    }
+    std::fs::remove_file(&to).unwrap();
 }

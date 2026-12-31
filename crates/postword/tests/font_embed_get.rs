@@ -9,23 +9,11 @@ use std::path::PathBuf;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use postword::{App, font_store, sample_document};
+use common::installable;
+use postword::font_catalog::catalog;
+use postword::{App, sample_document};
 use pw_core::command::ids;
 use pw_i18n::tr;
-
-/// A copy of the BIZ UD fonts of Windows with only the embedding permission changed (passes for the
-/// downloaded version).
-fn installable(mut d: Vec<u8>) -> Vec<u8> {
-    let n = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
-    for i in 0..n(&d, 8) {
-        let face = n(&d, 12 + 4 * i);
-        let tables = usize::from(u16::from_be_bytes([d[face + 4], d[face + 5]]));
-        let os2 = (0..tables).map(|t| face + 12 + 16 * t).find(|t| &d[*t..t + 4] == b"OS/2").unwrap();
-        let at = n(&d, os2 + 8) + 8;
-        d[at..at + 2].copy_from_slice(&[0, 0]);
-    }
-    d
-}
 
 #[test]
 fn a_font_that_cannot_be_embedded_can_be_got() {
@@ -51,18 +39,18 @@ fn a_font_that_cannot_be_embedded_can_be_got() {
     h.get_all_by_label(&tr("font-embed-get")).next().unwrap().click();
     h.run_steps(4);
     // It can be downloaded even when it says "On this PC"
-    h.get_by_label(&tr("font-get-google"));
+    h.get_by_label(&tr("font-own-group"));
     assert!(h.query_all_by_label(&tr("font-get")).count() >= 2);
 
     // Pretend it was downloaded
     for (id, data) in [("biz-ud-mincho", mincho), ("biz-ud-gothic", gothic)] {
-        let e = font_store::CATALOG.iter().find(|e| e.id == id).unwrap();
+        let e = catalog().get(id).unwrap();
         let to = dir.join(id);
         std::fs::create_dir_all(&to).unwrap();
         std::fs::write(to.join("OFL.txt"), "SIL OPEN FONT LICENSE").unwrap();
         let data = installable(data);
         for f in &e.files {
-            std::fs::write(to.join(f.url.rsplit('/').next().unwrap()), &data).unwrap();
+            std::fs::write(to.join(f.file_name()), &data).unwrap();
         }
     }
     h.state_mut().set_font_dir(Some(dir.clone()));
@@ -85,7 +73,7 @@ fn a_font_that_cannot_be_embedded_can_be_got() {
 /// The downloadable entry is found even by the name of a font in a set.
 #[test]
 fn catalog_entries_are_found_by_family() {
-    let id = |n: &str| font_store::entry_for(n).map(|e| e.id.as_str());
+    let id = |n: &str| catalog().entry_for(n).map(|e| e.id.as_str());
     assert_eq!(id("BIZ UDPMincho"), Some("biz-ud-mincho"));
     assert_eq!(id("BIZ UDGothic"), Some("biz-ud-gothic"));
     assert_eq!(id("Yu Mincho"), None);

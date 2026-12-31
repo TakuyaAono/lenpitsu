@@ -9,7 +9,7 @@
 //! otherwise the first rendition. Information specific to the application (protected blocks, AI permission,
 //! layout mode) goes into `postword/manifest.json`.
 
-use crate::embed::EmbeddedFont;
+use crate::embed::{Carried, Chars, EmbeddedFont};
 use crate::images::{self, Images};
 use std::io::Cursor;
 
@@ -18,7 +18,7 @@ use epub_multi::{
     nav_xhtml, resolve_href,
 };
 use crate::flow::{PackagePart, Width};
-use pw_model::{MarkKind, BaseFonts, BodyText, Document, GridSetup, IdGen, ImageData, Mode, PageSetup, Picture};
+use pw_model::{MarkKind, BaseFonts, BodyText, Document, FontEmbedding, GridSetup, IdGen, ImageData, Mode, PageSetup, Picture};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -31,12 +31,25 @@ use crate::flow::{self, ReadNotes};
 ///
 /// - 1: the first form
 /// - 2: the table of contents and the look (added in 2026.12.31.01, but the number stayed 1)
-pub const FORMAT_VERSION: u32 = 2;
+/// - 3: documents set to include no fonts (saving in an earlier version loses the choice, and the next
+///   version would include fonts)
+pub const FORMAT_VERSION: u32 = 3;
 
 /// The number needed to read the document. A document that uses nothing new is written with the smaller
 /// number, so that no message appears in earlier versions.
 fn format_for(doc: &Document) -> u32 {
-    if doc.toc().is_some() || doc.look.is_some() { 2 } else { 1 }
+    let no_fonts = match doc.embedding {
+        FontEmbedding::Auto => false,
+        FontEmbedding::Chosen => doc.embed_fonts.is_empty(),
+        FontEmbedding::Never => true,
+    };
+    if no_fonts {
+        3
+    } else if doc.toc().is_some() || doc.look.is_some() {
+        2
+    } else {
+        1
+    }
 }
 const FLOW_OPF: &str = "flow/package.xml";
 /// The name used when there is only the reflowable version. Kindle can convert neither a zip with two `.opf`
@@ -102,6 +115,14 @@ pub struct AppManifest {
     /// Embedded fonts (only those the user chose).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub embedded_fonts: Vec<EmbeddedRecord>,
+    /// How the fonts to include are decided (`auto`, `chosen`, `never`. Empty for old files without a
+    /// record).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub font_embedding: String,
+    /// The fonts that appear on the pages of the author's layout version (without formulas). Used to tell,
+    /// without laying out again, when they can now be included.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub page_fonts: Vec<String>,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
@@ -207,6 +228,14 @@ pub struct SaveOptions {
     pub title_from_file: bool,
     /// Title for a document without one. If empty, [`UNTITLED`].
     pub untitled: String,
+    /// Fonts the user marked as redistributable after checking the license (family names).
+    pub free_fonts: std::collections::BTreeSet<String>,
+}
+
+/// The result of `f`. If it stops partway because a font cannot be read, continues with `other` (so that a
+/// font never keeps the text from being saved).
+fn or_else_panicking<T>(f: impl FnOnce() -> T, other: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| other())
 }
 
 /// What a document without a name or title is called (window title, initial file name, `dc:title` of an EPUB
@@ -220,7 +249,9 @@ pub struct LayoutCache {
     /// Number of layouts done (for checking whether it was reused).
     builds: usize,
     /// Fonts that were in the opened file (so that fonts not on this PC remain when saving again).
-    carried: Vec<EmbeddedFont>,
+    carried: Carried,
+    /// Fonts that appeared on the pages but were not included in the document in the previous save.
+    left_out: Vec<String>,
     /// The pages could not be laid out at the last save.
     failed: bool,
     #[cfg(test)]
@@ -236,6 +267,11 @@ struct BuiltLayout {
     /// every save).
     files: Vec<(String, Vec<u8>)>,
     pages: usize,
+    /// The digest of the contents without the fonts (empty if taken over from the opened file).
+    content_hash: String,
+    /// The fonts that appear on the pages and their characters (no characters if taken over from the opened
+    /// file). `None` for old files without a record.
+    page_fonts: Option<Chars>,
 }
 
 impl LayoutCache {
@@ -246,7 +282,13 @@ impl LayoutCache {
 
     /// Names of the fonts that were in the opened file.
     pub fn carried_fonts(&self) -> Vec<String> {
-        self.carried.iter().map(|f| f.family.clone()).collect()
+        self.carried.fonts.iter().map(|f| f.family.clone()).collect()
+    }
+
+    /// Fonts that appeared on the pages but were not included in the document in the previous save (one with
+    /// the author's layout version).
+    pub fn left_out(&self) -> &[String] {
+        &self.left_out
     }
 
     /// Whether the pages could not be laid out at the last save (the text is saved as a reflowable version).
@@ -271,17 +313,16 @@ impl LayoutCache {
 }
 
 /// Lays out the author's layout version.
-fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedded: &[EmbeddedFont]) -> Result<BuiltLayout, String> {
+fn build_layout(doc: &Document, pages: &pw_page::Document, title: &str, lang: &str, flow_hash: &str, embedded: &[EmbeddedFont]) -> BuiltLayout {
     use frame_xhtml as fx;
-    let pages = crate::layout::layout(doc, title)?;
     let images = Images::of(doc);
     // A picture without contents (not found in the opened document) is shown in fixed layout as a frame and
     // text
-    let frame_pages = pw_page::to_frame_pages(&pages, &|i| {
+    let frame_pages = pw_page::to_frame_pages(pages, &|i| {
         let d = &pages.images[i].data;
         (!d.bytes().is_empty()).then(|| images.href(d, "../"))
     });
-    let faces = pw_page::epub_fonts(&pages, &|f| {
+    let faces = pw_page::epub_fonts(pages, &|f| {
         let e = embedded.iter().find(|e| e.family == f.family && e.weight == f.weight)?;
         Some(format!("../../{}{}", crate::embed::DIR, e.name))
     });
@@ -329,13 +370,15 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     }
     files.push(("layout/nav.xhtml".to_string(), nav_xhtml(title, lang, &toc).into_bytes()));
     pkg.add_item(Item::new("nav", "nav.xhtml", "application/xhtml+xml").with_properties("nav"));
-    Ok(BuiltLayout {
+    BuiltLayout {
         flow_hash: flow_hash.to_string(),
         engine: crate::layout::engine_name(doc.mode).to_string(),
         package: pkg,
         files,
         pages: frame_pages.len(),
-    })
+        content_hash: String::new(),
+        page_fonts: Some(crate::embed::page_chars(pages)),
+    }
 }
 
 /// Lists the embedded fonts in the package document.
@@ -439,9 +482,10 @@ fn inherit_layout<R: std::io::Read + std::io::Seek>(
             package: pkg.clone(),
             files,
             pages: pkg.spine.len(),
+            content_hash: String::new(),
+            page_fonts: (!m.font_embedding.is_empty()).then(|| m.page_fonts.iter().map(|n| (n.clone(), Default::default())).collect()),
         }),
         builds: 0,
-        carried: Vec::new(),
         ..LayoutCache::default()
     }
 }
@@ -469,17 +513,24 @@ fn layout_rootfile() -> Rootfile {
 /// Makes an EPUB with only the author's layout version (for export. It does not contain the manuscript, so it
 /// is not a file to edit in Lenpitsu).
 pub fn save_fixed(doc: &mut Document, opts: &SaveOptions) -> Result<Vec<u8>, String> {
-    save_fixed_with(doc, opts, &LayoutCache::default())
+    save_fixed_with(doc, opts, &mut LayoutCache::default())
 }
 
-/// [`save_fixed`]. `cache` is used to take over fonts not on this PC from the opened file.
-pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &LayoutCache) -> Result<Vec<u8>, String> {
+/// [`save_fixed`]. `cache` is used to take over fonts not on this PC from the opened file (the fonts that
+/// were not included stay too).
+pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache) -> Result<Vec<u8>, String> {
     if doc.meta.identifier.is_empty() {
         doc.meta.identifier = new_uuid_urn();
     }
     let (title, lang) = title_and_language(doc, opts);
-    let mut fonts = crate::embed::build(doc, &crate::fonts::book(), &cache.carried);
-    let mut built = build_layout(doc, &title, &lang, "", &fonts)?;
+    let book = crate::fonts::book();
+    let pages = crate::layout::layout(doc, &title)?;
+    let mut fonts = match doc.embedding {
+        FontEmbedding::Auto => crate::embed::build_auto(doc, &book, &crate::embed::page_chars(&pages), &cache.carried, &opts.free_fonts),
+        _ => crate::embed::build(doc, &book, &cache.carried.fonts),
+    };
+    cache.left_out = crate::embed::left_out(&crate::embed::page_chars(&pages), &fonts, &book);
+    let mut built = build_layout(doc, &pages, &title, &lang, "", &fonts);
     built.package.modified = utc_now();
     fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
     let mut w = EpubWriter::new(Cursor::new(Vec::new())).map_err(|e| e.to_string())?;
@@ -512,8 +563,6 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     let rtl = doc.mode == Mode::Genko;
 
     let chapters = flow::chapters(doc, &title);
-    let fonts = crate::embed::build(doc, &crate::fonts::book(), &cache.carried);
-    let css = theme_css(doc, &fonts);
     let mut pkg = Package::new(&doc.meta.identifier, &title, &lang, &modified);
     if !doc.meta.author.is_empty() {
         pkg.creators.push(doc.meta.author.clone());
@@ -535,7 +584,94 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         w.add_file(&format!("flow/{}", c.href), c.xhtml.as_bytes()).map_err(|e| e.to_string())?;
         hash.update(c.xhtml.as_bytes());
     }
-    hash.update(css.as_bytes());
+    // From here on, it changes with the included fonts
+    let start = hash.clone();
+    let digests: Vec<String> = Images::of(doc).files().map(|(d, _)| images::digest(d).to_string()).collect();
+    let flow_hash_of = |css: &str, fonts: &[EmbeddedFont]| {
+        let mut hash = start.clone();
+        hash.update(css.as_bytes());
+        digests.iter().for_each(|d| hash.update(d.as_bytes()));
+        // Put the mode and the title into the flow_hash too, so that a change in how it is laid out triggers
+        // a new layout
+        hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
+        if let Some(p) = doc.page {
+            hash.update(format!("\n{p:?}").as_bytes());
+        }
+        if let Some(g) = doc.grid.filter(|_| doc.mode == Mode::Genko) {
+            hash.update(format!("\n{g:?}").as_bytes());
+        }
+        if let Some(t) = doc.horizontal_text() {
+            hash.update(format!("\n{t:?}").as_bytes());
+        }
+        if doc.fonts != BaseFonts::default() {
+            hash.update(format!("\n{:?}", doc.fonts).as_bytes());
+        }
+        if let Some(l) = &doc.look {
+            hash.update(format!("\n{l:?}").as_bytes());
+        }
+        // Names of the embedded fonts go into the css, and whether there is a license text goes into the
+        // package document
+        for l in fonts.iter().filter_map(|f| f.license.as_ref()) {
+            hash.update(l.0.as_bytes());
+        }
+        // The author also goes into the package document of the author's layout version (without one, keep
+        // the same value as in earlier files)
+        if !doc.meta.author.is_empty() {
+            hash.update(b"\0author\0");
+            hash.update(doc.meta.author.as_bytes());
+        }
+        format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>())
+    };
+    // Decide the fonts to include. "Redistributable fonts" looks at what appears on the laid-out pages
+    let book = crate::fonts::book();
+    let with_layout = !opts.reflow_only && !opts.draft;
+    let mut pages = None;
+    let content_hash = flow_hash_of("", &[]);
+    let lay = |cache: &LayoutCache| {
+        #[cfg(test)]
+        let break_layout = cache.break_layout;
+        #[cfg(not(test))]
+        let _ = cache;
+        // Always save the text, even if the pages cannot be laid out (a font that cannot be read, a bug in
+        // the typesetting and so on)
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            #[cfg(test)]
+            assert!(!break_layout, "試験のために失敗させる");
+            crate::layout::layout(doc, &title)
+        }))
+        .ok()
+        .and_then(Result::ok)
+    };
+    // The contents laid out before (other than fonts) may be the same as the current document
+    let same_engine = |b: &&BuiltLayout| {
+        b.package.identifier == doc.meta.identifier
+            // When the layout version goes up, lay out again even if the text is the same
+            && b.engine == crate::layout::engine_name(doc.mode)
+    };
+    // For old files without a record, what the settings of the document tell
+    let page_fonts_of = |b: &BuiltLayout| b.page_fonts.clone().unwrap_or_else(|| crate::embed::doc_chars(doc, &book));
+    let fonts = match doc.embedding {
+        FontEmbedding::Auto if with_layout => {
+            let auto = |page: &Chars| or_else_panicking(|| crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts), || cache.carried.fonts.clone());
+            let known = cache.built.as_ref().filter(same_engine).filter(|b| b.content_hash.is_empty() || b.content_hash == content_hash).and_then(|b| {
+                let fonts = auto(&page_fonts_of(b));
+                (flow_hash_of(&theme_css(doc, &fonts), &fonts) == b.flow_hash).then_some(fonts)
+            });
+            match known {
+                Some(f) => f,
+                None => {
+                    pages = lay(cache);
+                    pages.as_ref().map_or_else(|| cache.carried.fonts.clone(), |p| auto(&crate::embed::page_chars(p)))
+                }
+            }
+        }
+        // Drafts keep only what was in the opened file
+        FontEmbedding::Auto if opts.draft && !opts.reflow_only => cache.carried.fonts.clone(),
+        FontEmbedding::Auto => Vec::new(),
+        _ => or_else_panicking(|| crate::embed::build(doc, &book, &cache.carried.fonts), || cache.carried.fonts.clone()),
+    };
+    let css = theme_css(doc, &fonts);
+    let flow_hash = flow_hash_of(&css, &fonts);
     pkg.add_item(Item::new("css", "css/theme.css", "text/css"));
     pkg.add_item(Item::new("nav", "nav.xhtml", "application/xhtml+xml").with_properties("nav"));
     add_font_items(&mut pkg, &fonts);
@@ -543,72 +679,32 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     let images = Images::of(doc);
     add_image_items(&mut pkg, &images);
     write_images(&mut w, &images)?;
-    for (d, _) in images.files() {
-        hash.update(images::digest(d).as_bytes());
-    }
     w.add_file("flow/css/theme.css", css.as_bytes()).map_err(|e| e.to_string())?;
     let toc: Vec<(String, String)> = chapters.iter().map(|c| (c.label.clone(), c.href.clone())).collect();
     w.add_file("flow/nav.xhtml", nav_xhtml(&title, &lang, &toc).as_bytes()).map_err(|e| e.to_string())?;
-    // Put the mode and the title into the flow_hash too, so that a change in how it is laid out triggers a
-    // new layout
-    hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
-    if let Some(p) = doc.page {
-        hash.update(format!("\n{p:?}").as_bytes());
-    }
-    if let Some(g) = doc.grid.filter(|_| doc.mode == Mode::Genko) {
-        hash.update(format!("\n{g:?}").as_bytes());
-    }
-    if let Some(t) = doc.horizontal_text() {
-        hash.update(format!("\n{t:?}").as_bytes());
-    }
-    if doc.fonts != BaseFonts::default() {
-        hash.update(format!("\n{:?}", doc.fonts).as_bytes());
-    }
-    if let Some(l) = &doc.look {
-        hash.update(format!("\n{l:?}").as_bytes());
-    }
-    // Names of the embedded fonts go into the css, and whether there is a license text goes into the package
-    // document
-    for l in fonts.iter().filter_map(|f| f.license.as_ref()) {
-        hash.update(l.0.as_bytes());
-    }
-    // The author also goes into the package document of the author's layout version (without one, keep the
-    // same value as in earlier files)
-    if !doc.meta.author.is_empty() {
-        hash.update(b"\0author\0");
-        hash.update(doc.meta.author.as_bytes());
-    }
-    let flow_hash = format!("sha256:{}", hash.finalize().iter().map(|b| format!("{b:02x}")).collect::<String>());
-
     // The author's layout version
     let mut layout_rootfile = None;
     cache.failed = false;
-    if !opts.reflow_only && !opts.draft {
-        let fresh = cache
-            .built
-            .as_ref()
-            .is_some_and(|b| {
-                b.flow_hash == flow_hash
-                    && b.package.identifier == doc.meta.identifier
-                    // When the layout version goes up, lay out again even if the text is the same
-                    && b.engine == crate::layout::engine_name(doc.mode)
-            });
-        if !fresh {
-            // Always save the text, even if the pages cannot be laid out (a font that cannot be read, a bug
-            // in the typesetting and so on)
-            #[cfg(test)]
-            let break_layout = cache.break_layout;
-            let build = || {
-                #[cfg(test)]
-                assert!(!break_layout, "試験のために失敗させる");
-                build_layout(doc, &title, &lang, &flow_hash, &fonts)
-            };
-            cache.built = std::panic::catch_unwind(std::panic::AssertUnwindSafe(build)).ok().and_then(Result::ok);
+    if with_layout {
+        if !cache.built.as_ref().filter(same_engine).is_some_and(|b| b.flow_hash == flow_hash) {
+            if pages.is_none() {
+                pages = lay(cache);
+            }
+            let build = |p| build_layout(doc, p, &title, &lang, &flow_hash, &fonts);
+            cache.built = pages.as_ref().and_then(|p| std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| build(p))).ok());
             cache.builds += 1;
             cache.failed = cache.built.is_none();
         }
+        cache.left_out = match cache.built.as_mut() {
+            Some(b) => {
+                b.content_hash = content_hash;
+                let page = page_fonts_of(b);
+                or_else_panicking(|| crate::embed::left_out(&page, &fonts, &book), || page.keys().cloned().collect())
+            }
+            None => Vec::new(),
+        };
     }
-    if let Some(built) = cache.built.as_mut().filter(|_| !opts.reflow_only && !opts.draft) {
+    if let Some(built) = cache.built.as_mut().filter(|_| with_layout) {
         built.package.modified = modified.clone();
         for (path, data) in &built.files {
             w.add_file(path, data).map_err(|e| e.to_string())?;
@@ -634,6 +730,12 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             (true, false) => "embed".into(),
         },
         embedded_fonts: font_records(doc, &fonts),
+        font_embedding: match doc.embedding {
+            FontEmbedding::Auto => "auto".into(),
+            FontEmbedding::Chosen => "chosen".into(),
+            FontEmbedding::Never => "never".into(),
+        },
+        page_fonts: cache.built.as_ref().filter(|_| with_layout).map(|b| page_fonts_of(b).into_keys().collect()).unwrap_or_default(),
         layout_engine,
         flow_hash,
         css_hash: css_hash(css.as_bytes()),
@@ -769,7 +871,15 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let mut layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
     let fonts = manifest.as_ref().map(|m| m.embedded_fonts.clone()).unwrap_or_default();
-    layout.carried = read_fonts(&mut r, &fonts);
+    let embedding = match manifest.as_ref().map(|m| m.font_embedding.as_str()) {
+        Some("auto") => FontEmbedding::Auto,
+        Some("never") => FontEmbedding::Never,
+        Some("chosen") => FontEmbedding::Chosen,
+        // Old files without a record: if fonts are included, the user chose them
+        _ if fonts.is_empty() => FontEmbedding::Auto,
+        _ => FontEmbedding::Chosen,
+    };
+    layout.carried = Carried { fonts: read_fonts(&mut r, &fonts), auto: embedding == FontEmbedding::Auto };
     let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
     doc.meta.title = pkg.title.clone();
     if manifest.is_none() && toc_changes(&mut r, &root.full_path, &pkg, &doc) {
@@ -791,7 +901,10 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         doc.fonts = BaseFonts { body: f.body, heading: f.heading, math: f.math };
     }
     doc.look = manifest.as_ref().and_then(|m| m.look.as_ref()).and_then(crate::look::read);
-    doc.embed_fonts = fonts.into_iter().filter(|f| !f.paired).map(|f| f.family).collect();
+    doc.embedding = embedding;
+    if embedding == FontEmbedding::Chosen {
+        doc.embed_fonts = fonts.into_iter().filter(|f| !f.paired).map(|f| f.family).collect();
+    }
     doc.body_text = manifest
         .as_ref()
         .and_then(|m| m.body_text)
@@ -914,11 +1027,12 @@ fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, block
 /// Record of embedded fonts. For those chosen but not embeddable, the choice itself is kept.
 fn font_records(doc: &Document, fonts: &[EmbeddedFont]) -> Vec<EmbeddedRecord> {
     let book = crate::fonts::book();
-    let chosen: Vec<String> = doc.embed_fonts.iter().map(|n| book.get(n, 400).map_or_else(|| n.clone(), |l| l.font.family.clone())).collect();
+    let auto = doc.embedding == FontEmbedding::Auto;
+    let chosen: Vec<String> = doc.embed_fonts.iter().filter(|_| doc.embedding == FontEmbedding::Chosen).map(|n| book.get(n, 400).map_or_else(|| n.clone(), |l| l.font.family.clone())).collect();
     let mut out: Vec<EmbeddedRecord> = chosen.iter().map(|n| EmbeddedRecord { family: n.clone(), ..Default::default() }).collect();
     for f in fonts {
         let i = out.iter().position(|r| r.family == f.family).unwrap_or_else(|| {
-            out.push(EmbeddedRecord { family: f.family.clone(), paired: true, ..Default::default() });
+            out.push(EmbeddedRecord { family: f.family.clone(), paired: !auto, ..Default::default() });
             out.len() - 1
         });
         out[i].files.push((f.weight, format!("{}{}", crate::embed::DIR, f.name)));
@@ -1095,6 +1209,7 @@ mod tests {
         let mut d = doc();
         assert!(names(&save(&mut d, &SaveOptions::default()).unwrap()).is_empty(), "既定では入れない");
         d.fonts.body = Some("Yu Mincho".into());
+        d.embedding = FontEmbedding::Chosen;
         d.embed_fonts = vec!["Yu Mincho".into()];
         let bytes = save(&mut d, &SaveOptions::default()).unwrap();
         let files = names(&bytes);
@@ -1107,6 +1222,7 @@ mod tests {
         }
         // Without math, the math font is not embedded even if chosen
         let mut m = d.clone();
+        m.embedding = FontEmbedding::Chosen;
         m.embed_fonts = vec!["Cambria Math".into()];
         assert!(names(&save(&mut m, &SaveOptions::default()).unwrap()).is_empty());
         let mut l = load(&bytes).unwrap();
@@ -1117,12 +1233,89 @@ mod tests {
         assert_eq!(names(&again), files);
     }
 
+    /// "Redistributable fonts": only in fixed documents, fonts that may be given to anyone are included, with
+    /// only the characters in use.
+    #[cfg(windows)]
+    #[test]
+    fn redistributable_fonts_go_in_by_default() {
+        let font_names = |b: &[u8]| -> Vec<String> {
+            let m = load(b).unwrap().manifest.unwrap();
+            m.embedded_fonts.into_iter().map(|f| f.family).collect()
+        };
+        let book = crate::fonts::book();
+        if ["Yu Mincho", "Yu Gothic", "Malgun Gothic"].iter().any(|n| book.get(n, 400).is_none()) {
+            return;
+        }
+        let mut d = doc();
+        d.fonts = BaseFonts { body: Some("Yu Mincho".into()), heading: Some("Yu Gothic".into()), math: None };
+        let last = d.blocks().last().map(|b| b.id.clone());
+        let b = pw_model::Block::new(pw_model::BlockId::new("ko").unwrap(), pw_model::BlockAttrs::new(BlockKind::Paragraph), "한글も鰯も");
+        d.apply_op(&pw_model::Op::InsertBlock { after: last, block: b }).unwrap();
+        assert_eq!(d.embedding, FontEmbedding::Auto);
+        // Fonts that come with Windows are not included. What was not included is known
+        let mut cache = LayoutCache::default();
+        let none = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert!(font_names(&none).is_empty());
+        let left: Vec<String> = cache.left_out().to_vec();
+        assert!(["Yu Mincho", "Yu Gothic"].iter().all(|n| left.iter().any(|l| l == n)), "{left:?}");
+        assert!(!left.iter().any(|n| n == "Cambria Math"), "数式は輪郭で描く: {left:?}");
+        let korean = left.iter().find(|n| !n.starts_with("Yu ")).expect("代わりのフォント").clone();
+        assert_eq!(cache.builds(), 1);
+        save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        assert_eq!(cache.builds(), 1, "変わらなければ組み直さない");
+        assert_eq!(cache.left_out(), left);
+        // Fonts that may be given to anyone are included (also those used as substitutes). It is laid out
+        // again even if the text is the same
+        let opts = SaveOptions { free_fonts: ["Yu Mincho".to_string(), korean.clone()].into(), ..SaveOptions::default() };
+        let bytes = save_with(&mut d, &opts, &mut cache).unwrap();
+        assert_eq!(cache.builds(), 2);
+        assert_eq!(font_names(&bytes).len(), 2);
+        assert_eq!(cache.left_out(), ["Yu Gothic"]);
+        for reflow in [SaveOptions { reflow_only: true, ..opts.clone() }, SaveOptions { draft: true, ..opts.clone() }] {
+            assert!(font_names(&save_with(&mut d.clone(), &reflow, &mut cache).unwrap()).is_empty());
+        }
+        // Opening it again does not turn it into "Choose". On a PC where the font is not marked as
+        // redistributable, what was included stays, and it is not laid out again
+        let mut l = load(&bytes).unwrap();
+        assert_eq!((l.doc.embedding, l.doc.embed_fonts.len()), (FontEmbedding::Auto, 0));
+        assert_eq!(l.manifest.unwrap().format_version, 1);
+        let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!((l.layout.builds(), font_names(&again)), (0, font_names(&bytes)));
+        assert_eq!(l.layout.left_out(), ["Yu Gothic"]);
+        let draft = save_with(&mut l.doc.clone(), &SaveOptions { draft: true, ..SaveOptions::default() }, &mut l.layout.for_draft()).unwrap();
+        assert_eq!(font_names(&draft), font_names(&bytes));
+        // After adding characters, what was included is not enough
+        let id = l.doc.blocks()[0].id.clone();
+        l.doc.apply_op(&pw_model::Op::InsertText { block: id, at: 0, text: "鯖".into(), marks: Default::default() }).unwrap();
+        let p = l.doc.blocks().last().unwrap().id.clone();
+        l.doc.apply_op(&pw_model::Op::InsertText { block: p, at: 0, text: "鯖".into(), marks: Default::default() }).unwrap();
+        save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert!(l.layout.left_out().iter().any(|n| n == "Yu Mincho"), "{:?}", l.layout.left_out());
+        // The choice not to include fonts stays
+        d.embedding = FontEmbedding::Never;
+        let bytes = save_with(&mut d, &opts, &mut cache).unwrap();
+        let l = load(&bytes).unwrap();
+        assert_eq!((l.doc.embedding, font_names(&bytes).len(), l.manifest.unwrap().format_version), (FontEmbedding::Never, 0, 3));
+        // Old files without a record: if no fonts are included it becomes "Redistributable fonts", and it is
+        // not laid out again if nothing changed
+        let old = rewrite(&none, |n, s| Some(if n == MANIFEST { let mut v: serde_json::Value = serde_json::from_str(&s).unwrap(); let m = v.as_object_mut().unwrap(); m.remove("font_embedding"); m.remove("page_fonts"); v.to_string() } else { s }));
+        let mut l = load(&old).unwrap();
+        assert_eq!(l.doc.embedding, FontEmbedding::Auto);
+        save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert_eq!(l.layout.builds(), 0);
+        assert!(l.layout.left_out().iter().any(|n| n == "Yu Mincho"));
+        let mut l = load(&old).unwrap();
+        let bytes = save_with(&mut l.doc, &opts, &mut l.layout).unwrap();
+        assert_eq!((l.layout.builds(), font_names(&bytes).len()), (1, 2));
+    }
+
     /// Characters in the table of contents and table headings are also in the included fonts (characters
     /// found only in the body were missing from the heading font and appeared in another font).
     #[test]
     fn embedded_fonts_have_the_characters_of_the_toc() {
         let mut d = doc();
         d.fonts = BaseFonts { body: Some("Yu Mincho".into()), heading: Some("Yu Gothic".into()), math: None };
+        d.embedding = FontEmbedding::Chosen;
         d.embed_fonts = vec!["Yu Mincho".into(), "Yu Gothic".into()];
         let book = crate::fonts::book();
         if book.get("Yu Mincho", 400).is_none() || book.get("Yu Gothic", 400).is_none() {
@@ -1149,9 +1342,10 @@ mod tests {
         let family = "Lenpitsu No Such Font";
         let mut d = doc();
         d.fonts.body = Some(family.into());
+        d.embedding = FontEmbedding::Chosen;
         d.embed_fonts = vec![family.into()];
         let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: Some(("old.txt".into(), b"OFL".to_vec())) };
-        let mut cache = LayoutCache { carried: vec![font.clone()], ..LayoutCache::default() };
+        let mut cache = LayoutCache { carried: Carried { fonts: vec![font.clone()], auto: false }, ..LayoutCache::default() };
         let both = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
         // License texts were put in by Lenpitsu too
         assert_eq!(load(&both).unwrap().notes.package, []);
@@ -1162,7 +1356,7 @@ mod tests {
         assert_eq!(r.read_file(&files[0]).unwrap(), font.data);
         let css = |r: &mut EpubReader<Cursor<Vec<u8>>>, f: &str| String::from_utf8(r.read_file(f).unwrap()).unwrap();
         assert!(css(&mut r, "flow/css/theme.css").contains(&files[0]));
-        let fixed = save_fixed_with(&mut d, &SaveOptions::default(), &cache).unwrap();
+        let fixed = save_fixed_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
         let mut r = EpubReader::new(Cursor::new(fixed)).unwrap();
         assert!(!r.file_names().iter().any(|n| n.starts_with("shared/fonts/")));
         assert!(!css(&mut r, "layout/css/page.css").contains("shared/fonts/"), "ないファイルを指さない");

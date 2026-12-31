@@ -131,6 +131,12 @@ impl<'a> Face<'a> {
         [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].into_iter().find_map(|id| self.names(id).into_iter().next())
     }
 
+    /// All the family names (including the names for each language).
+    pub fn family_names(&self) -> Vec<String> {
+        use skrifa::string::StringId;
+        [StringId::TYPOGRAPHIC_FAMILY_NAME, StringId::FAMILY_NAME].into_iter().flat_map(|id| self.names(id)).collect()
+    }
+
     /// Names in the name table (all languages, in table order).
     pub(crate) fn names(&self, id: skrifa::string::StringId) -> Vec<String> {
         self.font.localized_strings(id).map(|s| s.to_string()).collect()
