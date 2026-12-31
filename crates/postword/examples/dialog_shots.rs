@@ -1207,7 +1207,7 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
 fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use pw_core::command::ids;
     use pw_model::{BlockAttrs, BlockKind, Colors, Document, IdGen, Look, Mark, MarkKind, Mode, Position, Selection};
-    for name in ["themes", "colors", "styles", "styles-body", "styles-genko", "small", "letter", "novel", "large", "crimson", "page", "standard"] {
+    for name in ["themes", "colors", "styles", "styles-body", "styles-genko", "small", "letter", "novel", "large", "large-page", "crimson", "page", "standard"] {
         let mut m = Document::with_id_gen(IdGen::fixed(1));
         let mut blocks: Vec<_> = library_texts(lang == "ja")
             .iter()
@@ -1222,11 +1222,12 @@ fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
         doc.meta.language = lang.into();
         doc.look = match name {
             "letter" | "novel" | "large" => Look::themed(name),
+            "large-page" => Look::themed("large"),
             "crimson" => Some(Look::default().with_colors(Colors::named(name).unwrap())),
             "standard" | "styles-body" => None,
             _ => Look::themed("report"),
         };
-        if name == "large" {
+        if name.starts_with("large") {
             doc.body_text = Some(pw_model::BodyText { size: 140, pitch: 245 });
         }
         if name == "styles-genko" {
@@ -1255,14 +1256,13 @@ fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
             "themes" | "small" => Some(ids::THEME),
             "colors" => Some(ids::COLORS),
             "styles" | "styles-body" | "styles-genko" => Some(ids::EDIT_STYLES),
-            // The size of the text does not show in the writing view
-            "page" | "large" => Some(ids::VIEW_PAGE),
+            "page" | "large-page" => Some(ids::VIEW_PAGE),
             _ => None,
         };
         if let Some(c) = command {
             h.state_mut().run(c, &ctx);
         }
-        let page = matches!(name, "page" | "large");
+        let page = matches!(name, "page" | "large-page");
         for _ in 0..if page { 40 } else { 8 } {
             std::thread::sleep(std::time::Duration::from_millis(if page { 50 } else { 1 }));
             h.run_steps(1);

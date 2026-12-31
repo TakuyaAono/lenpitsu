@@ -49,3 +49,20 @@ fn colors_reach_the_letters_and_readings() {
     // For paragraphs without ruby, the second one is the same as the color of the text
     assert_eq!(testing::inks(&d), [[dark; 2], [dark; 2], [light; 2], [light; 2], [ink; 2], [ink; 2]]);
 }
+
+/// A document whose text size is decided becomes larger in the same proportion as on paper. Documents without
+/// it, and manuscript paper, stay as they were.
+#[test]
+fn body_text_size() {
+    use pw_model::{BodyText, IdGen, Mode};
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let kinds = [BlockKind::Heading(1), BlockKind::Paragraph, BlockKind::ListItem { ordered: false, depth: 0 }];
+    let blocks: Vec<Block> = kinds.into_iter().map(|k| m.new_block(BlockAttrs::new(k), "字")).collect();
+    let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+    let sizes = |d: &Document| testing::styles(d).iter().map(|s| (s.0 * 10.0).round() / 10.0).collect::<Vec<_>>();
+    assert_eq!(sizes(&d), [26.0, 16.0, 16.0]);
+    d.body_text = Some(BodyText { size: 140, pitch: 245 });
+    assert_eq!(sizes(&d), [36.4, 22.4, 22.4]);
+    d.mode = Mode::Genko;
+    assert_eq!(sizes(&d), [26.0, 16.0, 16.0]);
+}

@@ -11,7 +11,7 @@ use parley::{
     LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
 };
 use pw_export::typeset::Typeset;
-use pw_model::{Block, BlockId, BlockKind, Colors, Document, Grid, Look, Mark, MarkKind, Position, Selection, Session, table_range, text};
+use pw_model::{Block, BlockId, BlockKind, BodyText, Colors, Document, Grid, Look, Mark, MarkKind, Position, Selection, Session, table_range, text};
 
 mod a11y;
 mod genko;
@@ -58,11 +58,32 @@ struct BlockStyle {
     center: bool,
 }
 
+impl BlockStyle {
+    /// The form for a document whose text size is decided. Sizes and spaces are in proportion to the text as
+    /// on paper, and the line spacing changes only the lines of the text.
+    fn scaled(self, t: BodyText) -> Self {
+        let std = BodyText::default();
+        let k = f32::from(t.size) / f32::from(std.size);
+        let pitch = if self.line_height == BODY_LINE { t.ratio() / std.ratio() } else { 1.0 };
+        Self {
+            size: self.size * k,
+            line_height: self.line_height * pitch,
+            space_before: self.space_before * k,
+            space_after: self.space_after * k,
+            indent: self.indent * k,
+            ..self
+        }
+    }
+}
+
+/// The line height of the text (as a multiple of the size of the text).
+const BODY_LINE: f32 = 1.8;
+
 fn block_style(kind: BlockKind) -> BlockStyle {
     let body = BlockStyle {
         size: 16.0,
         weight: 400.0,
-        line_height: 1.8,
+        line_height: BODY_LINE,
         space_before: 0.0,
         space_after: 8.0,
         indent: 0.0,
@@ -316,6 +337,8 @@ pub struct Canvas {
     fonts: CanvasFonts,
     /// The look of the document.
     look: Option<Look>,
+    /// The size of the text and the line spacing (`None` if not decided; also `None` on manuscript paper).
+    body_text: Option<BodyText>,
     /// Typesetting definition for the language of the document.
     typeset: &'static Typeset,
     math: Option<inline::MathFonts>,
@@ -444,6 +467,7 @@ impl Canvas {
             ghosts: Vec::new(),
             fonts: CanvasFonts::default(),
             look: doc.look.clone(),
+            body_text: doc.horizontal_text(),
             typeset: Typeset::of_doc(doc),
             math: None,
             open: None,
@@ -1068,15 +1092,17 @@ impl Canvas {
     }
 
     fn style(&self, kind: BlockKind) -> BlockStyle {
-        styled(kind, self.look.as_ref())
+        let st = styled(kind, self.look.as_ref());
+        self.body_text.map_or(st, |t| st.scaled(t))
     }
 
     /// If the language or the look of the document changed, lays it out again.
     fn follow_language(&mut self, doc: &Document) {
         let t = Typeset::of_doc(doc);
-        if t.index() != self.typeset.index() || doc.look != self.look {
+        if t.index() != self.typeset.index() || doc.look != self.look || doc.horizontal_text() != self.body_text {
             self.typeset = t;
             self.look = doc.look.clone();
+            self.body_text = doc.horizontal_text();
             self.cache.clear();
             self.toc.forget();
         }

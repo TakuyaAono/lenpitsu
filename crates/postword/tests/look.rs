@@ -252,3 +252,22 @@ fn manuscript_paper() {
     assert!(!off(&h, Role::SpinButton, "look-size"));
     assert_eq!(now(&h).look.as_ref().unwrap().heads[0].before, 18);
 }
+
+/// Choosing "Large print" makes the lines in the writing view larger at once, and Ctrl+Z brings them back.
+#[test]
+fn large_print_shows_while_writing() {
+    let mut h = harness(doc(), "ja", (1280.0, 800.0));
+    let high = |h: &Harness<'_, App>| {
+        let d = now(h);
+        let r = h.state().canvas().char_rects(d, &d.blocks()[1].id);
+        (r[0].width(), r[0].height())
+    };
+    let first = high(&h);
+    run(&mut h, ids::THEME);
+    pick(&mut h, "look-theme-large");
+    let large = high(&h);
+    assert!((large.0 / first.0 - 1.4).abs() < 0.02 && (large.1 / first.1 - 1.4).abs() < 0.05, "{first:?} {large:?}");
+    esc(&mut h);
+    run(&mut h, ids::UNDO);
+    assert_eq!(high(&h), first);
+}
