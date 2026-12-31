@@ -149,7 +149,7 @@ impl Sheet<'_> {
         }
         // If not even one line fits, go on even if it sticks out
         let start = from.max(self.head) - 0.01;
-        if cut < limit && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
+        if cut <= from + 0.01 || cut < limit && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
             let next = self.lines.iter().filter(|l| l.top >= start).map(|l| l.bottom);
             return next.fold(f32::INFINITY, f32::min).max(limit).min(self.height);
         }
@@ -360,5 +360,9 @@ mod tests {
         assert_eq!(s.row_cut(92.0, 98.0), Some(154.0));
         // Even at a height where not even one line fits, advance by one line
         assert_eq!(s.line_cut(0.0, 5.0), 12.0);
+        // Does not go back even if there is no height left (when there is a tall heading row and a long
+        // footnote)
+        assert_eq!(s.line_cut(12.0, 0.0), 22.0);
+        assert_eq!(s.line_cut(12.0, -30.0), 22.0);
     }
 }
