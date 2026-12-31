@@ -1202,6 +1202,54 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// Table of contents: as usual, when selected, without headings, and in page view.
+fn toc_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use egui::{Key, Modifiers};
+    use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Document, IdGen, Position, Selection, Toc};
+    let id = |i: usize| BlockId::new(format!("b{i}")).unwrap();
+    for name in ["", "-picked", "-row", "-empty", "-small", "-page"] {
+        let mut blocks: Vec<Block> = library_texts(lang == "ja")
+            .iter()
+            .enumerate()
+            .filter(|(_, (l, _))| name != "-empty" || *l == 0)
+            .map(|(i, (l, t))| Block::new(id(i), BlockAttrs::new(if *l == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*l) }), t))
+            .collect();
+        let at = usize::from(name != "-empty");
+        blocks.insert(at, Block::new(BlockId::new("toc").unwrap(), BlockAttrs::new(BlockKind::Toc(Toc::default())), ""));
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        app.replace_document(Document::from_blocks(blocks, IdGen::fixed(2)).unwrap(), None);
+        let size = if name == "-small" { Vec2::new(640.0, 400.0) } else { Vec2::new(1280.0, 800.0) / scale };
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(|ctx| {
+                App::setup_context(ctx);
+            })
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        let doc = h.state().session().doc().clone();
+        let to = if matches!(name, "-picked" | "-row" | "-small") { at } else { at + 1 };
+        h.state_mut().canvas_mut().set_selection(&doc, Selection::caret(Position::new(doc.blocks()[to].id.clone(), 0)));
+        h.state_mut().canvas_mut().focus();
+        h.run_steps(6);
+        if name == "-row" {
+            h.key_press_modifiers(Modifiers::NONE, Key::Tab);
+            h.run_steps(4);
+        }
+        if name == "-page" {
+            let ctx = h.ctx.clone();
+            h.state_mut().run(pw_core::command::ids::VIEW_PAGE, &ctx);
+            for _ in 0..40 {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+                h.run_steps(1);
+            }
+        }
+        save(&mut h, dir, &format!("{lang}-toc{name}{suffix}.png"));
+    }
+}
+
 /// Bands and tags of page breaks.
 fn break_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use egui::accesskit::Role;
@@ -2186,6 +2234,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("genko") {
                 genko_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("toc") {
+                toc_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("breaks") {
                 break_shots(&dir, lang, scale, suffix);
             }
@@ -2212,7 +2263,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "update" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks")) {
+            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "update" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks" | "toc")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {

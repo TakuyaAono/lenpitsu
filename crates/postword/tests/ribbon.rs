@@ -147,9 +147,8 @@ fn picking_a_font_keeps_the_selection_and_typing() {
     assert!(h.query_by_label(&tr("font-follow-body")).is_none() && fonts(&h).is_empty());
 }
 
-/// Of the commands that are not made yet, only the table of contents has a button (the others are not on the
-/// ribbon). Pressing it does nothing, and hovering says so. The command search shows all of them, and says
-/// the same.
+/// Commands that are not made yet are not on the ribbon.
+/// The command search shows all of them, and says the same.
 #[test]
 fn commands_not_made_yet_say_so() {
     let hidden = [ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
@@ -161,19 +160,7 @@ fn commands_not_made_yet_say_so() {
             h.state_mut().ribbon_mut().set_active_tab(t.id);
             h.run_steps(3);
             for cmd in t.groups.iter().flat_map(|g| &g.items).map(|i| i.cmd) {
-                let says = h.state().cmd_state(cmd).why == Some("not-yet");
-                assert_eq!(says, cmd == ids::INSERT_TOC, "{cmd:?}");
-                if !says {
-                    continue;
-                }
-                let before = h.state().session().doc().clone();
-                let name = command::info(cmd).unwrap().label();
-                h.get_by_role_and_label(egui::accesskit::Role::Button, &name).click();
-                h.run_steps(2);
-                assert_eq!(h.state().session().doc().blocks(), before.blocks());
-                h.get_by_role_and_label(egui::accesskit::Role::Button, &name).hover();
-                h.run_steps(8);
-                assert!(h.query_by_label(&why).is_some(), "{lang} {name}");
+                assert_ne!(h.state().cmd_state(cmd).why, Some("not-yet"), "{cmd:?}");
             }
         }
         for cmd in hidden {
@@ -182,7 +169,7 @@ fn commands_not_made_yet_say_so() {
         // It does not say "works in the writing view" even while looking at the pages
         let ctx = h.ctx.clone();
         h.state_mut().run(ids::VIEW_PAGE, &ctx);
-        assert_eq!(h.state().cmd_state(ids::INSERT_TOC).why, Some("not-yet"));
+        assert_eq!(h.state().cmd_state(ids::COLUMNS).why, Some("not-yet"));
         h.state_mut().run(ids::VIEW_EDIT, &ctx);
 
         h.state_mut().ribbon_mut().set_active_tab("home");

@@ -17,9 +17,14 @@ const GROUND: Color32 = Color32::from_rgb(0xFB, 0xFA, 0xF7);
 const EDGE: Color32 = Color32::from_rgb(0x8E, 0x8A, 0x80);
 const SOFT: Color32 = Color32::from_rgb(0x5C, 0x58, 0x50);
 const TINT: Color32 = Color32::from_rgb(0xE6, 0xEB, 0xFA);
+const DEEP: Color32 = Color32::from_rgb(0x1F, 0x2A, 0x5C);
 /// The space around the text in the background of the table of contents (at 100 %). Left and right it goes
 /// outside the width of the text, so that the starts of the lines are aligned with the text.
 const PAD: f32 = 14.0;
+
+fn bounds(r: Rect) -> accesskit::Rect {
+    accesskit::Rect { x0: r.left().into(), y0: r.top().into(), x1: r.right().into(), y1: r.bottom().into() }
+}
 
 /// One row.
 struct Row {
@@ -183,6 +188,7 @@ impl Canvas {
         ui.ctx().accesskit_node_builder(node, |n| {
             n.set_role(accesskit::Role::Group);
             n.set_label(name.clone());
+            n.set_bounds(bounds(r));
         });
         if whole.hovered() {
             ui.ctx().set_cursor_icon(CursorIcon::Default);
@@ -200,6 +206,7 @@ impl Canvas {
             ui.ctx().accesskit_node_builder(link, |n| {
                 n.set_role(accesskit::Role::Link);
                 n.set_label(row.text.clone());
+                n.set_bounds(bounds(at));
             });
             let by_key = self.toc.row == Some(i);
             if resp.hovered() || by_key {
@@ -215,7 +222,8 @@ impl Canvas {
         }
         self.paint_toc_text(ui, &painter, origin, &lines);
         // The label at the top right
-        let label = painter.layout_no_wrap(name, FontId::proportional(12.0 * z), SOFT);
+        let ink = if picked { DEEP } else { SOFT };
+        let label = painter.layout_no_wrap(name, FontId::proportional(12.0 * z), ink);
         let pill = Align2::RIGHT_TOP.anchor_size(r.right_top() + vec2(-8.0, 6.0) * z, label.size() + vec2(16.0, 6.0));
         if picked {
             painter.rect_filled(pill, 4.0, TINT);
@@ -223,7 +231,7 @@ impl Canvas {
             let c = [pill.left_top(), pill.right_top(), pill.right_bottom(), pill.left_bottom(), pill.left_top()];
             painter.extend(egui::Shape::dashed_line(&c, Stroke::new(1.0, EDGE), 3.0, 2.0));
         }
-        painter.galley(pill.min + vec2(8.0, 3.0), label, SOFT);
+        painter.galley(pill.min + vec2(8.0, 3.0), label, ink);
 
         let (s, e) = crate::edit::ordered(doc, &self.sel);
         let at = doc.index_of(&id);
@@ -252,6 +260,11 @@ impl Canvas {
                 continue;
             }
             let base = rect.min;
+            // "Headings will be listed here" is told apart from the characters of the text
+            if row.made.key.kind == BlockKind::Paragraph {
+                painter.text(rect.left_center(), Align2::LEFT_CENTER, &row.text, FontId::proportional(14.0 * self.zoom), SOFT);
+                continue;
+            }
             let mut pen = inline::Pen { atlas: &mut atlas, mesh: &mut mesh, painter, ppp };
             pen.text(&row.made.layout, base, 0.0);
             if let Some((_, w)) = underlined.iter().find(|u| u.0 == rect) {

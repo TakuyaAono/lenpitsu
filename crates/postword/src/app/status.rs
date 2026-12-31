@@ -219,7 +219,7 @@ impl App {
                 v.push((Some(1), Item::new(t!("status-lines", count = lines))));
                 v.push((Some(1), Item::new(t!("status-sheet", total = total, page = page))));
             }
-            None => v.push((Some(1), Item::new(t!("status-paragraphs", count = doc.blocks().len())))),
+            None => v.push((Some(1), Item::new(t!("status-paragraphs", count = doc.blocks().len() - usize::from(doc.toc().is_some()))))),
         }
         let mode = match (writing, doc.mode) {
             (true, pw_model::Mode::Yokogaki) => t!("status-mode-yokogaki"),
