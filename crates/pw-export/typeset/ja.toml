@@ -64,6 +64,9 @@ editor_serif = '"Yu Mincho", "游明朝", "Noto Serif JP", "MS Mincho", "Hiragin
 editor_sans = '"Yu Gothic", "游ゴシック", "Noto Sans JP", "Meiryo", sans-serif'
 css_serif = '"Yu Mincho", "游明朝", "Noto Serif JP", serif'
 css_sans = '"Yu Gothic", "游ゴシック", "Noto Sans JP", sans-serif'
+# Fonts for fixed pages on devices without the font used for the layout (iPad and so on)
+page_serif = "'Hiragino Mincho ProN', serif"
+page_sans = "'Hiragino Sans', sans-serif"
 docx_east_asia = "ja-JP"
 docx_serif = "Yu Mincho"
 docx_sans = "Yu Gothic"

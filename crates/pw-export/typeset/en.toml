@@ -66,6 +66,9 @@ editor_serif = 'Georgia, Cambria, "Times New Roman", "Noto Serif", serif'
 editor_sans = '"Segoe UI", Calibri, Arial, "Helvetica Neue", "Noto Sans", sans-serif'
 css_serif = 'Georgia, Cambria, "Times New Roman", "Noto Serif", "Yu Mincho", serif'
 css_sans = '"Segoe UI", Calibri, "Helvetica Neue", Arial, "Noto Sans", "Yu Gothic", sans-serif'
+# Fonts for fixed pages on devices without the font used for the layout (iPad and so on)
+page_serif = "serif"
+page_sans = "sans-serif"
 docx_east_asia = "ja-JP"
 docx_serif = "Georgia"
 docx_sans = "Segoe UI"

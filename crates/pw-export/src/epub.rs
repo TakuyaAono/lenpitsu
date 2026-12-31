@@ -264,10 +264,23 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     let images = Images::of(doc);
     // A picture without contents (not found in the opened document) is shown in fixed layout as a frame and
     // text
-    let frame_pages = pw_page::to_frame_pages(&pages, &|i| {
+    let mut frame_pages = pw_page::to_frame_pages(&pages, &|i| {
         let d = &pages.images[i].data;
         (!d.bytes().is_empty()).then(|| images.href(d, "../"))
     });
+    let out = &crate::typeset::Typeset::of_doc(doc).output;
+    for item in frame_pages.iter_mut().flat_map(|p| &mut p.items) {
+        let generic = match item {
+            fx::Item::Text(t) => &mut t.font.generic,
+            fx::Item::Cell(c) => &mut c.font.generic,
+            _ => continue,
+        };
+        match generic.as_deref() {
+            Some("serif") => *generic = Some(out.page_serif.clone()),
+            Some("sans-serif") => *generic = Some(out.page_sans.clone()),
+            _ => {}
+        }
+    }
     let faces = pw_page::epub_fonts(&pages, &|f| {
         let e = embedded.iter().find(|e| e.family == f.family && e.weight == f.weight)?;
         Some(format!("../../{}{}", crate::embed::DIR, e.name))
@@ -1031,6 +1044,30 @@ mod tests {
         let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
         assert_eq!(l.layout.builds(), 0);
         assert_eq!(names(&again), files);
+    }
+
+    /// Characters in the table of contents and table headings are also in the included fonts (characters
+    /// found only in the body were missing from the heading font and appeared in another font).
+    #[test]
+    fn embedded_fonts_have_the_characters_of_the_toc() {
+        let mut d = doc();
+        d.fonts = BaseFonts { body: Some("Yu Mincho".into()), heading: Some("Yu Gothic".into()), math: None };
+        d.embed_fonts = vec!["Yu Mincho".into(), "Yu Gothic".into()];
+        let book = crate::fonts::book();
+        if book.get("Yu Mincho", 400).is_none() || book.get("Yu Gothic", 400).is_none() {
+            return;
+        }
+        for (i, (k, t)) in [(BlockKind::Toc(pw_model::Toc::default()), ""), (BlockKind::Heading(2), "鰯"), (BlockKind::Paragraph, "鯖")].into_iter().enumerate() {
+            let b = pw_model::Block::new(pw_model::BlockId::new(format!("toc{i}")).unwrap(), pw_model::BlockAttrs::new(k), t);
+            d.apply_op(&pw_model::Op::InsertBlock { after: d.blocks().last().map(|b| b.id.clone()), block: b }).unwrap();
+        }
+        let fonts = crate::embed::build(&d, &book, &[]);
+        assert!(fonts.len() >= 2);
+        for f in &fonts {
+            let face = pw_page::Face::new(&f.data, 0).unwrap();
+            let missing: String = "目次鰯鯖".chars().filter(|c| !face.has_char(*c)).collect();
+            assert_eq!(missing, "", "{} {}", f.family, f.weight);
+        }
     }
 
     /// For fonts not on this PC, take over what was in the opened file, for the reflowable version. Not
