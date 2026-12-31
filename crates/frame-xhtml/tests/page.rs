@@ -117,3 +117,15 @@ fn synthetic_styles_and_links() {
     assert!(x.contains("font-weight:700;font-style:italic;font-synthesis:weight style;"), "{x}");
     assert!(x.contains("<a class=\"l\" href=\"https://example.com/?a=1&amp;b=2\""), "{x}");
 }
+
+/// Text placed directly remains even if every character has letter spacing (lines with only spans looked
+/// shifted down on Kindle).
+#[test]
+fn the_common_spacing_is_on_the_line_itself() {
+    let render = |items| page_xhtml(&Page { width: 200.0, height: 300.0, items, src_ids: vec![] }, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
+    let x = render(vec![text(10.0, "あいう", 31.5, 0.5)]);
+    assert!(x.contains("letter-spacing:0.5px;color") && x.contains("</span>あいう</div>"), "{x}");
+    // Only characters with a different letter spacing become spans. 0 is written too
+    let x = render(vec![text(10.0, "あいう", 31.5, 0.5), text(41.5, "え", 10.0, 0.0)]);
+    assert!(x.contains("</span>あいう<span style=\"letter-spacing:0px\">え</span></div>"), "{x}");
+}

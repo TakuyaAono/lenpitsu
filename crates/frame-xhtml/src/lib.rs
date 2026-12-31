@@ -344,15 +344,6 @@ fn can_merge(a: &Text, b: &Text) -> bool {
 /// expressed with `letter-spacing`.
 fn write_text_run(s: &mut String, run: &[&Text]) {
     let t0 = run[0];
-    let _ = write!(
-        s,
-        "<div class=\"t\" style=\"left:{}px;top:{}px;font-size:{}px;{}color:{}\"><span class=\"b\"></span>",
-        num(t0.x),
-        num(t0.baseline - 2.0 * t0.size),
-        num(t0.size),
-        escape(&font_style(&t0.font)),
-        escape(&t0.color),
-    );
     let mut chars: Vec<(char, f64)> = Vec::new();
     for (k, t) in run.iter().enumerate() {
         let gap = run.get(k + 1).map(|n| n.x - (t.x + t.width)).unwrap_or(0.0);
@@ -362,6 +353,29 @@ fn write_text_run(s: &mut String, run: &[&Text]) {
             chars.push((c, t.letter_spacing + extra));
         }
     }
+    // The most common letter spacing goes on the merged element as a whole. Only lines without any text
+    // placed directly looked shifted down on Kindle (2026-12-31)
+    let same = |a: f64, b: f64| (a - b).abs() < 0.005;
+    let count = |sp: f64| chars.iter().filter(|c| same(c.1, sp)).count();
+    let mut base = chars.first().map_or(0.0, |c| c.1);
+    let mut most = count(base);
+    let mut last = base;
+    for &(_, sp) in &chars {
+        if !same(sp, last) && !same(sp, base) && count(sp) > most {
+            (base, most) = (sp, count(sp));
+        }
+        last = sp;
+    }
+    let spacing = if same(base, 0.0) { String::new() } else { format!("letter-spacing:{}px;", num(base)) };
+    let _ = write!(
+        s,
+        "<div class=\"t\" style=\"left:{}px;top:{}px;font-size:{}px;{}{spacing}color:{}\"><span class=\"b\"></span>",
+        num(t0.x),
+        num(t0.baseline - 2.0 * t0.size),
+        num(t0.size),
+        escape(&font_style(&t0.font)),
+        escape(&t0.color),
+    );
     let mut k = 0;
     while k < chars.len() {
         let sp = chars[k].1;
@@ -370,7 +384,7 @@ fn write_text_run(s: &mut String, run: &[&Text]) {
             e += 1;
         }
         let text: String = chars[k..e].iter().map(|c| c.0).collect();
-        if sp.abs() < 0.005 {
+        if same(sp, base) {
             s.push_str(&escape(&text));
         } else {
             let _ = write!(s, "<span style=\"letter-spacing:{}px\">{}</span>", num(sp), escape(&text));
