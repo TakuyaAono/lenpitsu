@@ -1,5 +1,7 @@
 # ask-assistant
 
+[日本語](README.ja.md)
+
 Ask the AI your users already pay for from a desktop app, without making them get an API key.
 
 | AI | What happens | Platforms |

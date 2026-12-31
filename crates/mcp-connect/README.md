@@ -1,5 +1,7 @@
 # mcp-connect
 
+[日本語](README.ja.md)
+
 Register your app's MCP server in the AI apps on this PC with one call, so your users never have to edit a settings file by hand.
 
 Supports Claude Desktop, Claude Code, Codex, LM Studio, VS Code (Copilot), Cursor, Antigravity CLI, opencode and Gemini CLI on Windows and Linux.
@@ -32,7 +34,7 @@ installed = ["~/.myapp"]              # any of these means it is installed
 [config]
 format = "json"                       # json (comments allowed) or toml
 paths = ["{MYAPP_HOME|~/.myapp}/mcp.json"]
-servers = ["mcpServers"]              # keys leading to the list of servers
+servers = ["mcpServers"]              # the keys leading to the list of servers
 
 [config.entry]                        # what is added to the list under your app's name
 command = "{relay}"                   # replaced with your MCP server's executable

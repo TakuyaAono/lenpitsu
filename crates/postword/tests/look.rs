@@ -259,8 +259,8 @@ fn large_print_shows_while_writing() {
     let mut h = harness(doc(), "ja", (1280.0, 800.0));
     let high = |h: &Harness<'_, App>| {
         let d = now(h);
-        let r = h.state().canvas().char_rects(d, &d.blocks()[1].id);
-        (r[0].width(), r[0].height())
+        let r = h.state().canvas().range_rect(d, &d.blocks()[1].id, 0..1).unwrap();
+        (r.width(), r.height())
     };
     let first = high(&h);
     run(&mut h, ids::THEME);

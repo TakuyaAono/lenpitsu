@@ -1,5 +1,7 @@
 # mcp-desk
 
+[日本語](README.ja.md)
+
 Turn a running desktop app into an MCP server that AI apps such as Claude Desktop and Codex can use. Windows and Linux.
 
 AI apps start MCP servers themselves, but a desktop app wants the AI to use the one window its user already has open. This crate connects the two.
@@ -33,6 +35,8 @@ See [`examples/notes.rs`](examples/notes.rs) for the whole program.
 - **Old relays follow new versions**: if your app records its location at every start, an older relay left in another folder or in an extension (.mcpb) hands over to the relay next to the current app
 - **Logs hold no content**: `relay.log` has only the time, the name of the AI app, the name of the tool and whether it succeeded
 
-Types of `rmcp` appear in the API, so use `mcp_desk::rmcp` to get the same version.
+## The version of rmcp
+
+This crate passes `rmcp` server types straight through. With another major version of `rmcp` on your side the types do not match and your app will not compile (currently 3.x, 3.16 or later). It is re-exported, so `use mcp_desk::rmcp;` always gives you the right one. Macros such as `#[tool_router]` look for a crate named `rmcp`, though, so also put `rmcp = "3.16"` in your `Cargo.toml` and keep the two the same.
 
 MIT license. Extracted from [Lenpitsu](https://github.com/TakuyaAono/lenpitsu), a word processor.
