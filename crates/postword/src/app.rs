@@ -51,6 +51,7 @@ mod table;
 mod toc;
 mod trust;
 pub use about::is_release;
+pub use font_get::{SAMPLE_EN, SAMPLE_JA, SAMPLE_ZH};
 mod strip;
 mod update;
 pub use settings_window::Tab as SettingsTab;

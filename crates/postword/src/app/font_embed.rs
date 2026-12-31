@@ -192,7 +192,7 @@ impl FontEmbed {
                 }
             }
         };
-        l.can_get = matches!(l.state, State::NotEditable | State::Restricted) && f.names.iter().any(|n| crate::font_store::entry_for(n).is_some());
+        l.can_get = matches!(l.state, State::NotEditable | State::Restricted) && f.names.iter().any(|n| crate::font_catalog::catalog().entry_for(n).is_some());
     }
 
     /// If the available fonts have changed, for example after a download, computes again. Fonts that can now

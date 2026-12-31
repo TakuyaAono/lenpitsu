@@ -1784,6 +1784,21 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     }
 }
 
+/// A sample of the user's list.
+const MY_FONTS: &str = r#"
+[[fonts]]
+id = "example-gyosho"
+name = "例の行書"
+families = ["Example Gyosho"]
+source = "google"
+kind = "mincho"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://example.com/"
+license_file = "OFL.txt"
+files = [{ path = "a.ttf", bytes = 4200000, sha256 = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad" }]
+"#;
+
 /// The "Add fonts" window. Downloaded fonts are dummy files; progress and failure are samples.
 fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let root = std::env::temp_dir().join(format!("pw-font-shots-{}", std::process::id()));
@@ -1795,11 +1810,17 @@ fn font_get_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let mut a = App::new(sample_document(), None);
     a.set_font_dir(Some(fonts));
     a.fake_font_get("zen-old-mincho", "zen-maru-gothic");
+    // The user's list, and parts that cannot be read
+    postword::font_catalog::set_catalog(postword::font_catalog::Catalog::read(None, Some(MY_FONTS)));
     a.open_font_get();
     let mut h = harness(a, scale);
     h.run_steps(5);
     save(&mut h, dir, &format!("{lang}-font-get{suffix}.png"));
     if scale == 1.0 {
+        // The whole
+        h.set_size(Vec2::new(1000.0, 1500.0));
+        h.run_steps(6);
+        save(&mut h, dir, &format!("{lang}-font-get-all.png"));
         h.set_size(Vec2::new(640.0, 400.0));
         h.run_steps(4);
         save(&mut h, dir, &format!("{lang}-font-get-small.png"));

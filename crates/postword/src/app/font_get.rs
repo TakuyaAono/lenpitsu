@@ -14,7 +14,8 @@ use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
 use crate::fetch::FetchError;
-use crate::font_store::{self, CATALOG, Entry, StoreError};
+use crate::font_catalog::{Entry, Problem, Source, catalog};
+use crate::font_store::{self, StoreError};
 
 /// A download in progress.
 struct Getting {
@@ -35,9 +36,13 @@ pub(super) struct FontGet {
     reloading: Option<Receiver<()>>,
     /// Sample images.
     samples: HashMap<String, egui::TextureHandle>,
+    /// All the parts of the lists that could not be read are shown.
+    all_problems: bool,
+    /// Height of the contents of the window (measured in the previous frame).
+    height: f32,
 }
 
-enum Act {
+pub(super) enum Act {
     Get(&'static Entry),
     Stop(String),
     Remove(PathBuf, String),
@@ -60,6 +65,8 @@ fn kind_name(kind: &str) -> String {
         "gothic" => t!("font-kind-gothic"),
         "maru-gothic" => t!("font-kind-maru-gothic"),
         "ud-mincho" => t!("font-kind-ud-mincho"),
+        "serif" => t!("font-kind-serif"),
+        "sans" => t!("font-kind-sans"),
         _ => t!("font-kind-ud-gothic"),
     }
 }
@@ -135,7 +142,7 @@ impl App {
         }
         for (id, r) in ended {
             self.font_get.getting.remove(&id);
-            let Some(e) = CATALOG.iter().find(|e| e.id == id) else { continue };
+            let Some(e) = catalog().get(&id) else { continue };
             match r {
                 Ok(()) => self.notify(t!("font-get-done", font = e.name())),
                 // If the user stopped it, show nothing and go back to the initial look
@@ -212,19 +219,16 @@ impl App {
             return;
         };
         let (title, close, note) = (t!("font-get-title"), t!("dialog-close"), t!("font-get-note"));
-        let own = from_files(&dir);
-        // Grouped by source, with those that suit the language of the document first
+        let own = own_fonts(&dir);
         let t = pw_export::typeset::Typeset::of_doc(self.session.doc());
-        let (noto, google): (Vec<_>, Vec<_>) = CATALOG.iter().partition(|e| e.license_url.contains("/notofonts/"));
-        let mut groups: Vec<(String, Vec<&'static Entry>)> = vec![(t!("font-get-google"), google), (t!("font-get-noto"), noto)];
-        groups.sort_by_key(|g| !g.1.iter().any(|e| e.languages.contains(&t.language)));
-        let height = 48.0 * groups.len() as f32 + 62.0 * CATALOG.len() as f32 + 16.0 + 76.0;
+        let groups = catalog().groups(&t.language, &pw_i18n::language());
+        let mine = catalog().own();
         let d = Dialog {
             id: egui::Id::unique("pw-font-get"),
             title: &title,
             header: Header::Closable(&close),
             width: 816.0,
-            body: Some(height + self.font_get.failed.len() as f32 * 20.0 + own.len() as f32 * 40.0 + if self.font_get.file_error.is_some() { 50.0 } else { 0.0 }),
+            body: Some(self.font_get.height),
             note: &note,
             left_button: None,
             buttons: &[FooterButton { kind: ButtonKind::Normal, text: &close, enabled: true }],
@@ -233,67 +237,57 @@ impl App {
         let mut act = None;
         let g = &mut self.font_get;
         let out = show(ctx, &d, |ui, _| {
-            egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
+            let r = egui::ScrollArea::vertical().auto_shrink([false, false]).show(ui, |ui| {
                 ui.spacing_mut().item_spacing.y = 0.0;
-                for (source, list) in &groups {
-                ui.add_space(16.0);
-                ui.horizontal(|ui| {
-                    ui.add_space(24.0);
-                    ui.spacing_mut().item_spacing.x = 12.0;
-                    ui.label(theme::heading(source));
-                    ui.label(theme::note(t!("font-get-free")));
-                });
-                ui.add_space(12.0);
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 0)).show(ui, |ui| {
-                    widgets::row_list(ui, |ui| {
-                        for (i, e) in list.iter().copied().enumerate() {
-                            if let Some(a) = entry_row(ui, g, &dir, e, i > 0) {
-                                act = Some(a);
+                egui::Frame::new().inner_margin(egui::Margin { left: 24, right: 24, top: 0, bottom: 16 }).show(ui, |ui| {
+                    list_problems(ui, &mut g.all_problems);
+                    for (source, list) in &groups {
+                        source_heading(ui, source, true);
+                        widgets::row_list(ui, |ui| {
+                            for (i, e) in list.iter().copied().enumerate() {
+                                act = entry_row(ui, g, &dir, e, Look { rule: i > 0, ..Look::FULL }).or(act.take());
                             }
-                        }
-                    });
-                });
-                }
-                ui.add_space(16.0);
-                let (line, _) = ui.allocate_exact_size(vec2(ui.available_width(), 1.0), Sense::hover());
-                ui.painter().rect_filled(line, 0, theme::RULE);
-                egui::Frame::new().inner_margin(egui::Margin::symmetric(24, 12)).show(ui, |ui| {
+                        });
+                    }
+                    ui.add_space(20.0);
+                    ui.label(theme::heading(t!("font-own-group")));
+                    ui.add_space(8.0);
+                    if !mine.is_empty() || !own.is_empty() {
+                        widgets::row_list(ui, |ui| {
+                            for (i, e) in mine.iter().copied().enumerate() {
+                                act = entry_row(ui, g, &dir, e, Look { rule: i > 0, ..Look::FULL }).or(act.take());
+                            }
+                            for (i, f) in own.iter().enumerate() {
+                                act = own_row(ui, g, f, i + mine.len() > 0).or(act.take());
+                            }
+                        });
+                        ui.add_space(12.0);
+                    }
                     let text = t!("font-add-file");
                     let w = ui.available_width() - widgets::button_width(ui, ButtonKind::Normal, &text) - 16.0;
                     ui.horizontal(|ui| {
                         ui.spacing_mut().item_spacing.x = 16.0;
                         ui.vertical(|ui| {
                             ui.set_width(w);
-                            ui.label(theme::heading(t!("font-own")));
-                            ui.add_space(2.0);
-                            ui.add(egui::Label::new(theme::note(t!("font-own.note"))).wrap());
+                            ui.add(egui::Label::new(theme::note(t!("font-own-note"))).wrap());
                         });
                         if widgets::button(ui, ButtonKind::Normal, &text).clicked() {
                             act = Some(Act::AddFiles);
                         }
                     });
-                    for (path, name) in &own {
-                        ui.add_space(8.0);
-                        ui.horizontal(|ui| {
-                            let remove = t!("font-remove");
-                            let w = ui.available_width() - widgets::button_width(ui, ButtonKind::Quiet, &remove) - 16.0;
-                            ui.vertical(|ui| {
-                                ui.set_width(w);
-                                ui.add_space(6.0);
-                                ui.add(egui::Label::new(theme::body(name)).truncate());
-                            });
-                            if widgets::button(ui, ButtonKind::Quiet, &remove).clicked() {
-                                act = Some(Act::Remove(path.clone(), name.clone()));
-                            }
-                        });
-                    }
                     if let Some(e) = &g.file_error {
                         ui.add_space(8.0);
                         widgets::notice(ui, widgets::NoticeKind::Error, e);
                     }
                 });
             });
+            r.content_size.y
         });
+        // Follow the height of the contents (if it does not fit the screen, the window shrinks)
+        if (out.inner - self.font_get.height).abs() > 0.5 {
+            self.font_get.height = out.inner;
+            ctx.request_discard("font get height");
+        }
         match act {
             Some(Act::Get(e)) => self.start_get(e, ctx),
             Some(Act::Stop(id)) => {
@@ -303,6 +297,7 @@ impl App {
             }
             Some(Act::Remove(path, name)) => match font_store::remove_path(&dir, &path) {
                 Ok(()) => {
+                    self.font_get.samples.remove(&*path.to_string_lossy());
                     self.notify(t!("font-removed", font = name));
                     self.reload_fonts(ctx);
                 }
@@ -325,24 +320,172 @@ impl App {
     }
 }
 
-/// One row of a font that can be downloaded.
-fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: bool) -> Option<Act> {
+/// The heading of a source. With `link`, the page of the source is shown on the right.
+pub(super) fn source_heading(ui: &mut Ui, source: &Source, link: bool) {
+    ui.add_space(if link { 20.0 } else { 12.0 });
+    ui.horizontal(|ui| {
+        ui.label(theme::heading(&source.name));
+        if link {
+            let shown = source.site.trim_start_matches("https://").trim_end_matches('/');
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if widgets::link(ui, shown).on_hover_text(&source.site).clicked() {
+                    ui.ctx().open_url(egui::OpenUrl::new_tab(&source.site));
+                }
+            });
+        }
+    });
+    ui.add_space(8.0);
+}
+
+/// The parts of the lists that could not be read. If there are two or more, pressing shows them all.
+pub(super) fn list_problems(ui: &mut Ui, all: &mut bool) {
+    let list = &catalog().problems;
+    let shown = if *all { list.len() } else { list.len().min(1) };
+    for p in &list[..shown] {
+        ui.add_space(12.0);
+        widgets::notice(ui, widgets::NoticeKind::Warn, &problem_text(p));
+    }
+    if shown < list.len() {
+        ui.add_space(6.0);
+        *all |= widgets::link(ui, &t!("font-list-more", count = list.len() - shown)).clicked();
+    }
+}
+
+fn problem_text(p: &Problem) -> String {
+    match p {
+        Problem::Spare { file } => t!("font-list-spare", file = file),
+        Problem::Line { file, line } => t!("font-list-line", file = file, line = *line),
+        Problem::Same { file, id } => t!("font-list-same", file = file, id = id),
+        Problem::License { file, id } => t!("font-list-license", file = file, id = id),
+        Problem::Item { file, id, key } => t!("font-list-item", file = file, id = id, reason = t!("font-list-wrong", key = key)),
+    }
+}
+
+/// A gray or blue tag.
+fn tag(ui: &mut Ui, text: &str, fill: egui::Color32, ink: egui::Color32) {
+    let g = ui.painter().layout_no_wrap(text.to_string(), FontId::proportional(12.0), ink);
+    let (r, resp) = ui.allocate_exact_size(vec2(g.size().x + 12.0, 20.0), Sense::hover());
+    resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, text));
+    ui.painter().rect_filled(r, 4, fill);
+    ui.painter().galley(r.center() - g.size() / 2.0, g, ink);
+}
+
+/// How to show a row.
+#[derive(Clone, Copy)]
+pub(super) struct Look {
+    /// Draw a rule above.
+    pub rule: bool,
+    /// Show the tag and the license link.
+    pub tags: bool,
+    /// Width of the name.
+    pub name: f32,
+}
+
+impl Look {
+    pub const FULL: Look = Look { rule: false, tags: true, name: 230.0 };
+}
+
+/// Fonts added from files, and fonts no longer in the list.
+pub(super) struct OwnFont {
+    pub path: PathBuf,
+    pub name: String,
+    /// The family name used for the sample.
+    family: String,
+    /// The source (`None` if added from a file).
+    source: Option<String>,
+}
+
+pub(super) fn own_fonts(dir: &Path) -> Vec<OwnFont> {
+    let book = pw_export::fonts::book();
+    let family = |p: &Path| book.families().iter().find(|f| f.path.starts_with(p)).map(|f| f.names[0].clone()).unwrap_or_default();
+    let left = font_store::leftovers(dir).into_iter().map(|(path, r)| OwnFont { family: family(&path), path, name: r.name, source: Some(r.source) });
+    let files = from_files(dir).into_iter().map(|(path, name)| OwnFont { family: family(&path), path, name, source: None });
+    left.chain(files).collect()
+}
+
+/// One row for a font the user added.
+pub(super) fn own_row(ui: &mut Ui, g: &mut FontGet, f: &OwnFont, rule: bool) -> Option<Act> {
     let mut act = None;
-    let error = g.failed.get(&e.id).map(reason);
-    let h = if error.is_some() { 82.0 } else { 62.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), 62.0), Sense::hover());
     if rule {
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::RULE));
     }
     let inner = rect.shrink2(vec2(16.0, 0.0));
-    let y = rect.center().y;
-    // Name and kind
-    let text_top = if error.is_some() { rect.top() + 9.0 } else { y - 21.0 };
-    let left = Rect::from_min_size(pos2(inner.left(), text_top), vec2(176.0, 44.0));
+    let left = Rect::from_min_size(pos2(inner.left(), rect.center().y - 21.0), vec2(176.0, 44.0));
     let mut l = ui.new_child(UiBuilder::new().max_rect(left));
     l.spacing_mut().item_spacing.y = 2.0;
-    l.add(egui::Label::new(theme::heading(e.name())).truncate());
-    l.label(theme::note(t!("font-kind-size", kind = kind_name(&e.kind), size = mb(e.bytes()))));
+    l.add(egui::Label::new(theme::heading(&f.name)).truncate());
+    let from = f.source.clone().unwrap_or_else(|| t!("settings-font-file"));
+    l.add(egui::Label::new(theme::note(from)).truncate());
+    let right = Rect::from_min_max(pos2(inner.right() - 220.0, rect.top()), pos2(inner.right(), rect.bottom()));
+    let mut r = ui.new_child(UiBuilder::new().max_rect(right).layout(egui::Layout::right_to_left(egui::Align::Center)));
+    if widgets::button(&mut r, ButtonKind::Quiet, &t!("font-remove")).clicked() {
+        act = Some(Act::Remove(f.path.clone(), f.name.clone()));
+    }
+    let at = Rect::from_min_max(pos2(left.right() + 16.0, rect.top()), pos2(r.min_rect().left() - 16.0, rect.bottom()));
+    if let Some(tex) = drawn_sample(ui, g, &f.family, &f.path) {
+        paint_sample(ui, &tex, at, rect.center().y);
+    }
+    act
+}
+
+fn paint_sample(ui: &Ui, tex: &egui::TextureHandle, at: Rect, y: f32) {
+    // On rows with long actions on the right, shrink it so that it is not cut off
+    let size = tex.resolution_vec2() / 2.0;
+    let size = size * (at.width() / size.x).clamp(0.6, 1.0);
+    let to = Rect::from_min_size(pos2(at.left(), y - size.y / 2.0), size);
+    let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+    ui.painter().with_clip_rect(at.intersect(ui.clip_rect())).image(tex.id(), to, uv, egui::Color32::WHITE);
+}
+
+/// One row of a font that can be downloaded.
+pub(super) fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, look: Look) -> Option<Act> {
+    let mut act = None;
+    let error = g.failed.get(&e.id).map(reason);
+    let h = if error.is_some() { 82.0 } else { 62.0 };
+    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    if look.rule {
+        ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::RULE));
+    }
+    let inner = rect.shrink2(vec2(16.0, 0.0));
+    let y = rect.center().y;
+    let name_w = look.name.min(inner.width() * 0.37);
+    // Name and kind
+    let text_top = if error.is_some() { rect.top() + 10.0 } else { y - 21.0 };
+    let left = Rect::from_min_size(pos2(inner.left(), text_top), vec2(name_w, 44.0));
+    let mut l = ui.new_child(UiBuilder::new().max_rect(left));
+    l.spacing_mut().item_spacing.y = 2.0;
+    l.spacing_mut().interact_size.y = 20.0;
+    l.horizontal(|l| {
+        l.spacing_mut().item_spacing.x = 8.0;
+        let suggested = look.tags && e.is_recommended();
+        let room = if suggested { l.painter().layout_no_wrap(t!("font-suggested"), FontId::proportional(12.0), theme::INK).size().x + 20.0 } else { 0.0 };
+        l.scope(|l| {
+            l.set_max_width((name_w - room).max(40.0));
+            let r = l.add(egui::Label::new(theme::heading(e.name())).truncate());
+            if let Some(m) = &e.maker {
+                r.on_hover_text(t!("font-made-by", maker = m));
+            }
+        });
+        if suggested {
+            tag(l, &t!("font-suggested"), theme::AI_TINT, theme::AI_DEEP);
+        }
+    });
+    if look.tags {
+        l.horizontal(|l| {
+            l.spacing_mut().item_spacing.x = 8.0;
+            tag(l, &kind_name(&e.kind), theme::KINARI, theme::INK_SOFT);
+            l.label(theme::note(t!("font-size", size = mb(e.bytes()))));
+            // "OFL-1.1" is shown as "OFL 1.1"
+            let r = widgets::link(l, &e.license.replace('-', " "));
+            let r = r.on_hover_text(t!("font-first-license"));
+            if r.clicked() {
+                l.ctx().open_url(egui::OpenUrl::new_tab(&e.license_url));
+            }
+        });
+    } else {
+        l.label(theme::note(t!("font-kind-size", kind = kind_name(&e.kind), size = mb(e.bytes()))));
+    }
 
     // Actions on the right
     let right = Rect::from_min_max(pos2(inner.right() - 220.0, rect.top()), pos2(inner.right(), rect.bottom()));
@@ -350,8 +493,9 @@ fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: 
     let mut r = ui.new_child(UiBuilder::new().max_rect(right).layout(layout));
     r.spacing_mut().item_spacing.x = 8.0;
     let book = pw_export::fonts::book();
-    let on_pc = book.family(&e.name_en).is_some_and(|f| !f.added);
-    let may_embed = book.get(&e.name_en, 400).is_some_and(|l| pw_export::embed::may_embed(&l).epub);
+    let family = &e.families[0];
+    let on_pc = book.family(family).is_some_and(|f| !f.added);
+    let may_embed = book.get(family, 400).is_some_and(|l| pw_export::embed::may_embed(&l).epub);
     if let Some(x) = g.getting.get(&e.id) {
         if widgets::button(&mut r, ButtonKind::Normal, &t!("font-get-stop")).clicked() {
             act = Some(Act::Stop(e.id.clone()));
@@ -387,19 +531,24 @@ fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static Entry, rule: 
     }
     let end = r.min_rect().left() - 16.0;
 
-    // Preview
-    let at = Rect::from_min_max(pos2(inner.left() + 192.0, rect.top()), pos2(end, rect.bottom()));
-    if let Some(tex) = sample(ui, g, &e.id) {
-        // On rows with long actions on the right, shrink it so that it is not cut off
-        let size = tex.resolution_vec2() / 2.0;
-        let size = size * (at.width() / size.x).clamp(0.6, 1.0);
-        let sample_y = if error.is_some() { rect.top() + 26.0 } else { y };
-        let to = Rect::from_min_size(pos2(at.left(), sample_y - size.y / 2.0), size);
-        let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
-        ui.painter().with_clip_rect(at.intersect(ui.clip_rect())).image(tex.id(), to, uv, egui::Color32::WHITE);
+    // The sample. If there is no picture, it is drawn with the font after it is downloaded
+    let at = Rect::from_min_max(pos2(inner.left() + name_w + 16.0, rect.top()), pos2(end, rect.bottom()));
+    let few = e.few_kanji && look.tags && error.is_none();
+    let sample_y = if error.is_some() { rect.top() + 24.0 } else if few { y - 10.0 } else { y };
+    let folder = dir.join(&e.id);
+    if let Some(tex) = sample(ui, g, &e.id).or_else(|| drawn_sample(ui, g, family, &folder)) {
+        paint_sample(ui, &tex, at, sample_y);
+    } else {
+        let p = ui.painter().with_clip_rect(at.intersect(ui.clip_rect()));
+        p.text(pos2(at.left(), sample_y), Align2::LEFT_CENTER, t!("font-sample-later"), FontId::proportional(13.0), theme::INK_SOFT);
+    }
+    if few {
+        let line = Rect::from_min_max(pos2(at.left(), y + 6.0), pos2(at.right(), rect.bottom()));
+        let mut c = ui.new_child(UiBuilder::new().max_rect(line));
+        c.add(egui::Label::new(theme::note(t!("font-few-kanji"))).truncate());
     }
     if let Some(e) = error {
-        let line = Rect::from_min_max(pos2(inner.left(), rect.bottom() - 30.0), pos2(end, rect.bottom()));
+        let line = Rect::from_min_max(pos2(at.left(), rect.top() + 40.0), pos2(at.right(), rect.bottom()));
         let mut c = ui.new_child(UiBuilder::new().max_rect(line));
         widgets::icon_text(&mut c, Icon::Error, theme::DELETE_RED, theme::note(e).color(theme::DELETE_RED));
     }
@@ -427,3 +576,28 @@ fn sample(ui: &Ui, g: &mut FontGet, id: &str) -> Option<egui::TextureHandle> {
     g.samples.insert(id.to_string(), t.clone());
     Some(t)
 }
+
+/// A sample drawn with an added font. `None` if it is not read yet or the font is from another location.
+fn drawn_sample(ui: &Ui, g: &mut FontGet, family: &str, at: &Path) -> Option<egui::TextureHandle> {
+    let key = at.to_string_lossy().to_string();
+    if let Some(t) = g.samples.get(&key) {
+        return Some(t.clone());
+    }
+    let book = pw_export::fonts::book();
+    if family.is_empty() || !book.family(family).is_some_and(|f| f.path.starts_with(at)) {
+        return None;
+    }
+    let l = book.get(family, 400)?;
+    let covers = |tag: &str| l.covers(pw_export::typeset::Typeset::of(tag));
+    let text = if covers("ja") { SAMPLE_JA } else if covers("zh-Hans") { SAMPLE_ZH } else { SAMPLE_EN };
+    let s = l.sample(text, 36.0)?;
+    let image = egui::ColorImage::from_rgba_premultiplied(s.size, &s.rgba);
+    let t = ui.ctx().load_texture(format!("font sample {key}"), image, egui::TextureOptions::LINEAR);
+    g.samples.insert(key, t.clone());
+    Some(t)
+}
+
+/// The text of the sample.
+pub const SAMPLE_JA: &str = "あのイーハトーヴォのすきとおった風 永遠";
+pub const SAMPLE_ZH: &str = "海内存知己，天涯若比邻。 永远";
+pub const SAMPLE_EN: &str = "The quick morning wind crossed the hall";

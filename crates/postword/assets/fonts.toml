@@ -1,0 +1,298 @@
+# The list of fonts you can get from inside Lenpitsu
+# (日本語の説明は、英語の説明の下にあります)
+#
+# Editing this file changes the lists in the Add fonts window, in Settings and in the window
+# shown on the first start. You do not have to build Lenpitsu again. Save the file, then start
+# Lenpitsu again.
+#
+# When you replace Lenpitsu with a new version, this file is replaced too.
+# Write fonts that only you use in another file, my-fonts.toml, in the same format.
+#   Windows: %APPDATA%\PostWord\my-fonts.toml
+#   Linux:   ~/.config/lenpitsu/my-fonts.toml
+#
+# Format
+#   [sources.NAME]      A source (where the files really come from).
+#                       The windows group the fonts by source, in the order written here
+#     name              The name shown in the windows
+#     site              The page of the source (https only)
+#   [[fonts]]           One font
+#     id                A name that no other font has. Only lowercase letters, digits and "-".
+#                       Do not change it once published
+#     name              The name shown in the windows.
+#                       name_ja, name_en and name_zh change it for each UI language
+#     families          The family names written in the font files
+#                       (if they are wrong, the font cannot be used after you get it)
+#     source            The name of a source above
+#     maker             Who made it (optional)
+#     kind              One of mincho, ud-mincho, gothic, ud-gothic, maru-gothic, serif, sans
+#     languages         The document languages it suits (ja, zh-Hans, en)
+#     recommended       Suggested, and already selected, for people with this UI
+#                       language (optional)
+#     license           Only "OFL-1.1" can be used for now
+#     base              The https location put before license_file and the path in files below
+#     license_file      The text of the license
+#     few_kanji         true if some rare kanji are missing (optional)
+#     files             The regular and bold files. bytes is the size, sha256 checks the contents
+#
+# Please note
+#   - Choose files with a fixed weight (Regular and Bold). Variable fonts (with [wght]
+#     in the name) can appear too thin
+#   - For base, write a location whose contents never change (one that contains a commit
+#     number)
+#   - Files whose size or sha256 does not match are not used, even after they are downloaded
+#
+# ----------------------------------------------------------------
+# 連筆で入手できるフォントの一覧
+#
+# このファイルを直すと、「フォントを足す」、「設定」、初めて起動したときの窓の一覧が変わります。
+# 連筆を作り直す必要はありません。保存したあと、連筆を起動し直してください。
+#
+# 連筆を新しい版に入れ替えると、このファイルも新しくなります。
+# 自分だけで使うフォントは、ここではなく、別のファイル my-fonts.toml に同じ書き方で書いてください。
+#   Windows: %APPDATA%\PostWord\my-fonts.toml
+#   Linux:   ~/.config/lenpitsu/my-fonts.toml
+#
+# 書き方
+#   [sources.名前]      配布元（実際に取りに行く所）。窓では、ここに書いた順にまとめて出します
+#     name              窓に出す名前
+#     site              配布元のページ（https だけ）
+#   [[fonts]]           フォント 1 種類
+#     id                ほかと重ならない名前。英小文字、数字、「-」だけ。一度公開したら変えない
+#     name              窓に出す名前。name_ja、name_en、name_zh で、画面の言語ごとに変えられる
+#     families          フォントのファイルに書いてあるファミリー名（違うと、入手しても使えない）
+#     source            上の配布元の名前
+#     maker             作った所（なくてもよい）
+#     kind              mincho、ud-mincho、gothic、ud-gothic、maru-gothic、serif、sans のどれか
+#     languages         向いている文書の言語（ja、zh-Hans、en）
+#     recommended       この画面の言語の人には、初めから印を付けて勧める（なくてもよい）
+#     license           いまは "OFL-1.1" だけ使えます
+#     base              下の license_file と files の path の前に付ける https の場所
+#     license_file      ライセンスの文
+#     few_kanji         めずらしい漢字が欠けているとき true（なくてもよい）
+#     files             標準と太字のファイル。bytes は大きさ、sha256 は中身の確かめ
+#
+# 気を付けること
+#   - 固定の太さのファイル（Regular と Bold）を選ぶ。可変フォント（名前に [wght] が付くもの）は、細く出ることがある
+#   - base には、あとから中身が変わらない場所（コミットの番号が入ったもの）を書く
+#   - 大きさと sha256 が合わないファイルは、取っても使わない
+
+format = 1
+
+[sources.google]
+name = "Google Fonts"
+site = "https://github.com/google/fonts"
+
+[sources.mplus]
+name = "M+ FONTS"
+site = "https://github.com/coz-m/MPLUS_FONTS"
+
+[sources.noto]
+name = "Noto"
+site = "https://github.com/notofonts"
+
+[[fonts]]
+id = "biz-ud-mincho"
+name = "BIZ UDMincho"
+name_ja = "BIZ UD明朝"
+families = ["BIZ UDMincho", "BIZ UDPMincho"]
+source = "google"
+maker = "Type Bank Co., Morisawa Inc."
+kind = "ud-mincho"
+languages = ["ja"]
+recommended = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "bizudmincho/OFL.txt"
+files = [
+  { path = "bizudmincho/BIZUDMincho-Regular.ttf", bytes = 6153932, sha256 = "468ee6d9b149ca144809e03841bf18740ecf014e055a00da6ecaf1aaf4165af2" },
+  { path = "bizudmincho/BIZUDMincho-Bold.ttf", bytes = 7107032, sha256 = "1f077f8f84c1e09d5c4acdd6828048180c2f733ae5ae13271f48cf01bee4ae83" },
+  { path = "bizudpmincho/BIZUDPMincho-Regular.ttf", bytes = 6156444, sha256 = "dbcea04578ac1e9d3484525e870ce491bd04361768f4d2ba4b827d96e20f891d" },
+  { path = "bizudpmincho/BIZUDPMincho-Bold.ttf", bytes = 7109432, sha256 = "99618e39b881597efc03d58706bd194757c968c1bf7a7017a893efead6b1b260" },
+]
+
+[[fonts]]
+id = "biz-ud-gothic"
+name = "BIZ UDGothic"
+name_ja = "BIZ UDゴシック"
+families = ["BIZ UDGothic", "BIZ UDPGothic"]
+source = "google"
+maker = "Type Bank Co., Morisawa Inc."
+kind = "ud-gothic"
+languages = ["ja"]
+recommended = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "bizudgothic/OFL.txt"
+files = [
+  { path = "bizudgothic/BIZUDGothic-Regular.ttf", bytes = 4667376, sha256 = "709fcd41e3209fb765da750472f55ccdf925653e9fa7e1eb007cb65c8f749c75" },
+  { path = "bizudgothic/BIZUDGothic-Bold.ttf", bytes = 4638128, sha256 = "98a528b6b638463041968783cc0f63adaf4cdc26f5398afed68bab712d1113f3" },
+  { path = "bizudpgothic/BIZUDPGothic-Regular.ttf", bytes = 4669688, sha256 = "258d7156c165f2ff774b6efee637c22c3b950de0d8a10e501137061bc8085d01" },
+  { path = "bizudpgothic/BIZUDPGothic-Bold.ttf", bytes = 4640596, sha256 = "30eba52fc837e8b62c97d4b82e6706583149fb7294e3712dd71a655eaea80a90" },
+]
+
+[[fonts]]
+id = "shippori-mincho"
+name = "Shippori Mincho"
+name_ja = "しっぽり明朝"
+families = ["Shippori Mincho"]
+source = "google"
+maker = "FONTDASU"
+kind = "mincho"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "shipporimincho/OFL.txt"
+files = [
+  { path = "shipporimincho/ShipporiMincho-Regular.ttf", bytes = 8677284, sha256 = "769b5269f0f9bc6534b352c0e6bd856a566e03ff788f107191c2d835863570b2" },
+  { path = "shipporimincho/ShipporiMincho-Bold.ttf", bytes = 8563788, sha256 = "63bc4eddc74793f671c3ab827c5175e773ffbe569d0bf50ee65375ea9e3bc286" },
+]
+
+[[fonts]]
+id = "zen-old-mincho"
+name = "Zen Old Mincho"
+families = ["Zen Old Mincho"]
+source = "google"
+maker = "Yoshimichi Ohira"
+kind = "mincho"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "zenoldmincho/OFL.txt"
+files = [
+  { path = "zenoldmincho/ZenOldMincho-Regular.ttf", bytes = 5442512, sha256 = "4c051a78a21c4e8e9dccf1c754776d33f356b8cc6ef95d9b64761b9bae814b84" },
+  { path = "zenoldmincho/ZenOldMincho-Bold.ttf", bytes = 5436460, sha256 = "d6b95c1ff45c8dac153d28961e4c37d7d03b648330c71f884d124dc652a13c0d" },
+]
+
+[[fonts]]
+id = "zen-kaku-gothic-new"
+name = "Zen Kaku Gothic New"
+families = ["Zen Kaku Gothic New"]
+source = "google"
+maker = "Yoshimichi Ohira"
+kind = "gothic"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "zenkakugothicnew/OFL.txt"
+files = [
+  { path = "zenkakugothicnew/ZenKakuGothicNew-Regular.ttf", bytes = 2360248, sha256 = "b840cd07a67d89cacca44249ae49aa99ee7640eb5ce623be8d8983d6aabac801" },
+  { path = "zenkakugothicnew/ZenKakuGothicNew-Bold.ttf", bytes = 2314424, sha256 = "0081cedabc4921982fcd061f845a005664ac7fb642af2dd34b4007bc63ccd235" },
+]
+
+[[fonts]]
+id = "zen-maru-gothic"
+name = "Zen Maru Gothic"
+families = ["Zen Maru Gothic"]
+source = "google"
+maker = "Yoshimichi Ohira"
+kind = "maru-gothic"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "zenmarugothic/OFL.txt"
+files = [
+  { path = "zenmarugothic/ZenMaruGothic-Regular.ttf", bytes = 3832756, sha256 = "a0c0b53543e0993ae2225e629c833f3d51495ad31720694ff112ce4ce11111ef" },
+  { path = "zenmarugothic/ZenMaruGothic-Bold.ttf", bytes = 3779008, sha256 = "fe24426b9c8b5523a0146a8235c8674eccf0493af354a53ec895c3596d9eb745" },
+]
+
+[[fonts]]
+id = "m-plus-rounded-1c"
+name = "M PLUS Rounded 1c"
+families = ["Rounded Mplus 1c"]
+source = "google"
+maker = "Coji Morishita, M+ FONTS PROJECT"
+kind = "maru-gothic"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/google/fonts/ba5b6e57f9ba58c967fbe54dafb5eaa12fcc77c9/ofl/"
+license_file = "mplus1p/OFL.txt"
+few_kanji = true
+files = [
+  { path = "mplusrounded1c/MPLUSRounded1c-Regular.ttf", bytes = 3389564, sha256 = "fd003ca21668b7f1ab5665accd1a785587b75e18b8edff65c663fa6facefd882" },
+  { path = "mplusrounded1c/MPLUSRounded1c-Bold.ttf", bytes = 3542384, sha256 = "c698330e24aadd0da80cab1f321eee9c052d41b66ef84e7e5379e81fb084a890" },
+]
+
+[[fonts]]
+id = "m-plus-1"
+name = "M PLUS 1"
+families = ["M PLUS 1"]
+source = "mplus"
+maker = "Coji Morishita, M+ FONTS PROJECT"
+kind = "gothic"
+languages = ["ja"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/coz-m/MPLUS_FONTS/b937c31c1c7f77df63d761a86ec1c609ba968f3e/"
+license_file = "OFL.txt"
+few_kanji = true
+files = [
+  { path = "fonts/MPLUS1/ttf/MPLUS1-Regular.ttf", bytes = 1743724, sha256 = "2870f800e7fe354ac532eb69f2431ec9f7139759ed8a601b58dba54c73b351a4" },
+  { path = "fonts/MPLUS1/ttf/MPLUS1-Bold.ttf", bytes = 1730104, sha256 = "dd7822bbe5aed53366b1ab6b963e72169c2f1837f52535e7eee07dc6e7d3c92d" },
+]
+
+[[fonts]]
+id = "noto-serif-sc"
+name = "Noto Serif SC"
+families = ["Noto Serif SC"]
+source = "noto"
+maker = "Adobe, Google"
+kind = "mincho"
+languages = ["zh-Hans"]
+recommended = ["zh-Hans"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/"
+license_file = "Serif/LICENSE"
+files = [
+  { path = "Serif/SubsetOTF/SC/NotoSerifSC-Regular.otf", bytes = 11625800, sha256 = "e8f396decc1f0963a016a989c3d8852e863d1350996f573860a80767c83a1cd3" },
+  { path = "Serif/SubsetOTF/SC/NotoSerifSC-Bold.otf", bytes = 12094336, sha256 = "24693d48bdb9152f0a06b02af625638a1097abd6de4010ebba027f6e82710527" },
+]
+
+[[fonts]]
+id = "noto-sans-sc"
+name = "Noto Sans SC"
+families = ["Noto Sans SC"]
+source = "noto"
+maker = "Adobe, Google"
+kind = "gothic"
+languages = ["zh-Hans"]
+recommended = ["zh-Hans"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/notofonts/noto-cjk/f8d157532fbfaeda587e826d4cd5b21a49186f7c/"
+license_file = "Sans/LICENSE"
+files = [
+  { path = "Sans/SubsetOTF/SC/NotoSansSC-Regular.otf", bytes = 8331336, sha256 = "faa6c9df652116dde789d351359f3d7e5d2285a2b2a1f04a2d7244df706d5ea9" },
+  { path = "Sans/SubsetOTF/SC/NotoSansSC-Bold.otf", bytes = 8543168, sha256 = "c6cb5a93abaa9edc8ee7463b7ebb7f42d618d40e6ed2f7a5371c97b0b64767c0" },
+]
+
+[[fonts]]
+id = "noto-serif"
+name = "Noto Serif"
+families = ["Noto Serif"]
+source = "noto"
+maker = "Monotype Design Team"
+kind = "serif"
+languages = ["en"]
+recommended = ["en"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/a58e44862e6921e1d01c0b32360fb54a4d2cfd45/fonts/"
+license_file = "LICENSE"
+files = [
+  { path = "NotoSerif/hinted/ttf/NotoSerif-Regular.ttf", bytes = 712444, sha256 = "19e72cd8d595fae5bd74a5206f5d938512e1183d4fed7abb1ec1be1d7efa5f88" },
+  { path = "NotoSerif/hinted/ttf/NotoSerif-Bold.ttf", bytes = 747144, sha256 = "96656aa5cec8f1d6fd0e804c1fad397e1a1cfa082e6642124e0bda68cd8363ce" },
+]
+
+[[fonts]]
+id = "noto-sans"
+name = "Noto Sans"
+families = ["Noto Sans"]
+source = "noto"
+maker = "Monotype Design Team"
+kind = "sans"
+languages = ["en"]
+recommended = ["en"]
+license = "OFL-1.1"
+base = "https://raw.githubusercontent.com/notofonts/notofonts.github.io/a58e44862e6921e1d01c0b32360fb54a4d2cfd45/fonts/"
+license_file = "LICENSE"
+files = [
+  { path = "NotoSans/hinted/ttf/NotoSans-Regular.ttf", bytes = 621572, sha256 = "478c558ea716033cd60c03438f628dfa75694dcf6b5f6d505a2f05fd2b4f3823" },
+  { path = "NotoSans/hinted/ttf/NotoSans-Bold.ttf", bytes = 631484, sha256 = "1df075a380fc7cb898acf64c1f7b3b4dd780de3caa860178bf929de35817a913" },
+]

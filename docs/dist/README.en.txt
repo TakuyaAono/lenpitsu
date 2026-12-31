@@ -51,6 +51,7 @@ lenpitsu-mcp.exe          Connects AI apps to Lenpitsu (you do not open this you
 lenpitsu.mcpb             Extension for Claude Desktop. Not needed if you use Connect.
                           To use it, open Lenpitsu once, then drag this file into the
                           Claude Desktop window. Do not use both.
+fonts.toml                List of the fonts you can get from inside Lenpitsu
 languages\                How to add a display language, with the English file as a sample
 LICENSE.txt               License of Lenpitsu
 THIRD-PARTY-LICENSES.txt  Licenses of other software contained in Lenpitsu
@@ -59,6 +60,14 @@ RUST-LIBRARY-LICENSES.html
 
 You can also see the licenses in the app: File tab, About Lenpitsu. The version and
 other details to include when you report a problem can be copied there too.
+
+
+Adding fonts to the list
+------------------------
+The list in the Add fonts window is in fonts.toml. The start of that file explains the
+format (in Japanese). After you change it, start Lenpitsu again.
+Write your own fonts in %APPDATA%\PostWord\my-fonts.toml in the same format. That file
+stays when you replace Lenpitsu with a new version.
 
 
 Removing Lenpitsu

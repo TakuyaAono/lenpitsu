@@ -83,6 +83,7 @@ fn main() -> Res<()> {
         ("LICENSE", "LICENSE.txt"),
         (if linux { "docs/dist/linux/README.ja.txt" } else { "docs/dist/README.ja.txt" }, "README.ja.txt"),
         (if linux { "docs/dist/linux/README.en.txt" } else { "docs/dist/README.en.txt" }, "README.en.txt"),
+        ("crates/postword/assets/fonts.toml", "fonts.toml"),
         ("docs/locales.md", "languages/locales.md"),
         ("crates/pw-i18n/locales/en/lenpitsu.ftl", "languages/en/lenpitsu.ftl"),
     ];
