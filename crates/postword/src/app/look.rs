@@ -48,8 +48,6 @@ pub(super) struct LookList {
     button: Option<Rect>,
     opened: bool,
     trial: Trial,
-    /// The height in the frame before (so that it can scroll when it does not fit in the window).
-    height: f32,
 }
 
 /// "Styles" on the right.
@@ -200,7 +198,7 @@ impl App {
         let same = self.look_list_shown(themes);
         self.close_look_list();
         if !same {
-            self.look_list = Some(LookList { themes, button, opened: true, trial: self.trial(), height: 0.0 });
+            self.look_list = Some(LookList { themes, button, opened: true, trial: self.trial() });
         }
     }
 
@@ -223,14 +221,20 @@ impl App {
         let screen = ctx.content_rect();
         let room = (screen.bottom() - at.y - 8.0).max(160.0);
         let mut picked = None;
-        let area = egui::Area::new(Id::unique("pw-look-list")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).show(ctx, |ui| {
+        let area = egui::Area::new(Id::unique("pw-look-list")).order(egui::Order::Foreground).fixed_pos(at).constrain(true).default_height(room).show(ctx, |ui| {
             theme::apply_dialog(ui.style_mut());
-            let margin = if l.themes { 16.0 } else { 8.0 };
+            // Puts part of the margin of the frame on the side of the scrolled contents, so that the frame of
+            // the selected sample is not cut
+            let (margin, inner) = if l.themes { (8.0, 8) } else { (4.0, 4) };
             frame(margin, theme::DIALOG_RADIUS).show(ui, |ui| {
-                let out = egui::ScrollArea::vertical().max_height(room - margin * 2.0 - 2.0).show(ui, |ui| {
-                    picked = if l.themes { self.theme_tiles(ui, &now, opened, screen.width()) } else { color_rows(ui, &now, opened) };
+                // Scrolls vertically in a low window. The bar is always shown, so that it is clear that there
+                // is more
+                ui.spacing_mut().scroll.dormant_handle_opacity = 0.6;
+                egui::ScrollArea::vertical().max_height(room - margin * 2.0 - 2.0).show(ui, |ui| {
+                    egui::Frame::new().inner_margin(inner).show(ui, |ui| {
+                        picked = if l.themes { self.theme_tiles(ui, &now, opened, screen.width()) } else { color_rows(ui, &now, opened) };
+                    });
                 });
-                l.height = out.content_size.y;
             });
         });
         ctx.accesskit_node_builder(area.response.id, |n| {
@@ -706,6 +710,7 @@ fn space_row(ui: &mut Ui, name: &str, v: &mut u16, range: std::ops::RangeInclusi
 #[allow(clippy::too_many_arguments)]
 fn number(ui: &mut Ui, enabled: bool, name: &str, v: &mut f32, range: std::ops::RangeInclusive<f32>, step: f32, decimals: usize, unit: &str) -> bool {
     let was = *v;
+    let points = unit == "pt";
     let field = egui::DragValue::new(v)
         .range(range)
         .speed(step)
@@ -714,7 +719,7 @@ fn number(ui: &mut Ui, enabled: bool, name: &str, v: &mut f32, range: std::ops::
         .update_while_editing(false)
         .custom_formatter(move |v, _| {
             let s = format!("{v:.decimals$}");
-            if decimals > 1 { s.strip_suffix('0').map_or(s.clone(), str::to_string) } else { s }
+            if points { s.trim_end_matches(".0").to_string() } else if decimals > 1 { s.strip_suffix('0').map_or(s.clone(), str::to_string) } else { s }
         });
     let r = ui.add_enabled_ui(enabled, |ui| ui.add_sized([NAME_W, theme::CONTROL_HEIGHT], field)).inner;
     r.widget_info(|| {

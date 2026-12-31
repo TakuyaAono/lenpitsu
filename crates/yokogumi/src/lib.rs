@@ -406,6 +406,7 @@ struct Unit {
 
 #[derive(Debug, Clone)]
 struct RubyUnit {
+    tag: u32,
     font: FontId,
     size: f32,
     glyphs: Vec<ShapedGlyph>,
@@ -569,7 +570,7 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 lead: 0.0,
                 no_start: inner.first().is_some_and(|u| u.no_start),
                 no_end: inner.last().is_some_and(|u| u.no_end),
-                ruby: Some(RubyUnit { font, size: rsize, glyphs: ruby_glyphs }),
+                ruby: Some(RubyUnit { font, size: rsize, tag: r.tag, glyphs: ruby_glyphs }),
                 base,
                 split: false,
                 attached: false,
@@ -1237,7 +1238,7 @@ fn set_line(
                 line.has_ruby = true;
                 // The baseline of ruby is where it touches the top of the em box of the base characters (the
                 // caller decides y)
-                line.runs.push(GlyphRun { font: r.font, size: r.size, baseline: -1.0, shift: 0.0, tag: 0, glyphs: place(&r.glyphs, x) });
+                line.runs.push(GlyphRun { font: r.font, size: r.size, baseline: -1.0, shift: 0.0, tag: r.tag, glyphs: place(&r.glyphs, x) });
             }
             x += u.width;
         }

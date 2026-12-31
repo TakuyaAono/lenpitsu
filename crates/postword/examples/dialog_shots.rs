@@ -1202,6 +1202,69 @@ fn sheet_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
 }
 
+/// The list of themes, the list of colors and the "Styles" panel, the text with each of them, and how the
+/// pages look.
+fn look_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_core::command::ids;
+    use pw_model::{BlockAttrs, BlockKind, Colors, Document, IdGen, Look, Mark, MarkKind, Mode, Position, Selection};
+    for name in ["themes", "colors", "styles", "styles-body", "styles-genko", "small", "letter", "novel", "large", "crimson", "page", "standard"] {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let mut blocks: Vec<_> = library_texts(lang == "ja")
+            .iter()
+            .map(|(l, t)| m.new_block(BlockAttrs::new(if *l == 0 { BlockKind::Paragraph } else { BlockKind::Heading(*l) }), t))
+            .collect();
+        if lang == "ja" {
+            blocks[0] = blocks[0].clone().with_marks([Mark::new(MarkKind::Ruby { text: "としょ".into(), alt: false }, 0..2)]);
+        }
+        let rows = [["2025", "12"], ["2026", "31"]].map(|r| r.map(String::from).to_vec());
+        blocks.splice(3..3, pw_model::table_blocks(&mut m, 1, &rows, 2, true));
+        let mut doc = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+        doc.look = match name {
+            "letter" | "novel" | "large" => Look::themed(name),
+            "crimson" => Some(Look::default().with_colors(Colors::named(name).unwrap())),
+            "standard" | "styles-body" => None,
+            _ => Look::themed("report"),
+        };
+        if name == "styles-genko" {
+            doc.mode = Mode::Genko;
+        }
+        let mut app = App::new(Document::new(), None);
+        app.set_autosave_root(None);
+        app.replace_document(doc, None);
+        let size = if name == "small" { Vec2::new(640.0, 400.0) } else { Vec2::new(1280.0, 800.0) / scale };
+        let mut h = Harness::builder()
+            .with_size(size)
+            .with_pixels_per_point(scale)
+            .with_context_setup(|ctx| {
+                App::setup_context(ctx);
+            })
+            .wgpu()
+            .build_ui_state(|ui, app: &mut App| app.ui(ui), app);
+        h.run_steps(4);
+        let doc = h.state().session().doc().clone();
+        let to = usize::from(name == "styles-body");
+        h.state_mut().canvas_mut().set_selection(&doc, Selection::caret(Position::new(doc.blocks()[to].id.clone(), 0)));
+        h.state_mut().ribbon_mut().set_active_tab("design");
+        h.run_steps(4);
+        let ctx = h.ctx.clone();
+        let command = match name {
+            "themes" | "small" => Some(ids::THEME),
+            "colors" => Some(ids::COLORS),
+            "styles" | "styles-body" | "styles-genko" => Some(ids::EDIT_STYLES),
+            "page" => Some(ids::VIEW_PAGE),
+            _ => None,
+        };
+        if let Some(c) = command {
+            h.state_mut().run(c, &ctx);
+        }
+        for _ in 0..if name == "page" { 40 } else { 8 } {
+            std::thread::sleep(std::time::Duration::from_millis(if name == "page" { 50 } else { 1 }));
+            h.run_steps(1);
+        }
+        save(&mut h, dir, &format!("{lang}-look-{name}{suffix}.png"));
+    }
+}
+
 /// Table of contents: as usual, when selected, without headings, and in page view.
 fn toc_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use egui::{Key, Modifiers};
@@ -2237,6 +2300,9 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("toc") {
                 toc_shots(&dir, lang, scale, suffix);
             }
+            if only.is_none() || only.as_deref() == Some("look") {
+                look_shots(&dir, lang, scale, suffix);
+            }
             if only.is_none() || only.as_deref() == Some("breaks") {
                 break_shots(&dir, lang, scale, suffix);
             }
@@ -2263,7 +2329,7 @@ fn main() {
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);
             }
-            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "update" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks" | "toc")) {
+            if matches!(only.as_deref(), Some("about" | "history" | "footnote" | "proposals" | "math" | "ribbon" | "fonts" | "ruby" | "proofread" | "update" | "pages" | "print" | "find" | "genko" | "sheets" | "status" | "breaks" | "toc" | "look")) {
                 continue;
             }
             if only.is_none() || only.as_deref() == Some("tables") {
