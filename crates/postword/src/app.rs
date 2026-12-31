@@ -31,6 +31,7 @@ pub mod fonts;
 mod look;
 mod math;
 mod recover;
+mod originals;
 mod page_view;
 mod print_window;
 mod picture;
@@ -106,6 +107,8 @@ pub struct App {
     losses: Option<files::Losses>,
     /// Time and size of the file when it was opened or saved.
     on_disk: Option<files::OnDisk>,
+    /// The copy of the original file kept at the last save.
+    kept_original: Option<PathBuf>,
     /// Asking about an overwrite that would lose something.
     overwrite: Option<files::Overwrite>,
     /// The small table size picker.
@@ -301,6 +304,7 @@ impl App {
             panels: Default::default(),
             losses: None,
             on_disk: None,
+            kept_original: None,
             overwrite: None,
             table_picker: None,
             ruby: None,

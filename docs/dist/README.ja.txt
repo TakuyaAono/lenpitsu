@@ -63,4 +63,6 @@ RUST-LIBRARY-LICENSES.html
 ----------
 「AI のつなぎ方」で「外す」を押してから、展開したフォルダーを消します。
 設定は %APPDATA%\PostWord、自動保存と記録は %LOCALAPPDATA%\PostWord にあります。
+ほかのソフトで作った EPUB などを初めて上書きするときは、元のファイルの控えを
+%LOCALAPPDATA%\PostWord\originals に残します。戻すときは、控えを開いて別の名前で保存してください。
 要らなければ、このフォルダーも消してください。

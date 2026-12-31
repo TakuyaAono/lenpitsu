@@ -42,19 +42,20 @@ pub struct Losses {
 }
 
 /// Names of the kinds of things that would be lost.
-const LOSS_KEYS: [&str; 14] =
+const LOSS_KEYS: [&str; 20] =
     ["loss-image", "loss-math", "loss-aside", "loss-rule", "loss-text", "loss-format",
-     "loss-style", "loss-media", "loss-metadata", "loss-vertical", "loss-chapters", "loss-links", "loss-newer", "loss-settings"];
+     "loss-style", "loss-media", "loss-metadata", "loss-vertical", "loss-chapters", "loss-links", "loss-newer", "loss-settings",
+     "loss-script", "loss-embed", "loss-files", "loss-rendition", "loss-toc", "loss-details"];
 
 impl Losses {
     pub(super) fn new(file: &Path, notes: &pw_export::ReadNotes) -> Option<Self> {
-        let skipped = notes.skipped.iter().filter_map(|n| match n.as_str() {
+        let skipped = notes.skipped.iter().map(|n| match n.as_str() {
             "figure" | "img" | "svg" => Some(0),
             "math" => Some(1),
             "aside" => Some(2),
             "hr" => Some(3),
-            // Things Lenpitsu does not use (they do not affect how the document looks)
-            "script" | "style" => None,
+            "style" => Some(6),
+            "script" => Some(14),
             _ => Some(4),
         });
         use pw_export::PackagePart as P;
@@ -66,11 +67,24 @@ impl Losses {
             P::Chapters => 10,
             P::Links => 11,
             P::Newer => 12,
+            P::Files => 16,
+            P::Rendition => 17,
+            P::Toc => 18,
+            P::Details => 19,
         });
-        let mut kinds: Vec<usize> = skipped.chain((!notes.flattened.is_empty()).then_some(5)).chain(notes.settings_lost.then_some(13)).chain(package).collect();
+        let flattened = notes.flattened.iter().map(|n| match n.as_str() {
+            "input" | "button" | "select" | "textarea" | "form" | "option" | "dialog" => 14,
+            "video" | "audio" | "source" | "track" | "iframe" | "object" | "embed" | "canvas" | "picture" => 15,
+            _ => 5,
+        });
+        let mut kinds: Vec<usize> = skipped.flatten().chain(flattened).chain(notes.settings_lost.then_some(13)).chain(package).collect();
         kinds.sort_unstable();
         kinds.dedup();
         (!kinds.is_empty()).then(|| Self { file: file.to_path_buf(), kinds })
+    }
+
+    pub(super) fn file(&self) -> &Path {
+        &self.file
     }
 
     fn names(&self) -> Vec<String> {
@@ -84,17 +98,24 @@ pub(super) struct OnDisk {
     path: PathBuf,
     modified: Option<std::time::SystemTime>,
     len: u64,
+    /// Written by Lenpitsu, and all of it can be read by this version.
+    safe: bool,
 }
 
 impl OnDisk {
     pub(super) fn of(path: &Path) -> Option<Self> {
         let m = std::fs::metadata(path).ok()?;
-        Some(Self { path: path.to_path_buf(), modified: m.modified().ok(), len: m.len() })
+        Some(Self { path: path.to_path_buf(), modified: m.modified().ok(), len: m.len(), safe: false })
+    }
+
+    /// Whether the file is as it was when opened or saved, and needs no copy.
+    pub(super) fn is_safe(&self, path: &Path) -> bool {
+        self.safe && same_file(&self.path, path) && !self.changed(path)
     }
 
     /// `path` is this file, and its time or size differs. False if it is gone, since there is nothing to
     /// lose.
-    fn changed(&self, path: &Path) -> bool {
+    pub(super) fn changed(&self, path: &Path) -> bool {
         same_file(&self.path, path) && Self::of(path).is_some_and(|now| (now.modified, now.len) != (self.modified, self.len))
     }
 }
@@ -228,7 +249,7 @@ pub(super) fn file_stem_for(title: &str) -> String {
 }
 
 /// Whether they are the same file (regardless of case and notation).
-fn same_file(a: &Path, b: &Path) -> bool {
+pub(super) fn same_file(a: &Path, b: &Path) -> bool {
     match (std::fs::canonicalize(a), std::fs::canonicalize(b)) {
         (Ok(a), Ok(b)) => a == b,
         _ => a.to_string_lossy().eq_ignore_ascii_case(&b.to_string_lossy()),
@@ -412,7 +433,8 @@ impl App {
                 self.replace_document(with_language(l.doc), Some(path.to_path_buf()));
                 self.session.doc_for_ops().meta.title_from_file = from_file;
                 self.losses = Losses::new(path, &notes);
-                self.on_disk = on_disk;
+                let safe = l.manifest.is_some() && self.losses.is_none();
+                self.on_disk = on_disk.map(|d| OnDisk { safe, ..d });
                 // Take over the author's layout version of the file (saving again without changing the text
                 // does not lay it out again)
                 self.layout_cache = l.layout;
@@ -548,9 +570,14 @@ impl App {
             let body = if o.changed { t!("overwrite-changed-body", file = name) } else { t!("overwrite-body", file = name) };
             ui.add(egui::Label::new(theme::body(body)).wrap());
             ui.add_space(4.0);
-            for n in &names {
-                ui.label(theme::body(format!("・ {n}")));
-            }
+            // Scrolls, so that the buttons at the bottom can be seen even in a low window
+            let room = (ui.ctx().content_rect().height() - 300.0).max(48.0);
+            egui::ScrollArea::vertical().max_height(room).show(ui, |ui| {
+                ui.set_width(ui.available_width());
+                for n in &names {
+                    ui.add(egui::Label::new(theme::body(format!("・ {n}"))).wrap());
+                }
+            });
             ui.add_space(4.0);
             ui.add(egui::Label::new(theme::body(t!("overwrite-hint")).color(theme::INK_SOFT)).wrap());
         });
@@ -595,7 +622,12 @@ impl App {
                 } else {
                     self.layout_cache.pages().map(|n| t!("file-saved-pages", count = n)).unwrap_or_default()
                 };
-                self.notify(t!("file-saved", path = path.display().to_string(), pages = pages));
+                let mut msg = t!("file-saved", path = path.display().to_string(), pages = pages.clone());
+                if let Some(p) = &self.kept_original {
+                    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+                    msg = t!("file-saved-original-kept", file = name, pages = pages, path = p.display().to_string());
+                }
+                self.notify(msg);
                 true
             }
             Err(e) => {
@@ -617,7 +649,11 @@ impl App {
             self.title = stem.to_string_lossy().to_string();
             self.session.doc_for_ops().meta.title = self.title.clone();
         }
-        let written = self.serialize(false).and_then(|b| write_atomic(path, &b).map_err(|e| e.to_string()));
+        self.kept_original = None;
+        let written = self.serialize(false).and_then(|b| {
+            self.kept_original = self.keep_original(path)?;
+            write_atomic(path, &b).map_err(|e| e.to_string())
+        });
         if let Err(e) = written {
             self.title = before.0;
             self.session.doc_for_ops().meta.title = before.1;
@@ -625,7 +661,9 @@ impl App {
         }
         self.saved_rev = self.session.doc().rev();
         self.saved_format = self.format();
-        self.on_disk = OnDisk::of(path);
+        self.on_disk = OnDisk::of(path).map(|d| OnDisk { safe: true, ..d });
+        // The original contents are gone, because the file was saved over
+        self.losses.take_if(|l| same_file(&l.file, path));
         self.remember_trust(path);
         self.discard_autosave();
         self.save_hint = None;
@@ -725,6 +763,9 @@ impl App {
             }
             Export::EpubReflow => self.serialize_as(true, false, title)?,
         };
+        if matches!(form, Export::EpubFixed | Export::EpubReflow) {
+            self.keep_original(path)?;
+        }
         write_atomic(path, &bytes).map_err(|e| e.to_string())?;
         Ok(dropped)
     }

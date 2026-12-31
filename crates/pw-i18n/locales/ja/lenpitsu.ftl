@@ -516,6 +516,8 @@ file-open-failed = 開けません: { $error }
 file-saved = 保存しました: { $path }{ $pages }
 file-saved-pages = （筆者レイアウト { $count } ページ）
 file-saved-reflow-only = （リフロー版だけ）
+file-saved-original-kept = 保存しました: { $file }{ $pages }（元のファイルの控え: { $path }）
+file-original-not-kept = 元のファイルの控えを残せなかったので、上書きしませんでした。別の名前で保存してください（{ $error }）
 file-saved-layout-failed = （ページを組めなかったので、リフロー版だけを保存しました。文書の中身はすべて入っています）
 file-exported = 書き出しました: { $path }
 file-export-failed = 書き出せません: { $error }
@@ -778,7 +780,7 @@ overwrite-title = 上書き保存すると、消えるものがあります
 overwrite-body = 「{ $file }」には、連筆がまだ扱えないものが入っています。上書き保存すると、次のものがファイルから消えます。
 overwrite-changed-title = このファイルは、開いたあとにほかで変わっています
 overwrite-changed-body = 「{ $file }」は、連筆で開くか保存したあとに、ほかのアプリや別の PC などで変わりました。上書き保存すると、その変更は消えます。
-overwrite-hint = 別の名前で保存すると、元のファイルはそのまま残ります。
+overwrite-hint = 別の名前で保存すると、元のファイルはそのまま残ります。上書きするときも、その前に元のファイルの控えをこの PC に残します。
 overwrite-other-name = 別の名前で保存
 overwrite-anyway = 上書き保存する
 loss-image = 画像・図
@@ -795,6 +797,12 @@ loss-chapters = 文章ではない章
 loss-links = 文書の中へのリンク
 loss-newer = 新しい版の連筆で作ったもの（この版では読めないもの）
 loss-settings = 読めなかった設定（用紙、保護、AI の権限など）
+loss-script = 動きや入力の仕掛け（スクリプト、入力欄など）
+loss-embed = 本文の中の動画・音声など
+loss-files = 本文の並びに入っていないページやファイル
+loss-rendition = ほかの版や、固定されたページの配置
+loss-toc = 元の目次の項目（見出しから作り直します）
+loss-details = 細かい指定（部分ごとの言語、番号の始まり、補足の説明など）
 
 # Tables
 

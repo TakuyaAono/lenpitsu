@@ -516,6 +516,8 @@ file-open-failed = 无法打开：{ $error }
 file-saved = 已保存：{ $path }{ $pages }
 file-saved-pages = （作者版式 { $count } 页）
 file-saved-reflow-only = （仅流式版本）
+file-saved-original-kept = 已保存：{ $file }{ $pages }（原文件的副本：{ $path }）
+file-original-not-kept = 无法保留原文件的副本，因此没有覆盖。请换名保存（{ $error }）
 file-saved-layout-failed = （无法排版页面，因此仅保存了流式版本。文档内容已全部保存）
 file-exported = 已导出：{ $path }
 file-export-failed = 无法导出：{ $error }
@@ -777,7 +779,7 @@ overwrite-title = 覆盖保存会丢失部分内容
 overwrite-body = “{ $file }”中有 Lenpitsu 尚不支持的内容。如果覆盖保存，以下内容将从文件中消失。
 overwrite-changed-title = 此文件在打开之后被更改过
 overwrite-changed-body = “{ $file }”在 Lenpitsu 中打开或保存之后，被其他应用或其他电脑更改过。如果覆盖保存，那些更改将会丢失。
-overwrite-hint = 换名保存时，原来的文件保持不变。
+overwrite-hint = 换名保存时，原来的文件保持不变。覆盖保存时，也会先在这台电脑上保留一份原文件的副本。
 overwrite-other-name = 换名保存
 overwrite-anyway = 覆盖保存
 loss-image = 图片和图形
@@ -794,6 +796,12 @@ loss-chapters = 非文字的章节
 loss-links = 指向文档内部的链接
 loss-newer = 由较新版本的 Lenpitsu 创建、此版本无法读取的内容
 loss-settings = 无法读取的设置（纸张、保护、AI 权限等）
+loss-script = 交互内容（脚本、输入框等）
+loss-embed = 正文中的视频、音频等
+loss-files = 不在阅读顺序中的页面和文件
+loss-rendition = 其他版本，或固定的页面版式
+loss-toc = 原来的目录条目（将根据标题重新生成）
+loss-details = 细节设置（部分文字的语言、编号的起始值、补充说明等）
 
 # Tables
 

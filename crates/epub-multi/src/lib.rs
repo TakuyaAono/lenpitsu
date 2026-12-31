@@ -409,13 +409,22 @@ impl Package {
         for e in metadata.elements() {
             match e.name.as_str() {
                 "identifier" => {
+                    if !pkg.identifier.is_empty() {
+                        pkg.other_metadata.push("identifier".into());
+                    }
                     if pkg.identifier.is_empty() || e.attr("id") == Some(uid) {
                         pkg.identifier = e.text().trim().to_string();
                     }
                 }
                 "title" if pkg.title.is_empty() => pkg.title = e.text().trim().to_string(),
                 "language" if pkg.language.is_empty() => pkg.language = e.text().trim().to_string(),
-                "creator" => pkg.creators.push(e.text().trim().to_string()),
+                "creator" => {
+                    pkg.creators.push(e.text().trim().to_string());
+                    // The role and the sorting name written the EPUB 2 way
+                    if e.attrs.iter().any(|(k, v)| k.ends_with(":file-as") || (k.ends_with(":role") && v != "aut")) {
+                        pkg.other_metadata.push("creator".into());
+                    }
+                }
                 "meta" => {
                     if let Some(p) = e.attr("property") {
                         let v = e.text().trim().to_string();
@@ -435,6 +444,9 @@ impl Package {
                 n => pkg.other_metadata.push(n.to_string()),
             }
         }
+        // `guide`, `collection` and the like
+        let others = root.elements().filter(|e| !["metadata", "manifest", "spine"].contains(&e.name.as_str()));
+        pkg.other_metadata.extend(others.map(|e| e.name.clone()));
         if let Some(manifest) = root.child("manifest") {
             for i in manifest.children_named("item") {
                 pkg.manifest.push(Item {

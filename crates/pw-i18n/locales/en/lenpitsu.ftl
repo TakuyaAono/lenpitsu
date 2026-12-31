@@ -551,6 +551,8 @@ file-saved-pages = { " " }({ $count ->
    *[other] { $count } author-layout pages
 })
 file-saved-reflow-only = { " " }(reflowable only)
+file-saved-original-kept = Saved: { $file }{ $pages } (copy of the original: { $path })
+file-original-not-kept = The file was not saved over, because a copy of the original could not be kept. Save under another name ({ $error })
 file-saved-layout-failed = { " " }(reflowable only, because the pages could not be laid out. Everything in the document is saved)
 file-exported = Written out: { $path }
 file-export-failed = Cannot write out: { $error }
@@ -841,7 +843,7 @@ overwrite-title = Saving over this file will remove some content
 overwrite-body = “{ $file }” contains things Lenpitsu cannot handle yet. If you save over it, the following will be removed from the file.
 overwrite-changed-title = This file has changed since you opened it
 overwrite-changed-body = “{ $file }” was changed by another app or another PC after you opened or saved it in Lenpitsu. If you save over it, those changes will be lost.
-overwrite-hint = If you save under another name, the original file stays as it is.
+overwrite-hint = If you save under another name, the original file stays as it is. If you save over it, a copy of the original is first kept on this PC.
 overwrite-other-name = Save under another name
 overwrite-anyway = Save over it
 loss-image = Images and figures
@@ -858,6 +860,12 @@ loss-chapters = Chapters that are not text
 loss-links = Links to places inside the document
 loss-newer = Things made by a newer version of Lenpitsu that this version cannot read
 loss-settings = Settings that could not be read (paper, protection, AI permission and so on)
+loss-script = Interactive parts (scripts, input boxes and so on)
+loss-embed = Video, audio and similar things in the text
+loss-files = Pages and files that are not part of the reading order
+loss-rendition = Other versions of the book, or fixed page layouts
+loss-toc = The original table of contents entries (they are made again from the headings)
+loss-details = Fine details (the language of a part, where numbering starts, extra descriptions and so on)
 
 # Tables
 

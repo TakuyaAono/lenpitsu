@@ -65,4 +65,6 @@ Removing Lenpitsu
 -----------------
 Choose Disconnect for each AI app you connected, then delete the extracted folder.
 Settings are in %APPDATA%\PostWord. Autosaved files and logs are in
-%LOCALAPPDATA%\PostWord. Delete those folders too if you no longer need them.
+%LOCALAPPDATA%\PostWord. Before Lenpitsu first saves over an EPUB made by another app,
+it keeps a copy of the original in %LOCALAPPDATA%\PostWord\originals. To go back, open
+the copy and save it under another name. Delete those folders too if you no longer need them.
