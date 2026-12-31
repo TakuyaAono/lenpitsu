@@ -11,7 +11,7 @@ use egui::{Color32, Id, Key, Modifiers, Rect, Stroke, Ui, vec2};
 use pw_ask::chatgpt::USAGE_URL;
 use pw_ask::{AskError, Asker, Model, SignIn};
 use pw_core::AiPolicy;
-use pw_core::proofread::{Part, Scope};
+use pw_core::proofread::{Chapter, LARGE_CHARS, Part, Scope};
 use pw_i18n::t;
 use pw_mcp::ListenState;
 use pw_model::text;
@@ -48,6 +48,11 @@ pub(super) struct Order {
     /// The paragraphs to proofread.
     pub(super) scope: Scope,
     pub(super) range: Range,
+    /// The name of the chapter when only the chapter is asked for (shown on the card).
+    pub(super) chapter: Option<String>,
+    /// The user has just chosen it in the window when the whole document is asked for (does not ask again
+    /// even if it is long).
+    pub(super) told: bool,
     /// The name of the instructions when others than the standard ones are used (shown on the card).
     pub(super) steps: Option<String>,
 }
@@ -115,6 +120,16 @@ struct Pick {
     linked: Option<bool>,
 }
 
+/// "What do you want to proofread?".
+struct Choose {
+    chapter: Chapter,
+    chapter_chars: usize,
+    all_chars: usize,
+    /// The one with the frame (0 for the chapter, 1 for the whole document).
+    at: usize,
+    opened: bool,
+}
+
 /// How the range is chosen (as listed in the small window).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(super) enum Range {
@@ -154,6 +169,7 @@ pub(super) struct Proofread {
     pub(super) prefs: ProofreadPrefs,
     pub(super) card: Option<Card>,
     pick: Option<Pick>,
+    choose: Option<Choose>,
     pub(super) options: Option<Options>,
     /// The way to ask ChatGPT (`None` on a PC where it cannot be used; its row is then not shown).
     pub(super) chatgpt: Option<Arc<dyn SignIn>>,
@@ -179,6 +195,8 @@ pub(super) struct Proofread {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Now {
     All(usize),
+    /// It is large, so ask whether only the chapter or the whole document.
+    Choose,
     Selected(usize),
     /// There is no text to proofread in the selected part.
     Nothing,
@@ -193,6 +211,7 @@ impl Default for Proofread {
             prefs: ProofreadPrefs::default(),
             card: None,
             pick: None,
+            choose: None,
             options: None,
             chatgpt: None,
             account: None,
@@ -210,7 +229,7 @@ impl Default for Proofread {
 
 impl Proofread {
     pub(super) fn dialog_open(&self) -> bool {
-        self.pick.is_some() || self.steps.is_some()
+        self.pick.is_some() || self.choose.is_some() || self.steps.is_some()
     }
 
     pub(super) fn popup_open(&self) -> bool {
@@ -222,7 +241,7 @@ impl Proofread {
         if matches!(&self.card, Some(Card::Run(r)) if r.signing_in()) {
             self.login = None;
         }
-        (self.card, self.pick, self.options, self.steps) = (None, None, None, None);
+        (self.card, self.pick, self.choose, self.options, self.steps) = (None, None, None, None, None);
         self.now.take();
     }
 
@@ -466,12 +485,25 @@ fn fact_box(ui: &mut Ui, facts: &[(String, String)]) {
 /// Where to report problems.
 const REPORT_URL: &str = "https://github.com/TakuyaAono/lenpitsu/issues";
 
+/// Shows the number of characters, rounded.
+fn about(chars: usize) -> String {
+    let unit = match chars {
+        0..100 => return t!("proof-choose-chars", chars = chars),
+        100..10_000 => 100,
+        _ => 1000,
+    };
+    let n = (chars + unit / 2) / unit * unit;
+    let n = if n < 1000 { n.to_string() } else { format!("{},{:03}", n / 1000, n % 1000) };
+    t!("proof-choose-about", chars = n)
+}
+
 impl Order {
     /// The name of the range shown on the card.
     fn label(&self) -> String {
-        match self.part {
-            Some(_) => t!("proof-range-chars", chars = self.chars),
-            None => t!("proof-range-all"),
+        match (&self.part, &self.chapter) {
+            (_, Some(name)) => t!("proof-range-chapter", name = name.as_str()),
+            (Some(_), None) => t!("proof-range-chars", chars = self.chars),
+            (None, None) => t!("proof-range-all"),
         }
     }
 
@@ -661,21 +693,26 @@ impl App {
         Part::of(doc, &Scope::section(doc, &self.canvas.selection().focus.block)?)
     }
 
+    /// The name of the instructions when others than the standard ones are used.
+    fn steps_name(&self) -> Option<String> {
+        let kind = self.proof_kind();
+        (kind != Kind::default()).then(|| self.proof.prefs.kinds.name(kind))
+    }
+
     /// The range to ask about. `None` if it has no text to proofread (it is not switched to the whole
     /// document).
     fn order(&self, range: Range) -> Option<Order> {
-        let (kinds, kind) = (&self.proof.prefs.kinds, self.proof_kind());
-        let steps = (kind != Kind::default()).then(|| kinds.name(kind));
+        let steps = self.steps_name();
         let part = match range {
             Range::Selection => self.selected_part()?,
             Range::Section => self.section_part()?,
             Range::All => {
                 let scope = Scope::whole(self.session.doc());
-                return (!scope.is_empty()).then_some(Order { part: None, chars: 0, scope, range, steps });
+                return (!scope.is_empty()).then_some(Order { part: None, chars: 0, scope, range, chapter: None, told: false, steps });
             }
         };
         let chars = part.chars(self.session.doc());
-        Some(Order { chars, scope: part.scope(self.session.doc()), part: Some(part), range, steps })
+        Some(Order { chars, scope: part.scope(self.session.doc()), part: Some(part), range, chapter: None, told: false, steps })
     }
 
     fn proof_now(&self) -> Now {
@@ -688,7 +725,11 @@ impl App {
             return *now;
         }
         let now = if sel.is_caret() {
-            Now::All(Scope::whole(doc).blocks.iter().filter_map(|id| doc.block(id)).map(|b| b.len()).sum())
+            let whole = Scope::whole(doc);
+            let chars = whole.chars(doc);
+            // Does not ask if the chapter is the same as the whole document
+            let split = chars >= LARGE_CHARS && Chapter::at(doc, &sel.focus.block, LARGE_CHARS).is_some_and(|c| c.scope != whole);
+            if split { Now::Choose } else { Now::All(chars) }
         } else {
             self.selected_part().map_or(Now::Nothing, |p| Now::Selected(p.chars(doc)))
         };
@@ -706,20 +747,34 @@ impl App {
         let show = |range: String| t!("proof-range-now", range = range);
         let (text, strong, tip) = match self.proof_now() {
             Now::All(n) => (show(t!("proof-range-all")), false, format!("{}\n{}", t!("proof-tip-all", chars = n), t!("proof-tip-all-note"))),
+            Now::Choose => (show(t!("proof-range-choose")), false, format!("{}\n{}", t!("proof-tip-choose"), t!("proof-tip-all-note"))),
             Now::Selected(n) => (show(t!("proof-range-chars", chars = n)), true, format!("{}\n{}", t!("proof-tip-selected", chars = n), t!("proof-tip-selected-note"))),
             Now::Nothing => (show(t!("proof-range-chars", chars = 0)), true, String::new()),
         };
         // Reserves the width of a long text so that other buttons do not move when the selection changes
-        let widest = [show(t!("proof-range-all")), show(t!("proof-range-chars", chars = 99_999))];
+        let widest = [show(t!("proof-range-all")), show(t!("proof-range-choose")), show(t!("proof-range-chars", chars = 99_999))];
         pw_ui::ribbon::ProofRange { text, strong, tip, widest }
     }
 
-    /// "Ask AI to proofread". Only the selected part if characters are selected, otherwise the whole
-    /// document.
+    /// "Ask AI to proofread". If text is selected, only that; otherwise the whole document (if it is large,
+    /// asks whether only the chapter).
     pub(super) fn ask_to_proofread(&mut self) {
         self.proof.options = None;
         // So that characters being composed are also in the text when the AI reads it
         self.commit_ime();
+        let running = matches!(&self.proof.card, Some(Card::Run(r)) if r.active());
+        if !running && self.proof_now() == Now::Choose {
+            let doc = self.session.doc();
+            let chapter = Chapter::at(doc, &self.canvas.selection().focus.block, LARGE_CHARS);
+            self.proof.choose = chapter.map(|chapter| Choose {
+                chapter_chars: chapter.scope.chars(doc),
+                all_chars: Scope::whole(doc).chars(doc),
+                at: usize::from(chapter.scope.is_empty()),
+                opened: true,
+                chapter,
+            });
+            return;
+        }
         let range = if self.canvas.selection().is_caret() { Range::All } else { Range::Selection };
         self.start_proofreading(range);
     }
@@ -736,6 +791,79 @@ impl App {
             Some(order) => self.start_order(order),
             None if range == Range::Selection => self.warn(t!("proof-selection-nothing")),
             None => self.warn(t!("proof-nothing")),
+        }
+    }
+
+    /// "What do you want to proofread?". The one that is pressed is asked for at once.
+    pub(super) fn proofread_choose_window(&mut self, ctx: &egui::Context) {
+        if self.pending.is_some() {
+            return;
+        }
+        let Some(mut c) = self.proof.choose.take() else { return };
+        let (title, close, cancel, hint) = (t!("proof-choose"), t!("dialog-close"), t!("confirm-cancel"), t!("proof-choose-hint"));
+        let d = Dialog {
+            id: Id::unique("pw-proof-choose"),
+            title: &title,
+            header: Header::Closable(&close),
+            width: 520.0,
+            body: None,
+            note: &hint,
+            left_button: None,
+            buttons: &[FooterButton { kind: ButtonKind::Normal, text: &cancel, enabled: true }],
+            focus_button: None,
+        };
+        let name = match &c.chapter.name {
+            None => t!("proof-choose-before"),
+            Some(n) if n.is_empty() => t!("proof-choose-untitled"),
+            Some(n) => n.clone(),
+        };
+        let empty = c.chapter.scope.is_empty();
+        let mut hit = None;
+        let out = show(ctx, &d, |ui, _| {
+            widgets::fitted(ui, "pw-proof-choose", |ui| {
+                ui.spacing_mut().item_spacing.y = 10.0;
+                let note = if empty { t!("proof-choose-chapter-empty") } else { t!("proof-choose-chapter-note") };
+                let rows = [
+                    widgets::Choice { enabled: !empty, title: &t!("proof-choose-chapter"), name: &name, tail: &about(c.chapter_chars), note: &note },
+                    widgets::Choice { enabled: true, title: &t!("proof-range-all"), name: "", tail: &about(c.all_chars), note: &t!("proof-choose-all-note") },
+                ];
+                for (i, row) in rows.iter().enumerate() {
+                    let r = row.show(ui, c.at == i);
+                    if c.opened && c.at == i {
+                        r.request_focus();
+                    } else if r.has_focus() {
+                        c.at = i;
+                    }
+                    if r.clicked() {
+                        hit = Some(i);
+                    }
+                }
+            });
+        });
+        c.opened = false;
+        match hit {
+            Some(0) => {
+                self.proof.card = None;
+                self.ai.free_part();
+                let doc = self.session.doc();
+                match Part::of(doc, &c.chapter.scope) {
+                    Some(part) => {
+                        let steps = self.steps_name();
+                        let scope = c.chapter.scope;
+                        self.start_order(Order { chars: c.chapter_chars, part: Some(part), scope, range: Range::Section, chapter: Some(name), told: false, steps });
+                    }
+                    None => self.warn(t!("proof-choose-chapter-empty")),
+                }
+            }
+            Some(_) => {
+                self.proof.card = None;
+                self.ai.free_part();
+                if let Some(order) = self.order(Range::All) {
+                    self.start_order(Order { told: true, ..order });
+                }
+            }
+            None if out.button.is_none() && !out.cancelled => self.proof.choose = Some(c),
+            None => self.canvas.focus(),
         }
     }
 

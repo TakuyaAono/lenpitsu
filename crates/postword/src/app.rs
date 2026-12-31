@@ -884,6 +884,7 @@ impl App {
         self.font_get_window(ui.ctx());
         self.settings_window(ui.ctx());
         self.proofread_options_window(ui.ctx());
+        self.proofread_choose_window(ui.ctx());
         self.proofread_pick_window(ui.ctx());
         self.proof_steps_window(ui.ctx());
         self.training_window(ui.ctx());

@@ -453,6 +453,49 @@ fn a_very_long_document_is_confirmed() {
     t.wait("提案", |t| t.pending() > 0);
 }
 
+/// In a long document with chapters, choose only the chapter or the whole document. With only the chapter,
+/// the other chapters are not sent. After choosing the whole document, it does not ask again even if it is
+/// long.
+#[test]
+fn a_chapter_or_all_of_a_long_document() {
+    let book = || {
+        let mut d = long(18);
+        let mut make = Document::with_id_gen(IdGen::fixed(9));
+        let head = |make: &mut Document, s: &str| make.new_block(BlockAttrs::new(BlockKind::Heading(1)), s);
+        let mut blocks = d.blocks().to_vec();
+        blocks.insert(1, head(&mut make, "二章"));
+        blocks.insert(0, head(&mut make, "一章"));
+        d = Document::from_blocks(blocks, IdGen::fixed(1)).unwrap();
+        d
+    };
+    let mut t = start(book(), true, None);
+    t.run(ids::PROOFREAD);
+    t.h.key_press(egui::Key::Enter);
+    t.h.run_steps(4);
+    t.click("ChatGPT（試験中）");
+    t.press("proof-start");
+    t.wait_for("「一章」を校正しました。");
+    // One paragraph on each side is passed for reading only
+    assert_eq!((t.asked(), t.pending()), (1, 1));
+    assert!(t.ai.world(|w| w.asked.iter().all(|q| !q.user.contains("1誤り"))));
+
+    let mut t = start(book(), true, None);
+    t.ai.world(|w| w.hold = true);
+    t.run(ids::PROOFREAD);
+    t.h.key_press(egui::Key::ArrowDown);
+    t.h.run_steps(3);
+    t.h.key_press(egui::Key::Enter);
+    t.h.run_steps(4);
+    t.click("ChatGPT（試験中）");
+    t.press("proof-start");
+    t.wait("依頼", |t| t.asked() == 1);
+    assert!(!t.sees(&tr("proof-long-note")));
+    // If pressed while asking, the window for choosing is not shown, and the proofreading in progress is not
+    // stopped
+    t.run(ids::PROOFREAD);
+    assert!(!t.sees(&tr("proof-choose")) && t.sees(&tr("proof-running")) && t.ai.world(|w| w.cancelled) == 0);
+}
+
 /// Login, model and logout in the settings.
 #[test]
 fn settings_sign_in_choose_a_model_and_sign_out() {

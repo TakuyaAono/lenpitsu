@@ -63,6 +63,8 @@ pub(super) struct Run {
     /// at the start even if the preset is changed partway.
     steps: Steps,
     kind: Option<String>,
+    /// The name of the chapter when only the chapter is asked for.
+    chapter: Option<String>,
     rest: VecDeque<Vec<BlockId>>,
     total: usize,
     done: usize,
@@ -110,7 +112,7 @@ impl Run {
         let scope = Scope { blocks, protected: self.protected };
         // If it is partway through a whole document, asks only for the remaining paragraphs
         let part = self.part.clone().or_else(|| Selected::of(doc, &scope).filter(|_| self.started()));
-        Order { chars: part.as_ref().map_or(0, |p| p.chars(doc)), part, scope, range: self.range, steps: self.kind.clone() }
+        Order { chars: part.as_ref().map_or(0, |p| p.chars(doc)), part, scope, range: self.range, chapter: self.chapter.clone(), told: true, steps: self.kind.clone() }
     }
 
     pub(super) fn stop(&mut self) {
@@ -133,7 +135,7 @@ impl Run {
     fn words(&self) -> Face {
         let close = || (ButtonKind::Normal, t!("dialog-close"), CardAct::Close);
         let stop = || (ButtonKind::Normal, t!("confirm-cancel"), CardAct::Stop);
-        let range = self.range.name();
+        let range = self.chapter.as_ref().map_or_else(|| self.range.name(), |c| t!("proof-range-chapter", name = c.as_str()));
         match &self.stage {
             Stage::Long(chars) => Face {
                 title: t!("proof-long", count = if pw_i18n::language() == "en" { *chars } else { chars / 10_000 }),
@@ -272,6 +274,7 @@ impl App {
             part: order.part,
             steps: self.proof.prefs.kinds.steps(self.proof_kind()),
             kind: order.steps,
+            chapter: order.chapter,
             total: rest.len(),
             rest,
             done: 0,
@@ -284,7 +287,7 @@ impl App {
             stage: Stage::Long(chars),
             cancel: Cancel::new(),
         };
-        if ai == Helper::ChatGpt && chars >= LONG_CHARS {
+        if ai == Helper::ChatGpt && chars >= LONG_CHARS && !order.told {
             return self.show_card(Card::Run(Box::new(run)));
         }
         self.resume_proofreading(run);
