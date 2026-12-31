@@ -38,8 +38,9 @@ struct Shape {
 struct Trial {
     /// Before trying.
     base: Shape,
-    /// The change that was put in (the number of the transaction, and the version of the document then).
-    done: Option<(u64, u64)>,
+    /// The change that was put in (the number of the transaction, and the version and the form of the
+    /// document then). The form is looked at too because the document settings do not advance the version.
+    done: Option<((u64, u64), Shape)>,
 }
 
 /// The list under the ribbon.
@@ -150,8 +151,8 @@ impl App {
     /// If another change went in while trying (such as automatic approval of AI, or Ctrl+Z), starts again
     /// from the current form.
     fn refresh_trial(&self, t: &mut Trial) {
-        let ours = match t.done {
-            Some(d) => self.stamp() == Some(d),
+        let ours = match &t.done {
+            Some((at, shape)) => self.stamp() == Some(*at) && *shape == self.shape(),
             None => t.base == self.shape(),
         };
         if !ours {
@@ -183,7 +184,7 @@ impl App {
         }
         let (sel, at) = (self.canvas.selection().clone(), self.now_ms());
         match edit::apply_ops(&mut self.session, &sel, ops, at) {
-            Ok(_) => t.done = self.stamp(),
+            Ok(_) => t.done = self.stamp().map(|at| (at, self.shape())),
             Err(e) => self.notify(e.to_string()),
         }
     }
@@ -206,7 +207,7 @@ impl App {
     pub(super) fn close_look_list(&mut self) {
         let Some(l) = self.look_list.take() else { return };
         let was = l.trial.base.look.as_ref().is_some_and(|b| (0..KINDS.len()).any(|i| b.restyled(i)));
-        if l.themes && was && l.trial.done.is_some() && l.trial.done == self.stamp() {
+        if l.themes && was && l.trial.done.as_ref().is_some_and(|d| Some(d.0) == self.stamp()) {
             let name = theme_name(&self.session.doc().look.clone().unwrap_or_default());
             self.notify(t!("look-theme-replaced", name = name));
         }
