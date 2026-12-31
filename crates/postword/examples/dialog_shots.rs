@@ -1787,6 +1787,59 @@ fn font_embed_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) 
     }
 }
 
+/// The window on the first start, and "Fonts" in the settings.
+fn font_first_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
+    use pw_i18n::tr;
+    let root = std::env::temp_dir().join(format!("pw-first-shots-{}", std::process::id()));
+    let start = |name: &str| {
+        let mut a = App::new(sample_document(), None);
+        a.set_autosave_root(None);
+        a.set_font_dir(Some(root.join("fonts")));
+        a.set_settings_path(Some(root.join(name)));
+        a.set_font_fetch(std::sync::Arc::new(|_, _| Err(postword::fetch::FetchError::Network(String::new()))));
+        a.offer_fonts(false);
+        let mut h = harness(a, scale);
+        h.run_steps(5);
+        h
+    };
+    let mut h = start("a.toml");
+    save(&mut h, dir, &format!("{lang}-font-first{suffix}.png"));
+    if scale == 1.0 {
+        h.set_size(Vec2::new(640.0, 400.0));
+        h.run_steps(4);
+        save(&mut h, dir, &format!("{lang}-font-first-small.png"));
+        h.set_size(Vec2::new(1280.0, 800.0));
+        h.run_steps(4);
+    }
+    // While downloading, and when it failed
+    h.key_press_modifiers(egui::Modifiers::SHIFT, egui::Key::Tab);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(20));
+        h.run_steps(1);
+    }
+    save(&mut h, dir, &format!("{lang}-font-first-failed{suffix}.png"));
+    h.get_all_by_label(&tr("dialog-close")).last().unwrap().click();
+    h.run_steps(4);
+    h.state_mut().open_settings(postword::SettingsTab::Font);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font-failed{suffix}.png"));
+    let mut h = start("a.toml");
+    h.state_mut().open_settings(postword::SettingsTab::Font);
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font-empty{suffix}.png"));
+    for (id, file) in [("shippori-mincho", "ShipporiMincho-Regular.ttf"), ("shippori-mincho", "ShipporiMincho-Bold.ttf")] {
+        std::fs::create_dir_all(root.join("fonts").join(id)).unwrap();
+        std::fs::write(root.join("fonts").join(id).join(file), b"x").unwrap();
+    }
+    h.state_mut().fake_font_get("zen-old-mincho", "zen-maru-gothic");
+    h.run_steps(4);
+    save(&mut h, dir, &format!("{lang}-settings-font{suffix}.png"));
+    h.state_mut().set_font_dir(None);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// The warning when saving, and "Included fonts" in the document settings.
 fn font_warn_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     let root = std::env::temp_dir().join(format!("pw-warn-shots-{}", std::process::id()));
@@ -2396,6 +2449,7 @@ fn main() {
                 font_embed_shot(&dir, lang, scale, suffix);
                 font_get_shot(&dir, lang, scale, suffix);
                 font_warn_shot(&dir, lang, scale, suffix);
+                font_first_shot(&dir, lang, scale, suffix);
             }
             if only.is_none() || only.as_deref() == Some("about") {
                 about_shots(&dir, lang, scale, suffix);

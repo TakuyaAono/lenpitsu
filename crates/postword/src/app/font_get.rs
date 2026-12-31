@@ -14,6 +14,7 @@ use pw_ui::widgets::{self, ButtonKind, Icon};
 
 use super::App;
 use crate::fetch::FetchError;
+use crate::update::Get;
 use crate::font_catalog::{Entry, Problem, Source, catalog};
 use crate::font_store::{self, StoreError};
 
@@ -30,16 +31,39 @@ pub(super) struct FontGet {
     pub open: bool,
     getting: HashMap<String, Getting>,
     failed: HashMap<String, StoreError>,
+    /// What is being downloaded as a batch from the first window (it goes on after the window closes).
+    pub batch: Option<Batch>,
+    /// The network (replaced in tests).
+    fetch: Option<Arc<Get>>,
     /// Error when adding from a file or removing.
-    file_error: Option<String>,
+    pub file_error: Option<String>,
     /// While fonts are being reloaded in the background, the channel that receives the end.
     reloading: Option<Receiver<()>>,
     /// Sample images.
     samples: HashMap<String, egui::TextureHandle>,
     /// All the parts of the lists that could not be read are shown.
-    all_problems: bool,
+    pub all_problems: bool,
     /// Height of the contents of the window (measured in the previous frame).
     height: f32,
+}
+
+impl FontGet {
+    /// Whether it is waiting for its turn in a batch.
+    pub fn waits(&self, e: &Entry) -> bool {
+        self.batch.as_ref().is_some_and(|b| b.list[b.at..].iter().any(|x| x.id == e.id))
+    }
+}
+
+/// What is downloaded one after another.
+pub(super) struct Batch {
+    pub list: Vec<&'static Entry>,
+    /// The number of the one being downloaded now.
+    pub at: usize,
+    pub got: Vec<&'static Entry>,
+    /// What could not be downloaded, and why.
+    pub failed: Vec<(&'static Entry, String)>,
+    /// Stopped.
+    pub stopped: bool,
 }
 
 /// The state of a download.
@@ -57,6 +81,21 @@ pub(super) enum Act {
     Stop(String),
     Remove(PathBuf, String),
     AddFiles,
+    /// Selects or clears it.
+    Pick(String),
+}
+
+/// Whether it can be used already (downloaded, or this PC has a version that can be put into documents). BIZ
+/// UD that comes with Windows does not count because it cannot be included.
+pub(super) fn usable(dir: &Path, e: &Entry) -> bool {
+    font_store::installed(dir, e) || on_pc(e).1
+}
+
+/// Whether it is installed on this PC, and whether that one can be put into documents.
+fn on_pc(e: &Entry) -> (bool, bool) {
+    let book = pw_export::fonts::book();
+    let on = book.family(&e.families[0]).is_some_and(|f| !f.added);
+    (on, on && book.get(&e.families[0], 400).is_some_and(|l| pw_export::embed::may_embed(&l).epub))
 }
 
 fn reason(e: &StoreError) -> String {
@@ -153,18 +192,96 @@ impl App {
         for (id, r) in ended {
             self.font_get.getting.remove(&id);
             let Some(e) = catalog().get(&id) else { continue };
+            // For a batch, tell only once after everything is done
+            let together = self.font_warn.is_some() || self.font_get.waits(e);
             match r {
+                Ok(()) if together => {}
                 Ok(()) => self.notify(t!("font-get-done", font = e.name())),
                 // If the user stopped it, show nothing and go back to the initial look
                 Err(StoreError::Fetch(FetchError::Stopped)) => {}
                 Err(x) => {
-                    if !self.font_get.open && self.font_warn.is_none() {
+                    if !self.font_get.open && !together {
                         self.notify(t!("font-get-failed", font = e.name(), reason = reason(&x)));
                     }
                     self.font_get.failed.insert(id, x);
                 }
             }
         }
+        if let Some(mut b) = self.font_get.batch.take() {
+            if self.step_batch(&mut b, ctx) {
+                self.batch_ended(b);
+            } else {
+                self.font_get.batch = Some(b);
+            }
+        }
+    }
+
+    /// Replaces the network used to download fonts (for tests).
+    pub fn set_font_fetch(&mut self, get: Arc<Get>) {
+        self.font_get.fetch = Some(get);
+    }
+
+    /// Downloads one after another.
+    pub(super) fn start_batch(&mut self, list: Vec<&'static Entry>, ctx: &egui::Context) -> Batch {
+        // Those that failed before are tried again
+        for e in &list {
+            self.font_get.failed.remove(&e.id);
+        }
+        let b = Batch { list, at: 0, got: Vec::new(), failed: Vec::new(), stopped: false };
+        self.get_next(&b, ctx);
+        b
+    }
+
+    /// Starts the next one (those already downloaded or being downloaded are just waited for).
+    fn get_next(&mut self, b: &Batch, ctx: &egui::Context) {
+        if let Some(e) = b.list.get(b.at).copied()
+            && matches!(self.fetch_state(e), Fetch::Idle)
+        {
+            self.start_get(e, ctx);
+        }
+    }
+
+    /// Counts finished ones and moves on. True when all are done.
+    pub(super) fn step_batch(&mut self, b: &mut Batch, ctx: &egui::Context) -> bool {
+        while let Some(e) = b.list.get(b.at).copied() {
+            match self.fetch_state(e) {
+                Fetch::Running(_) => return false,
+                Fetch::Done => b.got.push(e),
+                Fetch::Failed(reason) => b.failed.push((e, reason)),
+                // Stopped ones
+                Fetch::Idle => {}
+            }
+            if b.stopped {
+                return true;
+            }
+            b.at += 1;
+            self.get_next(b, ctx);
+        }
+        true
+    }
+
+    /// The rest is not downloaded either.
+    pub(super) fn stop_batch(&self, b: &mut Batch) {
+        b.stopped = true;
+        if let Some(e) = b.list.get(b.at) {
+            self.stop_get(&e.id);
+        }
+    }
+
+    pub(super) fn start_offered(&mut self, list: Vec<&'static Entry>, ctx: &egui::Context) {
+        self.font_get.batch = Some(self.start_batch(list, ctx));
+    }
+
+    pub(super) fn stop_offered(&mut self) {
+        if let Some(mut b) = self.font_get.batch.take() {
+            self.stop_batch(&mut b);
+            self.font_get.batch = Some(b);
+        }
+    }
+
+    /// Downloading, or waiting for its turn in a batch.
+    pub(super) fn waiting_for(&self, e: &Entry) -> bool {
+        self.font_get.getting.contains_key(&e.id) || self.font_get.waits(e)
     }
 
     /// The state of a download.
@@ -190,12 +307,13 @@ impl App {
         let (done, stop) = (Arc::new(AtomicU64::new(0)), Arc::new(AtomicBool::new(false)));
         let (tx, result) = channel();
         let (d, s, ctx) = (done.clone(), stop.clone(), ctx.clone());
+        let get = self.font_get.fetch.clone().unwrap_or_else(|| Arc::new(crate::fetch::get));
         std::thread::spawn(move || {
             let progress = |n: u64| {
                 d.store(n, Ordering::Relaxed);
                 !s.load(Ordering::Relaxed)
             };
-            let r = font_store::install(&dir, e, &crate::fetch::get, &progress);
+            let r = font_store::install(&dir, e, &*get, &progress);
             if r.is_ok() {
                 pw_export::fonts::reload();
             }
@@ -315,12 +433,23 @@ impl App {
             self.font_get.height = out.inner;
             ctx.request_discard("font get height");
         }
+        self.font_act(act, &dir, ctx);
+        if out.cancelled || out.button == Some(0) {
+            self.font_get.open = false;
+            if !self.dialog_open() {
+                self.canvas.focus();
+            }
+        }
+    }
+
+    /// Runs the action of a row.
+    pub(super) fn font_act(&mut self, act: Option<Act>, dir: &Path, ctx: &egui::Context) {
         match act {
             Some(Act::Get(e)) => self.start_get(e, ctx),
             Some(Act::Stop(id)) => {
                 self.stop_get(&id);
             }
-            Some(Act::Remove(path, name)) => match font_store::remove_path(&dir, &path) {
+            Some(Act::Remove(path, name)) => match font_store::remove_path(dir, &path) {
                 Ok(()) => {
                     self.font_get.samples.remove(&*path.to_string_lossy());
                     self.notify(t!("font-removed", font = name));
@@ -334,13 +463,7 @@ impl App {
                     self.add_font_files(&f, ctx);
                 }
             }
-            None => {}
-        }
-        if out.cancelled || out.button == Some(0) {
-            self.font_get.open = false;
-            if !self.dialog_open() {
-                self.canvas.focus();
-            }
+            Some(Act::Pick(_)) | None => {}
         }
     }
 }
@@ -404,10 +527,16 @@ pub(super) struct Look {
     pub tags: bool,
     /// Width of the name.
     pub name: f32,
+    /// Put a check mark on the left (whether it is selected).
+    pub pick: Option<bool>,
+    /// Show "Get", "Stop" and "Remove".
+    pub buttons: bool,
+    /// Show the progress even if it has not started yet.
+    pub waiting: bool,
 }
 
 impl Look {
-    pub const FULL: Look = Look { rule: false, tags: true, name: 230.0 };
+    pub const FULL: Look = Look { rule: false, tags: true, name: 230.0, pick: None, buttons: true, waiting: false };
 }
 
 /// Fonts added from files, and fonts no longer in the list.
@@ -449,15 +578,16 @@ pub(super) fn own_row(ui: &mut Ui, g: &mut FontGet, f: &OwnFont, rule: bool) -> 
     }
     let at = Rect::from_min_max(pos2(left.right() + 16.0, rect.top()), pos2(r.min_rect().left() - 16.0, rect.bottom()));
     if let Some(tex) = drawn_sample(ui, g, &f.family, &f.path) {
-        paint_sample(ui, &tex, at, rect.center().y);
+        paint_sample(ui, &tex, at, rect.center().y, true);
     }
     act
 }
 
-fn paint_sample(ui: &Ui, tex: &egui::TextureHandle, at: Rect, y: f32) {
-    // On rows with long actions on the right, shrink it so that it is not cut off
+fn paint_sample(ui: &Ui, tex: &egui::TextureHandle, at: Rect, y: f32, shrink: bool) {
+    // In rows with long buttons on the right, shrink so that nothing is cut off (in the narrow column of the
+    // settings, cut it short at a readable size)
     let size = tex.resolution_vec2() / 2.0;
-    let size = size * (at.width() / size.x).clamp(0.6, 1.0);
+    let size = size * (at.width() / size.x).clamp(if shrink { 0.6 } else { 0.85 }, 1.0);
     let to = Rect::from_min_size(pos2(at.left(), y - size.y / 2.0), size);
     let uv = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
     ui.painter().with_clip_rect(at.intersect(ui.clip_rect())).image(tex.id(), to, uv, egui::Color32::WHITE);
@@ -468,11 +598,26 @@ pub(super) fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static En
     let mut act = None;
     let error = g.failed.get(&e.id).map(reason);
     let h = if error.is_some() { 82.0 } else { 62.0 };
-    let (rect, _) = ui.allocate_exact_size(vec2(ui.available_width(), h), Sense::hover());
+    let has = usable(dir, e);
+    let sense = if look.pick.is_some() && !has { Sense::click() } else { Sense::hover() };
+    let (rect, row) = ui.allocate_exact_size(vec2(ui.available_width(), h), sense);
     if look.rule {
         ui.painter().hline(rect.x_range(), rect.top(), Stroke::new(1.0, theme::RULE));
     }
-    let inner = rect.shrink2(vec2(16.0, 0.0));
+    let mut inner = rect.shrink2(vec2(16.0, 0.0));
+    if let Some(on) = look.pick {
+        if !has {
+            row.widget_info(|| egui::WidgetInfo::selected(egui::Role::CheckBox, true, on, e.name()));
+            widgets::paint_check(ui.painter(), Rect::from_min_max(inner.min, pos2(inner.left() + 18.0, inner.bottom())), on, true);
+            if row.has_focus() {
+                widgets::focus_ring(ui, rect.shrink(3.0));
+            }
+            if row.clicked() {
+                act = Some(Act::Pick(e.id.clone()));
+            }
+        }
+        inner.min.x += 32.0;
+    }
     let y = rect.center().y;
     let name_w = look.name.min(inner.width() * 0.37);
     // Name and kind
@@ -517,15 +662,15 @@ pub(super) fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static En
     let layout = egui::Layout::right_to_left(egui::Align::Center);
     let mut r = ui.new_child(UiBuilder::new().max_rect(right).layout(layout));
     r.spacing_mut().item_spacing.x = 8.0;
-    let book = pw_export::fonts::book();
     let family = &e.families[0];
-    let on_pc = book.family(family).is_some_and(|f| !f.added);
-    let may_embed = book.get(family, 400).is_some_and(|l| pw_export::embed::may_embed(&l).epub);
-    if let Some(x) = g.getting.get(&e.id) {
-        if widgets::button(&mut r, ButtonKind::Normal, &t!("font-get-stop")).clicked() {
+    let (on_pc, may_embed) = on_pc(e);
+    let got = font_store::installed(dir, e);
+    let getting = g.getting.get(&e.id);
+    if getting.is_some() || look.waiting && error.is_none() && !got {
+        if look.buttons && getting.is_some() && widgets::button(&mut r, ButtonKind::Normal, &t!("font-get-stop")).clicked() {
             act = Some(Act::Stop(e.id.clone()));
         }
-        let done = x.done.load(Ordering::Relaxed).min(e.bytes());
+        let done = getting.map_or(0, |x| x.done.load(Ordering::Relaxed)).min(e.bytes());
         let (bar, resp) = r.allocate_exact_size(vec2(96.0, 32.0), Sense::hover());
         let text = t!("font-get-progress", done = mb(done), total = mb(e.bytes()));
         resp.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ProgressIndicator, true, &text));
@@ -535,16 +680,19 @@ pub(super) fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static En
         p.rect_filled(track, 2, theme::RULE);
         let part = done as f32 / e.bytes().max(1) as f32;
         p.rect_filled(Rect::from_min_size(track.min, vec2(track.width() * part, 4.0)), 2, theme::AI_BLUE);
-    } else if font_store::installed(dir, e) {
-        if widgets::button(&mut r, ButtonKind::Quiet, &t!("font-remove")).clicked() {
+    } else if got {
+        if look.buttons && widgets::button(&mut r, ButtonKind::Quiet, &t!("font-remove")).clicked() {
             act = Some(Act::Remove(dir.join(&e.id), e.name().to_string()));
         }
-        r.label(theme::note(t!("font-got")).color(theme::INSERT_GREEN));
-        let (i, _) = r.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
-        Icon::Check.paint(r.painter(), i.min, theme::INSERT_GREEN);
+        // The list in the settings has only added fonts
+        if look.tags {
+            r.label(theme::note(t!("font-got")).color(theme::INSERT_GREEN));
+            let (i, _) = r.allocate_exact_size(vec2(14.0, 14.0), Sense::hover());
+            Icon::Check.paint(r.painter(), i.min, theme::INSERT_GREEN);
+        }
     } else if on_pc && may_embed {
         r.label(theme::note(t!("font-on-pc")));
-    } else {
+    } else if look.buttons {
         let text = if error.is_some() { t!("font-get-again") } else { t!("font-get") };
         if widgets::button(&mut r, ButtonKind::Normal, &text).clicked() {
             act = Some(Act::Get(e));
@@ -562,7 +710,7 @@ pub(super) fn entry_row(ui: &mut Ui, g: &mut FontGet, dir: &Path, e: &'static En
     let sample_y = if error.is_some() { rect.top() + 24.0 } else if few { y - 10.0 } else { y };
     let folder = dir.join(&e.id);
     if let Some(tex) = sample(ui, g, &e.id).or_else(|| drawn_sample(ui, g, family, &folder)) {
-        paint_sample(ui, &tex, at, sample_y);
+        paint_sample(ui, &tex, at, sample_y, look.tags);
     } else {
         let p = ui.painter().with_clip_rect(at.intersect(ui.clip_rect()));
         p.text(pos2(at.left(), sample_y), Align2::LEFT_CENTER, t!("font-sample-later"), FontId::proportional(13.0), theme::INK_SOFT);

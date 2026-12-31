@@ -25,6 +25,8 @@ pub struct Settings {
     pub proofread: ProofreadPrefs,
     pub updates: UpdatePrefs,
     pub embed: EmbedPrefs,
+    /// Getting fonts was suggested on the first start.
+    pub fonts_offered: bool,
 }
 
 /// How to tell about fonts that could not be included (for each document identifier; not written in the
@@ -188,6 +190,7 @@ impl Settings {
             proofread: proofread_prefs(&table),
             updates: update_prefs(&table),
             embed: embed_prefs(&table),
+            fonts_offered: table.get("fonts_offered").and_then(|v| v.as_bool()).unwrap_or(false),
         }
     }
 
@@ -298,6 +301,9 @@ impl Settings {
         }
         if !u.is_empty() {
             table.insert("updates".into(), toml::Value::Table(u));
+        }
+        if self.fonts_offered {
+            table.insert("fonts_offered".into(), toml::Value::Boolean(true));
         }
         let mut e = table.remove("font_warnings").and_then(|v| v.try_into::<toml::Table>().ok()).unwrap_or_default();
         let list = |v: &mut dyn Iterator<Item = &String>| toml::Value::Array(v.map(|s| text(s)).collect());

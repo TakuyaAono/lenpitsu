@@ -9,24 +9,11 @@ use std::path::PathBuf;
 
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use common::installable;
 use postword::font_catalog::catalog;
 use postword::{App, sample_document};
 use pw_core::command::ids;
 use pw_i18n::tr;
-
-/// A copy of the BIZ UD fonts of Windows with only the embedding permission changed (passes for the
-/// downloaded version).
-fn installable(mut d: Vec<u8>) -> Vec<u8> {
-    let n = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
-    for i in 0..n(&d, 8) {
-        let face = n(&d, 12 + 4 * i);
-        let tables = usize::from(u16::from_be_bytes([d[face + 4], d[face + 5]]));
-        let os2 = (0..tables).map(|t| face + 12 + 16 * t).find(|t| &d[*t..t + 4] == b"OS/2").unwrap();
-        let at = n(&d, os2 + 8) + 8;
-        d[at..at + 2].copy_from_slice(&[0, 0]);
-    }
-    d
-}
 
 #[test]
 fn a_font_that_cannot_be_embedded_can_be_got() {

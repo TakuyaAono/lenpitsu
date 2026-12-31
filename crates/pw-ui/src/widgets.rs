@@ -260,7 +260,7 @@ pub fn check_box(ui: &mut Ui, checked: bool, enabled: bool, name: &str) -> Respo
     resp
 }
 
-fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
+pub fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
     let r = Rect::from_center_size(pos2(rect.left() + 9.0, rect.center().y), Vec2::splat(18.0));
     let (fill, line) = match (checked, enabled) {
         (true, _) => (theme::AI_BLUE, theme::AI_BLUE),

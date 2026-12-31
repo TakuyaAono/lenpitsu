@@ -1,5 +1,5 @@
-//! The settings window: Connecting AI, AI for proofreading, the log of AI operations, the UI language, and
-//! Lenpitsu updates.
+//! The settings window: Connecting AI, AI for proofreading, the log of AI operations, the UI language, fonts,
+//! and Lenpitsu updates.
 //!
 //! Changes take effect at once (there is no "OK"). Settings per document are in [`super::doc_settings`].
 
@@ -24,11 +24,13 @@ pub enum Tab {
     Proofread,
     Log,
     Language,
+    /// Added fonts.
+    Font,
     /// Lenpitsu updates.
     Update,
 }
 
-const TABS: [Tab; 5] = [Tab::Connect, Tab::Proofread, Tab::Log, Tab::Language, Tab::Update];
+const TABS: [Tab; 6] = [Tab::Connect, Tab::Proofread, Tab::Log, Tab::Language, Tab::Font, Tab::Update];
 /// Whether it can check for a new version (on an OS that has no way to go online yet, the item is not shown).
 pub(super) const HAS_UPDATES: bool = cfg!(windows);
 
@@ -99,6 +101,7 @@ impl App {
         self.proof.prefs = s.proofread;
         self.updates.prefs = s.updates;
         self.embed_prefs = s.embed;
+        self.fonts_offered = s.fonts_offered;
         self.settings_path = path;
     }
 
@@ -190,8 +193,8 @@ impl App {
             focus_button: None,
         };
         let out = show(ctx, &d, |ui, _| {
-            let names = [t!("connect-title"), t!("settings-proof"), t!("ai-log-title"), t!("language-title"), t!("settings-update")];
-            let names: Vec<&str> = names.iter().map(String::as_str).take(if HAS_UPDATES { 5 } else { 4 }).collect();
+            let names = [t!("connect-title"), t!("settings-proof"), t!("ai-log-title"), t!("language-title"), t!("settings-font"), t!("settings-update")];
+            let names: Vec<&str> = names.iter().map(String::as_str).take(if HAS_UPDATES { 6 } else { 5 }).collect();
             let at = TABS.iter().position(|t| *t == state.tab).unwrap_or(0);
             let (picked, ()) = widgets::with_nav(ui, at, &names, true, |ui| match state.tab {
                 Tab::Connect => widgets::padded(ui, "pw-settings-connect", |ui| {
@@ -203,6 +206,7 @@ impl App {
                 Tab::Proofread => widgets::padded(ui, "pw-settings-proof", |ui| self.proofread_tab(ui)),
                 Tab::Log => widgets::padded(ui, "pw-settings-log", |ui| self.ai.log_view(ui)),
                 Tab::Language => widgets::padded(ui, "pw-settings-language", |ui| self.language_tab(ui, &mut state)),
+                Tab::Font => widgets::padded(ui, "pw-settings-font", |ui| self.font_tab(ui)),
                 Tab::Update => widgets::padded(ui, "pw-settings-update", |ui| self.update_tab(ui)),
             });
             if let Some(i) = picked {

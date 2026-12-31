@@ -18,7 +18,7 @@ use pw_ui::widgets::{self, ButtonKind};
 use super::App;
 use super::files::Pending;
 use super::font_embed::{Class, chip, classify};
-use super::font_get::Fetch;
+use super::font_get::{Batch, Fetch};
 use super::font_list;
 use super::font_use;
 use crate::font_catalog::{Entry, catalog};
@@ -45,21 +45,12 @@ struct Next {
     then: Option<Pending>,
 }
 
-/// Downloading now.
-struct Getting {
-    list: Vec<&'static Entry>,
-    /// The number of the one being downloaded now.
-    at: usize,
-    got: Vec<&'static Entry>,
-    failed: Option<String>,
-}
-
 pub(super) struct FontWarn {
     left: Vec<Left>,
     next: Next,
     /// "Do not show font warnings for this document".
     quiet: bool,
-    getting: Option<Getting>,
+    getting: Option<Batch>,
     /// Why it could not be downloaded.
     failed: Option<String>,
 }
@@ -174,7 +165,14 @@ impl App {
         if !watched {
             return false;
         }
-        let left = self.left_fonts(self.layout_cache.left_out());
+        let mut left = self.left_fonts(self.layout_cache.left_out());
+        // Fonts still being downloaded are included if the document is saved after that
+        let coming: Vec<Left> = left.extract_if(.., |l| l.entry.is_some_and(|e| self.waiting_for(e))).collect();
+        if left.is_empty() && !coming.is_empty() && !self.font_warnings_off() {
+            let mut names: Vec<&str> = coming.iter().filter_map(|l| l.entry).map(Entry::name).collect();
+            names.dedup();
+            self.notify(t!("font-first-saving", fonts = names.join(&t!("list-separator"))));
+        }
         let told = self.embed_prefs.told_of(&self.session.doc().meta.identifier).to_vec();
         // Fonts no longer in use are forgotten (if they are used again, they are told again)
         let still: Vec<String> = told.iter().filter(|n| left.iter().any(|l| l.family == **n)).cloned().collect();
@@ -241,39 +239,23 @@ impl App {
         }
     }
 
-    /// Moves the downloads forward one at a time.
-    fn step_getting(&mut self, w: &mut FontWarn, ctx: &egui::Context) {
-        let Some(g) = &mut w.getting else { return };
-        while let Some(e) = g.list.get(g.at).copied() {
-            match self.fetch_state(e) {
-                Fetch::Running(_) => return,
-                Fetch::Done => g.got.push(e),
-                Fetch::Failed(reason) => g.failed = Some(reason),
-                // Stopped by the user: the rest is not downloaded either
-                Fetch::Idle => g.list.truncate(g.at),
-            }
-            g.at += 1;
-            if let Some(next) = g.list.get(g.at).copied() {
-                self.start_get(next, ctx);
-            }
-        }
-    }
-
     pub(super) fn font_warn_window(&mut self, ctx: &egui::Context) {
         if self.font_embed.is_some() || self.overwrite.is_some() || self.pending.is_some() {
             return;
         }
         let Some(mut w) = self.font_warn.take() else { return };
-        self.step_getting(&mut w, ctx);
-        if w.getting.as_ref().is_some_and(|g| g.at >= g.list.len()) {
-            let g = w.getting.take().expect("いま見た");
-            if g.got.is_empty() {
-                w.failed = g.failed;
+        if let Some(mut g) = w.getting.take() {
+            let ended = self.step_batch(&mut g, ctx);
+            let failed = g.failed.first().map(|f| f.1.clone());
+            if !ended {
+                w.getting = Some(g);
+            } else if g.got.is_empty() {
+                w.failed = failed;
             } else {
                 let got = Got {
                     fonts: g.got.iter().map(|e| e.name().to_string()).collect(),
                     pages: self.layout_cache.pages(),
-                    failed: g.failed,
+                    failed,
                 };
                 let n = self.close_font_warn(w);
                 self.save_with_got(n.path, n.then, got);
@@ -351,9 +333,9 @@ impl App {
         });
         if busy {
             if (out.button.is_some() || out.cancelled)
-                && let Some(e) = w.getting.as_ref().and_then(|g| g.list.get(g.at))
+                && let Some(g) = &mut w.getting
             {
-                self.stop_get(&e.id);
+                self.stop_batch(g);
             }
             self.font_warn = Some(w);
             return;
@@ -365,9 +347,8 @@ impl App {
                 if w.quiet {
                     self.set_font_warnings_off(true);
                 }
-                self.start_get(entries[0], ctx);
                 w.failed = None;
-                w.getting = Some(Getting { list: entries, at: 0, got: Vec::new(), failed: None });
+                w.getting = Some(self.start_batch(entries, ctx));
                 self.font_warn = Some(w);
             }
             Some(1) => {

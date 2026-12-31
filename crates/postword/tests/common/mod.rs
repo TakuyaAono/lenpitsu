@@ -62,3 +62,18 @@ pub fn with_source(src: &str) -> pw_model::Document {
     let b = m.new_block(BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(marks);
     Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap()
 }
+
+/// A copy of the BIZ UD fonts of Windows with only the embedding permission changed (passes for the
+/// downloaded version).
+#[allow(dead_code)]
+pub fn installable(mut d: Vec<u8>) -> Vec<u8> {
+    let n = |d: &[u8], at: usize| u32::from_be_bytes(d[at..at + 4].try_into().unwrap()) as usize;
+    for i in 0..n(&d, 8) {
+        let face = n(&d, 12 + 4 * i);
+        let tables = usize::from(u16::from_be_bytes([d[face + 4], d[face + 5]]));
+        let os2 = (0..tables).map(|t| face + 12 + 16 * t).find(|t| &d[*t..t + 4] == b"OS/2").unwrap();
+        let at = n(&d, os2 + 8) + 8;
+        d[at..at + 2].copy_from_slice(&[0, 0]);
+    }
+    d
+}

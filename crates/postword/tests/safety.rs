@@ -24,7 +24,10 @@ fn root(name: &str) -> PathBuf {
 
 fn app(root: &Path) -> App {
     std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer("ja")));
-    let mut a = App::new(sample_document(), None);
+    let mut doc = sample_document();
+    // The font warning when saving is not checked here
+    doc.embedding = pw_model::FontEmbedding::Never;
+    let mut a = App::new(doc, None);
     a.set_autosave_root(Some(root.join("autosave")));
     a
 }

@@ -126,6 +126,7 @@ fn main() -> eframe::Result {
                 app.set_updates(std::sync::Arc::new(postword::fetch::get), Box::new(postword::claude_link::open_web));
                 if postword::app::is_release() {
                     app.tell_updates();
+                    app.offer_fonts(open.is_some());
                 }
             }
             // Shown last, so that no other notice covers it

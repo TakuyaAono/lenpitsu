@@ -992,6 +992,9 @@ impl App {
         self.settings = None;
         self.about = None;
         self.overwrite = None;
+        if self.font_first.take().is_some() {
+            self.mark_fonts_offered();
+        }
         // Commit first so that the text being composed is not lost (that text alone makes an unsaved change)
         self.commit_ime();
         if self.needs_confirm() {

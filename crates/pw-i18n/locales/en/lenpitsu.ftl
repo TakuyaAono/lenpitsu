@@ -1246,6 +1246,35 @@ embed-got = Saved with { $fonts } included
 embed-got-pages = Saved with { $fonts } included. The number of pages changed from { $old } to { $new }
 embed-left-out = Fonts not included in the document: { $fonts }
 embed-save-failed = Could not save the font warning setting: { $error }
+
+font-first = Get fonts
+font-first-body = Get these fonts to include them in your documents. Letter shapes are then more likely to stay the same on other PCs and e-readers.
+font-first-two = { $a } and { $b }
+font-first-later-note = You can write without them. After you get them, choose them under Fonts in Document settings. You can also get them later from Fonts in Settings.
+font-first-get = { $count ->
+    [one] Get 1 font ({ $size } MB)
+   *[other] Get { $count } fonts ({ $size } MB)
+}
+font-first-later = Later
+font-first-getting = Getting the fonts you chose. You can start writing now.
+font-first-close = Close and start writing
+font-first-goes-on = The fonts keep coming after you close this
+font-first-done = Your fonts are ready to use.
+font-first-start = Start writing
+font-first-again = Try again ({ $size } MB)
+font-first-some = { $count ->
+    [one] Could not get 1 font. You can still write.
+   *[other] Could not get { $count } fonts. You can still write.
+}
+font-first-none = Could not get the fonts. You can still write.
+font-first-failed = Could not get { $fonts }. Try again from Fonts in Settings
+font-first-saving = Still getting { $fonts }. Save again after that to include them
+settings-font = Fonts
+settings-font-intro = Add fonts for your documents. You can use them in any document on this PC.
+settings-font-added = Added fonts
+settings-font-size = { $size } MB in total
+settings-font-empty = None yet.
+settings-font-where = Choose the font for a document under Fonts in Document settings.
 font-license = License
 font-license-none = This font has no license text
 font-class = Type
