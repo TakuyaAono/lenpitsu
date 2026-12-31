@@ -509,17 +509,11 @@ fn write_text_run(s: &mut String, run: &[&Text]) {
 /// continuously. Only where a formula or something similar is in the middle of a line is the place of the
 /// text after it set.
 fn write_paragraph(s: &mut String, texts: &[&Text]) {
-    // The groups in a line that can flow continuously
-    struct Part<'a> {
-        x: f64,
-        /// The width to justify to (`None` if it cannot be justified because of consecutive spaces).
-        width: Option<f64>,
-        segs: Vec<Seg<'a>>,
-    }
+    // For each line, the groups that can flow continuously
     struct Row<'a> {
         baseline: f64,
         x: f64,
-        parts: Vec<Part<'a>>,
+        parts: Vec<(f64, Vec<Seg<'a>>)>,
     }
     let line = |t: &Text| t.line.map_or((0, t.baseline), |l| (l.index, l.baseline));
     let rows: Vec<Row> = texts
@@ -532,21 +526,12 @@ fn write_paragraph(s: &mut String, texts: &[&Text]) {
                 let em = a.size.max(b.size);
                 a.line.map(|l| l.part) == b.line.map(|l| l.part) && a.width > 0.0 && gap > -1.1 * em && gap < 0.75 * em
             };
-            let parts = r.chunk_by(flows)
-                .map(|p| {
-                    let last = p[p.len() - 1];
-                    let text: String = p.iter().map(|t| t.text.as_str()).collect();
-                    let plain = text.trim_matches([' ', '\t']) == text && !text.contains("  ") && !text.contains(['\t', '\n']);
-                    let width = last.x + last.width - last.letter_spacing - p[0].x;
-                    Part { x: p[0].x, width: (plain && last.width > 0.0).then_some(width), segs: segments(p) }
-                })
-                .filter(|p| !p.segs.is_empty())
-                .collect();
+            let parts = r.chunk_by(flows).map(|p| (p[0].x, segments(p))).filter(|p| !p.1.is_empty()).collect();
             Row { baseline: line(r[0]).1, x: r[0].x, parts }
         })
         .filter(|r: &Row| !r.parts.is_empty())
         .collect();
-    let all: Vec<&Seg> = rows.iter().flat_map(|r| &r.parts).flat_map(|p| &p.segs).collect();
+    let all: Vec<&Seg> = rows.iter().flat_map(|r| &r.parts).flat_map(|p| &p.1).collect();
     if all.is_empty() {
         return;
     }
@@ -559,29 +544,20 @@ fn write_paragraph(s: &mut String, texts: &[&Text]) {
         // values, so that errors do not add up
         let y = |r: &Row| (r.baseline * 100.0).round() / 100.0;
         let height = rows.get(i + 1).map(|n| format!("height:{}px", num(y(n) - y(r))));
-        // Lines other than the last of a paragraph are justified to the width they were laid out with. Where
-        // the font exists the width is the same, so nothing changes; where the text shrinks, the space
-        // between characters widens evenly and the text reaches the right edge
-        let last = i + 1 == rows.len();
-        let write = |s: &mut String, class: &str, p: &Part, place: Vec<String>| {
-            let width = p.width.filter(|_| !last);
-            let style = place.into_iter().chain(width.map(|w| format!("width:{}px", num(w)))).collect::<Vec<_>>().join(";");
-            let j = if width.is_some() { " j" } else { "" };
-            let _ = write!(s, "<span class=\"{class}{j}\"");
-            if !style.is_empty() {
-                let _ = write!(s, " style=\"{style}\"");
-            }
-            s.push('>');
-            // The strut also counts as a character, and the space next to it widens. It goes at the end so
-            // that the start of the line does not shift
-            write_segments(s, &p.segs, base);
-            s.push_str(&strut(size));
-        };
         let indent = ((r.x - x0).abs() >= 0.005).then(|| format!("margin-left:{}px", num(r.x - x0)));
-        write(s, "n", &r.parts[0], indent.into_iter().chain(height).collect());
-        for p in &r.parts[1..] {
-            write(s, "a", p, vec![format!("left:{}px", num(p.x - x0)), format!("top:{}px", num(y(r) - y(&rows[0])))]);
-            s.push_str("</span>");
+        let style = [indent, height].into_iter().flatten().collect::<Vec<_>>().join(";");
+        s.push_str(if style.is_empty() { "<span class=\"n\"" } else { "<span class=\"n\" style=\"" });
+        s.push_str(&style);
+        s.push_str(if style.is_empty() { ">" } else { "\">" });
+        for (k, (x, segs)) in r.parts.iter().enumerate() {
+            if k > 0 {
+                let _ = write!(s, "<span class=\"a\" style=\"left:{}px;top:{}px\">", num(x - x0), num(y(r) - y(&rows[0])));
+            }
+            s.push_str(&strut(size));
+            write_segments(s, segs, base);
+            if k > 0 {
+                s.push_str("</span>");
+            }
         }
         s.push_str("</span>");
     }
@@ -620,7 +596,6 @@ body { position: relative; overflow: hidden; background: #ffffff; }
      text-spacing-trim: space-all; text-autospace: no-autospace; }
 .n { display: block; }
 .a { position: absolute; display: block; }
-.j { white-space: nowrap; text-align: justify; text-align-last: justify; }
 .b { display: inline-block; width: 0; vertical-align: baseline; }
 .v { position: absolute; writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; -webkit-writing-mode: vertical-rl;
      text-orientation: upright; -epub-text-orientation: upright; -webkit-text-orientation: upright; text-align: center; white-space: pre; margin: 0; padding: 0;

@@ -157,9 +157,9 @@ fn a_paragraph_is_one_block_with_fixed_lines() {
     let b = "<span class=\"b\" style=\"height:20px\"></span>";
     let want = format!(
         "<p class=\"t\" style=\"left:20px;top:80px;font-size:10px;font-family:&apos;f&apos;;color:#000000\">\
-         <span class=\"n j\" style=\"height:20px;width:52px\">あい<span style=\"letter-spacing:2px\">う</span><span style=\"font-family:&apos;g&apos;\">ab</span>{b}</span>\
-         <span class=\"n\" style=\"margin-left:-10px\">え<span style=\"vertical-align:3px\">2</span>{b}\
-         <span class=\"a\" style=\"left:12px;top:20px\">お{b}</span></span></p>\n<div class=\"t\""
+         <span class=\"n\" style=\"height:20px\">{b}あい<span style=\"letter-spacing:2px\">う</span><span style=\"font-family:&apos;g&apos;\">ab</span></span>\
+         <span class=\"n\" style=\"margin-left:-10px\">{b}え<span style=\"vertical-align:3px\">2</span>\
+         <span class=\"a\" style=\"left:12px;top:20px\">{b}お</span></span></p>\n<div class=\"t\""
     );
     assert!(x.contains(&want), "{x}\n{want}");
 }

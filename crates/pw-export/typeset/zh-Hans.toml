@@ -63,9 +63,6 @@ editor_serif = '"SimSun", "Noto Serif SC", "Source Han Serif SC", "Noto Serif CJ
 editor_sans = '"Microsoft YaHei", "DengXian", "Noto Sans SC", "Source Han Sans SC", "Noto Sans CJK SC", "PingFang SC", sans-serif'
 css_serif = '"Songti SC", "SimSun", "Noto Serif SC", "Source Han Serif SC", serif'
 css_sans = '"PingFang SC", "Microsoft YaHei", "Noto Sans SC", "Source Han Sans SC", sans-serif'
-# Fonts for fixed pages on devices without the font used for the layout (iPad and so on)
-page_serif = "'Songti SC', serif"
-page_sans = "'PingFang SC', sans-serif"
 docx_east_asia = "zh-CN"
 docx_serif = "SimSun"
 docx_sans = "Microsoft YaHei"

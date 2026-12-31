@@ -264,23 +264,10 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     let images = Images::of(doc);
     // A picture without contents (not found in the opened document) is shown in fixed layout as a frame and
     // text
-    let mut frame_pages = pw_page::to_frame_pages(&pages, &|i| {
+    let frame_pages = pw_page::to_frame_pages(&pages, &|i| {
         let d = &pages.images[i].data;
         (!d.bytes().is_empty()).then(|| images.href(d, "../"))
     });
-    let out = &crate::typeset::Typeset::of_doc(doc).output;
-    for item in frame_pages.iter_mut().flat_map(|p| &mut p.items) {
-        let generic = match item {
-            fx::Item::Text(t) => &mut t.font.generic,
-            fx::Item::Cell(c) => &mut c.font.generic,
-            _ => continue,
-        };
-        match generic.as_deref() {
-            Some("serif") => *generic = Some(out.page_serif.clone()),
-            Some("sans-serif") => *generic = Some(out.page_sans.clone()),
-            _ => {}
-        }
-    }
     let faces = pw_page::epub_fonts(&pages, &|f| {
         let e = embedded.iter().find(|e| e.family == f.family && e.weight == f.weight)?;
         Some(format!("../../{}{}", crate::embed::DIR, e.name))

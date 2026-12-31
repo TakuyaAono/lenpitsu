@@ -136,9 +136,6 @@ pub struct Output {
     pub editor_sans: String,
     pub css_serif: String,
     pub css_sans: String,
-    /// The list of fonts for fixed pages on devices without the font used for the layout.
-    pub page_serif: String,
-    pub page_sans: String,
     pub docx_east_asia: String,
     pub docx_serif: String,
     pub docx_sans: String,
