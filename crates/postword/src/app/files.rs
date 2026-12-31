@@ -781,6 +781,31 @@ impl App {
         }
     }
 
+    /// The text shown in the bottom bar after exporting. `dropped` holds the fonts that could not be used
+    /// because including them is forbidden.
+    #[doc(hidden)]
+    pub fn exported(&self, form: Export, path: &Path, dropped: &[String]) -> String {
+        let mut notes = Vec::new();
+        if !dropped.is_empty() {
+            let names: Vec<String> = dropped.iter().map(|n| super::font_list::shown_name(n)).collect();
+            notes.push(t!("file-exported-fonts", fonts = names.join(&t!("list-separator"))));
+        }
+        let frames = pw_export::images::unshown(self.session.doc());
+        if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
+            notes.push(t!("file-exported-pictures", count = frames));
+        }
+        if form == Export::EpubFixed {
+            notes.extend(self.left_fonts_note());
+        }
+        if form == Export::Docx && self.has_shown_toc() {
+            notes.push(t!("toc-docx-note"));
+        }
+        // The path can be long, and what does not fit in the bar is cut off. Put what people should read
+        // first
+        notes.push(t!("file-exported", path = path.display().to_string()));
+        notes.join(" / ")
+    }
+
     fn export_dialog(&mut self, form: Export) {
         let ext = form.extension();
         let mut d = self.file_dialog(form.filter_name(), ext).set_file_name(self.export_name(form));
@@ -789,26 +814,7 @@ impl App {
         }
         let Some(path) = d.save_file() else { return };
         match self.export(form, &path) {
-            Ok(dropped) => {
-                let mut msg = t!("file-exported", path = path.display().to_string());
-                if !dropped.is_empty() {
-                    let names: Vec<String> = dropped.iter().map(|n| super::font_list::shown_name(n)).collect();
-                    msg = format!("{msg} {}", t!("file-exported-fonts", fonts = names.join(&t!("list-separator"))));
-                }
-                let frames = pw_export::images::unshown(self.session.doc());
-                if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
-                    msg = format!("{msg} {}", t!("file-exported-pictures", count = frames));
-                }
-                if form == Export::EpubFixed
-                    && let Some(s) = self.left_fonts_note()
-                {
-                    msg = format!("{msg} {s}");
-                }
-                if form == Export::Docx && self.has_shown_toc() {
-                    msg = format!("{msg} {}", t!("toc-docx-note"));
-                }
-                self.notify(msg);
-            }
+            Ok(dropped) => self.notify(self.exported(form, &path, &dropped)),
             Err(e) => self.notify(t!("file-export-failed", error = e)),
         }
     }

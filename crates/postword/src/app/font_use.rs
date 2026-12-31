@@ -152,6 +152,27 @@ pub(super) fn auto_name(u: &Used, doc: &Document, book: &FontBook) -> Option<Str
     }
 }
 
+/// The font for Latin letters and digits paired with the body or heading font `family` (only with
+/// "Automatic"). `to` is the replacement (`Some(None)` is "Automatic").
+pub(super) fn latin_with(u: &Used, family: &str, to: Option<&Option<String>>, doc: &Document, book: &FontBook) -> Option<String> {
+    if to.is_some_and(Option::is_some) {
+        return None;
+    }
+    let mut doc = doc.clone();
+    if to.is_some() {
+        if u.body {
+            doc.fonts.body = None;
+        }
+        if u.heading {
+            doc.fonts.heading = None;
+        }
+    }
+    let t = Typeset::of_doc(&doc);
+    let body = u.body.then(|| book.body(t, &doc.fonts, 400)).flatten();
+    let heading = u.heading.then(|| book.heading_of(t, &doc, 700)).flatten();
+    [body, heading].into_iter().flatten().find(|(a, b)| a.font.family == family && b.font.family != family).map(|p| p.1.font.family.clone())
+}
+
 /// List of replacements. The first is "Automatic" or "Match the body text".
 pub(super) fn targets(u: &Used, doc: &Document, on: Option<&str>, book: &FontBook) -> (Row, Vec<Section>) {
     let auto = auto_name(u, doc, book);

@@ -1879,6 +1879,12 @@ fn font_warn_shot(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     }
     h.get_by_label(&pw_i18n::tr("embed-leave")).click();
     h.run_steps(4);
+    // The message for exporting to a long path
+    let to = std::path::Path::new("D:\\資料\\図書館\\二〇二六年度\\図書委員会の活動の記録\\配布用").join(name);
+    let told = h.state().exported(postword::app::Export::EpubFixed, &to, &[]);
+    h.state_mut().notify(told);
+    h.run_steps(3);
+    save(&mut h, dir, &format!("{lang}-export-told{suffix}.png"));
     let ctx = h.ctx.clone();
     h.state_mut().run(pw_core::ids::FONTS, &ctx);
     h.run_steps(4);

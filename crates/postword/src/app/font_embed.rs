@@ -71,6 +71,8 @@ struct Line {
     asked: bool,
     state: State,
     license: String,
+    /// The font for Latin letters and digits paired by "Automatic". It is included together.
+    with: Option<String>,
     on: bool,
     /// It was selected when the window opened.
     was: bool,
@@ -149,6 +151,7 @@ impl FontEmbed {
                 asked: false,
                 state: State::Missing,
                 license: String::new(),
+                with: None,
                 can_get: false,
                 was: false,
             })
@@ -171,6 +174,13 @@ impl FontEmbed {
 
     /// Recomputes the category and the result for one row.
     fn refresh(&mut self, i: usize, book: &FontBook) {
+        self.refresh_state(i, book);
+        let l = &mut self.lines[i];
+        let epub = |n: &String| book.get(n, 400).is_some_and(|f| embed::may_embed(&f).epub);
+        l.with = font_use::latin_with(&l.used, &l.family, l.to.as_ref(), &self.doc, book).filter(|n| epub(n) != l.state.blocked());
+    }
+
+    fn refresh_state(&mut self, i: usize, book: &FontBook) {
         let l = &mut self.lines[i];
         l.can_get = false;
         let name = match &l.to {
@@ -501,6 +511,10 @@ fn line(ui: &mut Ui, l: &Line, i: usize, open: bool) -> (Option<Act>, Option<Rec
                         _ => (Icon::Error, theme::DELETE_RED, theme::DELETE_RED),
                     };
                     widgets::icon_text(ui, icon, color, theme::note(text).color(ink));
+                    if let Some(f) = l.with.as_deref().map(font_list::shown_name) {
+                        let text = if l.state.ok() { t!("font-embed-with", font = f) } else { t!("font-embed-with-same", font = f) };
+                        ui.add(egui::Label::new(theme::note(text)).wrap());
+                    }
                 });
             });
         },

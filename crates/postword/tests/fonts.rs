@@ -194,6 +194,31 @@ fn fonts_to_embed_are_chosen_and_replaced_together() {
     assert_eq!(h.state().session().doc().blocks(), before.blocks());
 }
 
+/// The row tells that the font for Latin letters and digits paired by "Automatic" is included too. A font
+/// chosen by name has no pair.
+#[test]
+fn the_latin_partner_is_named_beside_the_body_font() {
+    let book = pw_export::fonts::book();
+    let doc = common::paragraphs(&["本文 abc 123。"]);
+    let Some((a, b)) = book.body(pw_export::typeset::Typeset::of_doc(&doc), &doc.fonts, 400) else { return };
+    if a.font.family == b.font.family {
+        return;
+    }
+    let named = book.family(&b.font.family).unwrap().names.last().unwrap().clone();
+    let count = |doc: Document| {
+        let mut h = harness(doc);
+        run(&mut h, ids::USED_FONTS);
+        h.get_by_label(&tr("font-embed-open")).click();
+        h.run_steps(4);
+        let texts = [t!("font-embed-with", font = named.as_str()), t!("font-embed-with-same", font = named.as_str())];
+        texts.iter().map(|x| h.query_all_by_label(x).count()).sum::<usize>()
+    };
+    assert_eq!(count(doc.clone()), 1, "{named}");
+    let mut doc = doc;
+    doc.fonts.body = Some(a.font.family.clone());
+    assert_eq!(count(doc), 0);
+}
+
 /// When opened from the document settings, nothing reaches the document until "OK" in the settings window.
 #[test]
 fn embedding_from_the_document_settings_waits_for_apply() {

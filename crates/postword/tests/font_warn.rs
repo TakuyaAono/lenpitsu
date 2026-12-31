@@ -89,6 +89,10 @@ fn left_out_fonts_are_told_once() {
     assert!(h.state_mut().export(postword::app::Export::EpubFixed, &root.join("fixed.epub")).is_ok());
     h.run_steps(3);
     assert!(!shown(&h));
+    // The font names come before the path (after a long path they would be cut off in the bar and could not
+    // be read)
+    let told = h.state().exported(postword::app::Export::EpubFixed, &root.join("fixed.epub"), &[]);
+    assert!(told.find("游ゴシック").unwrap() < told.find("fixed.epub").unwrap(), "{told}");
     let open = |settings: Option<PathBuf>, file: &Path| {
         let mut a = app(settings);
         a.open_path(file);
