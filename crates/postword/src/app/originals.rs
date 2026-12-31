@@ -89,7 +89,8 @@ mod tests {
         let day = Duration::from_secs(24 * 60 * 60);
         let src = Path::new("x/本.epub");
         let put = |i: u8, at: SystemTime| keep(&dir, src, &[i], at).unwrap();
-        let count = || std::fs::read_dir(&dir).unwrap().count();
+        // A deleted file can stay in the list for a moment under a .tmp name (Windows)
+        let count = || std::fs::read_dir(&dir).unwrap().flatten().filter(|f| f.path().extension().is_some_and(|e| e == "epub")).count();
         let first = put(0, start);
         assert!(first.file_name().unwrap().to_string_lossy().starts_with("本 "));
         assert_eq!(put(0, start), first, "同じ中身は 1 つ");
