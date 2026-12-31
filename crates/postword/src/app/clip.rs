@@ -110,7 +110,10 @@ mod shared {
             // After copying something without formatting, the previous one does not remain
             write(&d, "二", None);
             assert_eq!(read(&d, "二"), None);
-            assert_eq!(std::fs::read_dir(&d).unwrap().count(), 0);
+            // On Windows, the name of a deleted file may stay for a while, as long as an antivirus or the
+            // like has it open
+            let empty = || std::fs::read_dir(&d).unwrap().count() == 0;
+            assert!((0..100).any(|_| empty() || { std::thread::sleep(std::time::Duration::from_millis(20)); false }));
             // A broken file does not cause a crash
             std::fs::write(file(&d), [255; 9]).unwrap();
             assert_eq!(read(&d, "二"), None);
