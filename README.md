@@ -41,7 +41,7 @@ It has been tried on few systems, all of them virtual environments with Ubuntu 2
 - Version history: keep the current text as a version, then compare or go back later. The history stays on your PC
 - Page view and printing
 - Export to PDF, Word (.docx), Markdown and EPUB
-- Autosave, and recovery after a crash
+- Autosave, and recovery after a crash. Before it first saves over an EPUB made by another app, it keeps a copy of the original on your PC
 - Japanese, English and Simplified Chinese, both on screen and in documents. Other display languages can be added with a [language file](docs/locales.md)
 
 The AI gets tools to read your document and to propose edits or a title. For each document you choose whether the AI can only read, needs your approval, or can edit directly. You can also see a record of what the AI did.
