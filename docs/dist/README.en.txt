@@ -27,10 +27,9 @@ No warranty
 
 What it does not do yet
 -----------------------
-Table of contents, columns, and changing themes or styles are not
-available yet. Their buttons are gray, and pointing at one tells you so.
-Manuscript paper does not show text formatting, and shows tables, math and pictures as
-text only.
+Columns are not available yet. The button is gray, and pointing at it tells you so.
+Manuscript paper does not show text formatting or the table of contents, and shows
+tables, math and pictures as text only.
 
 
 If you see "Windows protected your PC"
