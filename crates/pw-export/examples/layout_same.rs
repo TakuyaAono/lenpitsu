@@ -63,7 +63,7 @@ fn document(seed: u64) -> Document {
             blocks.push(m.new_block(BlockAttrs::new(BlockKind::Toc(Toc { depth: 1 + d.roll(3) as u8, title: d.roll(2) == 0 })), ""));
         }
         let mut b = match d.roll(16) {
-            0 | 1 => m.new_block(BlockAttrs::new(BlockKind::Heading(1 + d.roll(4) as u8)), &["章の名前", "とても長い見出しなので、二行に折り返すことになるはずの見出し", "Title"][d.roll(3)]),
+            0 | 1 => m.new_block(BlockAttrs::new(BlockKind::Heading(1 + d.roll(4) as u8)), ["章の名前", "とても長い見出しなので、二行に折り返すことになるはずの見出し", "Title"][d.roll(3)]),
             2 | 3 => {
                 let (t, k) = pw_model::read_source(&d.text(6));
                 m.new_block(BlockAttrs::new(BlockKind::ListItem { ordered: d.roll(2) == 0, depth: d.roll(3) as u8 }), &t).with_marks(k)
@@ -77,7 +77,7 @@ fn document(seed: u64) -> Document {
                 let rows: Vec<Vec<String>> = (0..1 + d.roll(12)).map(|_| (0..cols).map(|_| if d.roll(9) == 0 { d.text(60) } else { d.roll(999).to_string() }).collect()).collect();
                 let made = pw_model::table_blocks(&mut m, 100 + i as u32, &rows, cols, d.roll(2) == 0);
                 blocks.extend(made.into_iter().map(|b| {
-                    let (t, k) = pw_model::read_source(&b.text());
+                    let (t, k) = pw_model::read_source(b.text());
                     m.new_block(b.attrs.clone(), &t).with_marks(k)
                 }));
                 continue;
