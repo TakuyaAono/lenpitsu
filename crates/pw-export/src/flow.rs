@@ -28,9 +28,8 @@ pub struct Chapter {
     pub xhtml: String,
 }
 
-/// Splits a document into chapters and turns them into XHTML.
-pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
-    let images = Images::of(doc);
+/// The blocks of each chapter.
+fn groups(doc: &Document) -> Vec<Vec<&Block>> {
     let mut groups: Vec<Vec<&Block>> = Vec::new();
     for b in doc.blocks() {
         if groups.is_empty() || (b.kind() == BlockKind::Heading(1) && !groups.last().is_some_and(|g| g.is_empty())) {
@@ -38,6 +37,24 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
         }
         groups.last_mut().expect("直前に足した").push(b);
     }
+    groups
+}
+
+/// The names of the chapters shown in the table of contents.
+fn group_label(g: &[&Block], title: &str) -> String {
+    let head = g.iter().find(|b| matches!(b.kind(), BlockKind::Heading(_)) && !b.is_empty());
+    head.map_or_else(|| title.to_string(), |b| b.label())
+}
+
+/// The names that appear in the table of contents after saving (in the order of the chapters).
+pub(crate) fn labels(doc: &Document, title: &str) -> Vec<String> {
+    groups(doc).iter().map(|g| group_label(g, title)).collect()
+}
+
+/// Splits a document into chapters and turns them into XHTML.
+pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
+    let images = Images::of(doc);
+    let groups = groups(doc);
     let toc = toc_xhtml(doc, &groups);
     let mut from = 0;
     groups
@@ -46,11 +63,7 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
         .map(|(i, g)| {
             let first = from;
             from += g.len();
-            let label = g
-                .iter()
-                .find(|b| matches!(b.kind(), BlockKind::Heading(_)) && !b.is_empty())
-                .map(|b| b.label())
-                .unwrap_or_else(|| title.to_string());
+            let label = group_label(g, title);
             Chapter {
                 href: format!("text/ch-{:03}.xhtml", i + 1),
                 xhtml: chapter_xhtml(doc, &label, g, first, &images, &toc),
@@ -523,6 +536,17 @@ pub struct ReadNotes {
     /// A picture paragraph that was read (the contents of the file are filled in by whoever reads the
     /// chapter).
     pub(crate) pictures: Vec<PictureRef>,
+    /// The language of the document (the side that reads a chapter puts it in before reading, and empties it
+    /// afterwards). If an element has another language, that is reported.
+    pub(crate) language: String,
+}
+
+impl ReadNotes {
+    pub(crate) fn lose(&mut self, p: PackagePart) {
+        if !self.package.contains(&p) {
+            self.package.push(p);
+        }
+    }
 }
 
 /// One picture found in a chapter.
@@ -567,8 +591,7 @@ fn page_breaks(e: &BytesStart) -> (bool, bool) {
     let on = |side: &str| {
         let value = css_value(&style, &format!("break-{side}")).or_else(|| css_value(&style, &format!("page-break-{side}")));
         value.is_some_and(|v| {
-            let v = v.trim_end_matches("!important").trim().to_ascii_lowercase();
-            ["page", "always", "left", "right", "recto", "verso"].contains(&v.as_str())
+            is_page(&v.trim_end_matches("!important").trim().to_ascii_lowercase())
         })
     };
     (on("before") || attr(e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == BREAK)), on("after"))
@@ -650,7 +673,8 @@ fn toc_block(e: &BytesStart, ids: &mut IdGen, taken: &mut HashSet<BlockId>) -> B
 /// The parts of an EPUB that Lenpitsu does not write back.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum PackagePart {
-    /// Styling (CSS) and embedded fonts.
+    /// Settings of the look (CSS, and colors and positions written directly on elements), and fonts inside
+    /// the file.
     Style,
     /// Images such as the cover, audio and video.
     Media,
@@ -662,6 +686,15 @@ pub enum PackagePart {
     Chapters,
     /// Links between chapters.
     Links,
+    /// Pages and files that are not in the reading order.
+    Files,
+    /// Other versions (renditions), and the layout of fixed pages.
+    Rendition,
+    /// A table of contents that changes when it is made again from the headings.
+    Toc,
+    /// Detailed settings on elements (the language of a part, the first number of a list, descriptions,
+    /// `epub:type` and so on).
+    Details,
     /// Made by a newer Lenpitsu (it may contain things this version cannot read).
     Newer,
 }
@@ -790,6 +823,104 @@ struct NoteText {
     /// and so on).
     lossy: bool,
     used: bool,
+}
+
+/// Reports the settings written directly on an element that are not read.
+fn lost_attrs(e: &BytesStart, name: &str, in_table: bool, exact: bool, notes: &mut ReadNotes) {
+    let cell = matches!(name, "td" | "th");
+    for a in e.attributes().flatten().filter(|a| a.key.as_namespace_binding().is_none()) {
+        let key = a.key.local_name().as_ref().to_string();
+        let value = attr(e, &key).unwrap_or_default();
+        match key.as_str() {
+            "id" | "class" => {}
+            // The place where it is used is looked at instead
+            "prefix" | "version" if name == "html" => {}
+            "lang" => {
+                let l = value.trim();
+                if !l.is_empty() && !notes.language.is_empty() && !l.eq_ignore_ascii_case(&notes.language) {
+                    notes.lose(PackagePart::Details);
+                }
+            }
+            "href" if name == "a" => {}
+            "src" | "alt" | "width" if name == "img" => {}
+            "role" if name == "img" && matches!(value.as_str(), "presentation" | "none") => {}
+            "colspan" | "rowspan" if cell => {}
+            "style" => lost_styles(&value, name, in_table, exact, notes),
+            "align" | "valign" | "bgcolor" | "color" | "face" | "size" | "border" | "width" | "height" | "background" | "text" | "cellpadding"
+            | "cellspacing" | "rules" | "frame" | "hspace" | "vspace" => notes.lose(PackagePart::Style),
+            k if k.starts_with("on") => push_unique(&mut notes.skipped, "script"),
+            _ => notes.lose(PackagePart::Details),
+        }
+    }
+}
+
+/// Of the `style` of an element, only page breaks, the typeface and the width of pictures are read.
+fn lost_styles(style: &str, name: &str, in_table: bool, exact: bool, notes: &mut ReadNotes) {
+    for (k, v) in style.split(';').filter_map(|d| d.split_once(':')) {
+        let v = v.trim().trim_end_matches("!important").trim().to_ascii_lowercase();
+        let kept = match k.trim().to_ascii_lowercase().as_str() {
+            "break-before" | "break-after" | "page-break-before" | "page-break-after" => v == "auto" || (!in_table && is_page(&v)),
+            "font-family" => name == "span" && first_family(style).is_some(),
+            "width" => matches!(name, "img" | "figure") && (v == "auto" || Width::parse(&v).is_some()),
+            "float" => v == "none",
+            // Columns of numbers are aligned to the right again each time they are written
+            "text-align" => exact && matches!(name, "td" | "th") && v == "right",
+            "writing-mode" | "-epub-writing-mode" | "-webkit-writing-mode" => {
+                if v.starts_with("vertical") {
+                    notes.lose(PackagePart::Vertical);
+                }
+                v == "horizontal-tb"
+            }
+            _ => false,
+        };
+        if !kept {
+            notes.lose(PackagePart::Style);
+        }
+    }
+}
+
+/// The values that start a new page.
+fn is_page(v: &str) -> bool {
+    ["page", "always", "left", "right", "recto", "verso"].contains(&v)
+}
+
+/// The names of the entries in the table of contents of other software (`nav.xhtml` or `toc.ncx`). `None` if
+/// it also has other lists (pages or landmarks).
+pub(crate) fn toc_labels(xml: &str) -> Option<Vec<String>> {
+    let mut r = Reader::from_str(xml);
+    let mut out: Vec<String> = Vec::new();
+    // The depth inside the table of contents being read, and whether inside the element of a name
+    let (mut depth, mut inside) = (0usize, false);
+    let label = |n: &str| matches!(n, "a" | "span" | "text");
+    loop {
+        match r.read_event().ok()? {
+            Event::Eof => return Some(out),
+            Event::Start(e) => {
+                let n = local(&e);
+                match n.as_str() {
+                    "nav" if !has_type(&e, &["toc", "doc-toc"]) => return None,
+                    "pageList" | "navList" => return None,
+                    _ if depth > 0 => {
+                        depth += 1;
+                        if label(&n) && !inside {
+                            inside = true;
+                            out.push(String::new());
+                        }
+                    }
+                    "nav" | "navMap" => depth = 1,
+                    _ => {}
+                }
+            }
+            Event::End(e) if depth > 0 => {
+                depth -= 1;
+                inside &= !matches!(e.local_name().as_ref(), "a" | "text" | "li" | "navLabel");
+            }
+            Event::Text(t) if inside => out.last_mut()?.push_str(&t.xml10_content()),
+            Event::CData(t) if inside => out.last_mut()?.push_str(&t.into_inner()),
+            Event::GeneralRef(g) if inside => out.last_mut()?.push_str(&entity(g).0?),
+            _ => {}
+        }
+    }
 }
 
 /// Whether `epub:type` or `role` has any of `names`.
@@ -947,8 +1078,21 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
     let mut footnotes = note_texts(xhtml);
     let mut breaks: Vec<usize> = Vec::new();
     let mut after: Vec<bool> = Vec::new();
+    let mut end: Option<Event> = None;
     loop {
-        let ev = r.read_event().map_err(|e| pw_i18n::t!("export-xhtml-unreadable", error = e.to_string()))?;
+        let ev = match end.take() {
+            Some(e) => e,
+            None => r.read_event().map_err(|e| pw_i18n::t!("export-xhtml-unreadable", error = e.to_string()))?,
+        };
+        // An element without contents is divided into a start and an end, and read in the same way (line
+        // breaks and others that place a character are read below)
+        let ev = match ev {
+            Event::Empty(e) if !matches!(local(&e).as_str(), "br" | "hr" | "col" | "math" | "wbr") => {
+                end = Some(Event::End(e.to_end().into_owned()));
+                Event::Start(e)
+            }
+            ev => ev,
+        };
         match ev {
             Event::Eof => break,
             Event::Start(e) => {
@@ -966,9 +1110,18 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 }
                 if name == "body" {
                     in_body = true;
+                    lost_attrs(&e, &name, false, exact, notes);
                     continue;
                 }
                 if !in_body {
+                    match name.as_str() {
+                        "style" | "script" => push_unique(&mut notes.skipped, &name),
+                        "html" => lost_attrs(&e, &name, false, exact, notes),
+                        _ => {}
+                    }
+                    if name == "style" && ["vertical-rl", "vertical-lr"].iter().any(|v| xhtml.contains(v)) {
+                        notes.lose(PackagePart::Vertical);
+                    }
                     continue;
                 }
                 // The text of a footnote is read where its number is
@@ -991,6 +1144,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     continue;
                 }
+                let own_toc = name == "nav" && attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == TOC));
+                if name != "math" && !own_toc {
+                    lost_attrs(&e, &name, table.is_some(), exact, notes);
+                }
                 let page = if table.is_some() { (false, false) } else { page_breaks(&e) };
                 after.push(page.1);
                 match name.as_str() {
@@ -1009,7 +1166,8 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => {
                         finish(&mut cur, out, ids, &mut taken, exact);
                         let cell = table.as_ref().and_then(|t| t.cell.as_ref()).map(|c| c.0);
-                        if cell.is_some() && name != "p" {
+                        // A heading in a list becomes a heading outside the list
+                        if (cell.is_some() && name != "p") || (!lists.is_empty() && name.starts_with('h')) {
                             push_unique(&mut notes.flattened, &name);
                         }
                         let kind = match name.as_str() {
@@ -1029,6 +1187,10 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     "ul" | "ol" => {
                         finish(&mut cur, out, ids, &mut taken, exact);
+                        // Items go down to 9 levels
+                        if lists.len() > 8 {
+                            push_unique(&mut notes.flattened, &name);
+                        }
                         lists.push(name == "ol");
                     }
                     "table" if table.is_some() => {
@@ -1037,6 +1199,9 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     "table" => {
                         finish(&mut cur, out, ids, &mut taken, exact);
+                        if !lists.is_empty() {
+                            push_unique(&mut notes.flattened, "table");
+                        }
                         table = Some(TableRead::new(out));
                     }
                     "thead" | "tbody" | "tfoot" | "colgroup" | "caption" | "tr" if nested > 0 => {}
@@ -1050,7 +1215,14 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                                 push_unique(&mut notes.flattened, "caption");
                                 cur = Some(Building::new(attr(&e, "id"), None, BlockKind::Paragraph));
                             }
-                            _ => t.in_head = name == "thead",
+                            _ => {
+                                t.in_head = name == "thead";
+                                // A row that appears at the bottom even if it was written first. Put in the
+                                // order in which they were written
+                                if name == "tfoot" {
+                                    push_unique(&mut notes.flattened, "tfoot");
+                                }
+                            }
                         }
                     }
                     "td" | "th" if table.is_some() => {
@@ -1088,7 +1260,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     // The contents are made again from the headings, so they are not read. A second one, or
                     // one in a table or a list, cannot be held either
-                    "nav" if attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == TOC)) => {
+                    "nav" if own_toc => {
                         skip = 1;
                         if table.is_none() && lists.is_empty() && !out.iter().any(|b| b.kind().toc().is_some()) {
                             finish(&mut cur, out, ids, &mut taken, exact);
@@ -1096,15 +1268,28 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                             if page.0 {
                                 breaks.push(out.len() - 1);
                             }
+                        } else {
+                            push_unique(&mut notes.skipped, &name);
                         }
                     }
-                    "figure" | "svg" | "script" | "style" | "aside" => {
+                    "figure" | "svg" | "script" | "style" | "aside" | "hr" => {
                         push_unique(&mut notes.skipped, &name);
                         skip = 1;
                     }
                     _ => {
+                        if name == "br" && let Some(b) = &mut cur {
+                            b.push(' ');
+                        }
+                        // Text written directly before a box is not joined with the text in it
+                        if (is_container(&name) || is_block(&name)) && let Some(b) = cur.as_mut().filter(|b| b.open.is_empty() && !b.text.trim().is_empty()) {
+                            if matches!(b.kind, BlockKind::Paragraph | BlockKind::Cell(_)) {
+                                finish(&mut cur, out, ids, &mut taken, exact);
+                            } else {
+                                push_text(b, "\n");
+                            }
+                        }
                         // Marks written directly in a cell
-                        if cur.is_none() && !is_container(&name) {
+                        if cur.is_none() && !is_container(&name) && !is_block(&name) {
                             cur = cell_paragraph(&mut table);
                         }
                         if let Some(b) = &mut cur {
@@ -1172,8 +1357,17 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                                 }
                             }
                             None => {
-                                if let Some(b) = &mut cur {
-                                    b.reading(c.text.trim());
+                                let rt = c.text.trim();
+                                match &mut cur {
+                                    // A reading without base characters becomes characters of the text
+                                    Some(b) => {
+                                        if !b.reading(rt) {
+                                            b.push_str(rt);
+                                            push_unique(&mut notes.flattened, "rt");
+                                        }
+                                    }
+                                    None if !rt.is_empty() => push_unique(&mut notes.skipped, "rt"),
+                                    None => {}
                                 }
                             }
                         }
@@ -1184,7 +1378,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 match name.as_str() {
                     // The end of a paragraph in an item does not close the item
                     "p" if cur.as_ref().is_some_and(|b| matches!(b.kind, BlockKind::ListItem { .. })) => {}
-                    n if is_container(n) && cur.as_ref().is_some_and(|b| b.open.is_empty()) => finish(&mut cur, out, ids, &mut taken, exact),
+                    n if (is_container(n) || is_block(n)) && cur.as_ref().is_some_and(|b| b.open.is_empty()) => finish(&mut cur, out, ids, &mut taken, exact),
                     "figure" | "figcaption" if table.is_none() => {
                         finish(&mut cur, out, ids, &mut taken, exact);
                         if name == "figure" {
@@ -1273,44 +1467,23 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
             }
             Event::Empty(e) => {
                 let name = local(&e);
-                if skip == 0 && matches!(name.as_str(), "td" | "th") && nested == 0 && let Some(t) = &mut table {
-                    let c = t.place(name == "th" || t.in_head, 1, 1);
-                    t.cell = Some((c, attr(&e, "id"), attr(&e, "class"), out.len()));
-                    cur = cell_paragraph(&mut table);
-                    finish(&mut cur, out, ids, &mut taken, exact);
-                    if let Some(t) = &mut table {
-                        t.cell = None;
-                    }
-                }
-                if skip == 0 && name == "tr" && nested == 0 && let Some(t) = &mut table {
-                    t.next_row();
-                }
-                if skip == 0 && in_body && name == "nav" && cur.is_none() && table.is_none() && lists.is_empty()
-                    && attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == TOC))
-                    && !out.iter().any(|b| b.kind().toc().is_some())
-                {
-                    if page_breaks(&e).0 {
-                        breaks.push(out.len());
-                    }
-                    out.push(toc_block(&e, ids, &mut taken));
-                    continue;
-                }
-                if skip == 0 && in_body && name == "img" {
-                    let in_table = table.is_some();
-                    picture(&e, &mut figure, &mut cur, in_table, out, ids, &mut taken, notes);
+                if skip == 0 && in_body && name != "math" {
+                    lost_attrs(&e, &name, table.is_some(), exact, notes);
                 }
                 // Do not read column widths (columns are always equal)
                 if skip == 0 && name == "col" && (attr(&e, "width").is_some() || attr(&e, "style").is_some()) {
                     push_unique(&mut notes.flattened, "col");
                 }
-                if skip == 0 && name == "br" && let Some(b) = &mut cur {
-                    b.push(' ');
-                    push_unique(&mut notes.flattened, "br");
+                if skip == 0 && in_body && matches!(name.as_str(), "br" | "wbr") {
+                    if name == "br" && let Some(b) = &mut cur {
+                        b.push(' ');
+                    }
+                    push_unique(&mut notes.flattened, &name);
                 }
                 if skip == 0 && in_body && table.is_none() && cur.is_none() && page_breaks(&e) != (false, false) {
                     breaks.push(out.len());
                 }
-                if skip == 0 && in_body && matches!(name.as_str(), "math" | "hr" | "svg") {
+                if skip == 0 && in_body && matches!(name.as_str(), "math" | "hr") {
                     push_unique(&mut notes.skipped, &name);
                 }
             }
@@ -1327,13 +1500,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 let in_cell = table.as_ref().is_some_and(|t| t.cell.as_ref().is_some_and(|c| c.3 == out.len()));
                 let kept = exact && in_cell && !content.is_empty() && !content.contains(['\n', '\r']);
                 if in_body && cur.is_none() && (kept || !content.trim().is_empty()) {
-                    cur = cell_paragraph(&mut table);
-                    // Text written directly outside paragraphs and the like becomes a paragraph (within the
-                    // frame of a list or table there is nowhere to put it)
-                    if cur.is_none() && table.is_none() {
-                        push_unique(&mut notes.flattened, "text");
-                        cur = Some(Building::new(None, None, BlockKind::Paragraph));
-                    }
+                    loose_text(&mut cur, &mut table, notes);
                 }
                 if let Some(b) = &mut cur {
                     push_text(b, &t.xml10_content());
@@ -1356,16 +1523,35 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     continue;
                 }
+                // Spaces between paragraphs (such as &nbsp;) do not become a paragraph
                 if in_body && cur.is_none() {
-                    cur = cell_paragraph(&mut table);
+                    if table.as_ref().is_some_and(|t| t.cell.is_some()) {
+                        cur = cell_paragraph(&mut table);
+                    } else if !value.trim().is_empty() {
+                        loose_text(&mut cur, &mut table, notes);
+                    }
                 }
                 if let Some(b) = &mut cur {
                     b.push_str(&value);
+                } else if in_body && !value.trim().is_empty() {
+                    push_unique(&mut notes.skipped, "text");
                 }
             }
             Event::CData(t) => {
-                if skip == 0 && let Some(b) = &mut cur {
-                    push_text(b, &t.into_inner());
+                let content = t.into_inner();
+                if skip > 0 {
+                    if let Some(c) = capture.as_mut().filter(|c| c.at.is_some()) {
+                        c.text.push_str(&content);
+                    }
+                    continue;
+                }
+                if in_body && cur.is_none() && !content.trim().is_empty() {
+                    loose_text(&mut cur, &mut table, notes);
+                }
+                if let Some(b) = &mut cur {
+                    push_text(b, &content);
+                } else if in_body && !content.trim().is_empty() {
+                    push_unique(&mut notes.skipped, "text");
                 }
             }
             _ => {}
@@ -1455,14 +1641,17 @@ impl Building {
         }
     }
 
-    /// A furigana reading. Applies to the preceding base characters without a reading yet.
-    fn reading(&mut self, rt: &str) {
+    /// A furigana reading. Applies to the preceding base characters without a reading yet. False if there are
+    /// no base characters to apply it to.
+    fn reading(&mut self, rt: &str) -> bool {
         let end = text::grapheme_len(&self.text);
-        let Some(base) = self.rb.pop_front().or_else(|| self.ruby.map(|s| s..end)) else { return };
+        let Some(base) = self.rb.pop_front().or_else(|| self.ruby.map(|s| s..end)) else { return rt.is_empty() };
         self.ruby = Some(base.end);
-        if !rt.is_empty() && base.end > base.start {
-            self.marks.push(pw_model::ruby_mark(&self.marks, base, rt));
+        if rt.is_empty() || base.end <= base.start {
+            return rt.is_empty();
         }
+        self.marks.push(pw_model::ruby_mark(&self.marks, base, rt));
+        true
     }
 }
 
@@ -1473,9 +1662,24 @@ fn cell_paragraph(table: &mut Option<TableRead>) -> Option<Building> {
     Some(Building::new(id.take(), class.take(), BlockKind::Cell(*cell)))
 }
 
+/// Starts a paragraph for text written directly outside paragraphs and the like (in a table, there is no
+/// place for it outside the cells).
+fn loose_text(cur: &mut Option<Building>, table: &mut Option<TableRead>, notes: &mut ReadNotes) {
+    *cur = cell_paragraph(table);
+    if cur.is_none() && table.is_none() {
+        push_unique(&mut notes.flattened, "text");
+        *cur = Some(Building::new(None, None, BlockKind::Paragraph));
+    }
+}
+
 /// Elements that only contain paragraphs and the like.
 fn is_container(name: &str) -> bool {
     matches!(name, "section" | "div" | "article" | "main" | "header" | "footer" | "nav")
+}
+
+/// Elements that have no form to be placed in, but become a paragraph apart from the text around them.
+fn is_block(name: &str) -> bool {
+    matches!(name, "dl" | "dt" | "dd" | "blockquote" | "pre" | "address" | "details" | "summary" | "fieldset" | "legend" | "center" | "form" | "hgroup" | "menu")
 }
 
 fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, taken: &mut HashSet<BlockId>, exact: bool) {

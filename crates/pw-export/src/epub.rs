@@ -26,9 +26,18 @@ use crate::flow::{self, ReadNotes};
 
 /// The version of the format of the files this app saves.
 ///
-/// Raise it when adding something that earlier versions would drop when reading (new kinds of paragraphs,
-/// marks and so on). A file with a larger number is confirmed before it is overwritten.
-pub const FORMAT_VERSION: u32 = 1;
+/// Raise it when adding something that is lost when an earlier version reads it (a new kind of paragraph, a
+/// mark, and so on). A file with a larger number is confirmed before it is saved over.
+///
+/// - 1: the first form
+/// - 2: the table of contents and the look (added in 2026.12.31.01, but the number stayed 1)
+pub const FORMAT_VERSION: u32 = 2;
+
+/// The number needed to read the document. A document that uses nothing new is written with the smaller
+/// number, so that no message appears in earlier versions.
+fn format_for(doc: &Document) -> u32 {
+    if doc.toc().is_some() || doc.look.is_some() { 2 } else { 1 }
+}
 const FLOW_OPF: &str = "flow/package.xml";
 /// The name used when there is only the reflowable version. Kindle can convert neither a zip with two `.opf`
 /// files nor one with none.
@@ -44,6 +53,10 @@ pub struct AppManifest {
     pub app_version: String,
     /// SHA-256 of the XHTML and CSS of the reflowable version, concatenated in order.
     pub flow_hash: String,
+    /// The digest of the CSS of the reflowable version (to tell whether other software changed it; empty for
+    /// old files without the record).
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub css_hash: String,
     /// The flow_hash when the author's layout version was made (empty if there is no such version).
     #[serde(default)]
     pub layout_built_from: String,
@@ -612,7 +625,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         .unwrap_or_default();
 
     let manifest = AppManifest {
-        format_version: FORMAT_VERSION,
+        format_version: format_for(doc),
         app_version: opts.app_version.clone(),
         layout_built_from: if layout_rootfile.is_some() { flow_hash.clone() } else { String::new() },
         layout_fonts: match (layout_rootfile.is_some(), fonts.is_empty()) {
@@ -623,6 +636,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         embedded_fonts: font_records(doc, &fonts),
         layout_engine,
         flow_hash,
+        css_hash: css_hash(css.as_bytes()),
         ai_policy: opts.ai_policy.clone(),
         reflow_only: opts.reflow_only,
         layout_failed: cache.failed,
@@ -669,6 +683,16 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     Ok(w.finish(&container, Some(&meta)).map_err(|e| e.to_string())?.into_inner())
 }
 
+fn css_hash(css: &[u8]) -> String {
+    Sha256::digest(css).iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// Whether it is an EPUB written by Lenpitsu that this version can read (the contents are not looked at).
+pub fn is_ours(bytes: &[u8]) -> bool {
+    let json = EpubReader::new(Cursor::new(bytes)).ok().and_then(|mut r| r.read_string(MANIFEST).ok());
+    json.map(|s| read_manifest(&s)).is_some_and(|(m, whole)| whole && m.format_version <= FORMAT_VERSION)
+}
+
 /// Reads an EPUB.
 pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     let mut r = EpubReader::new(Cursor::new(bytes)).map_err(|e| pw_i18n::t!("export-not-epub", error = e.to_string()))?;
@@ -680,7 +704,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .or(renditions.first())
         .cloned()
         .ok_or_else(|| pw_i18n::tr("export-no-rendition"))?;
-    let mut notes = ReadNotes::default();
+    let mut notes = ReadNotes { language: if pkg.language.is_empty() { "ja".into() } else { pkg.language.clone() }, ..ReadNotes::default() };
     let manifest: Option<AppManifest> = r.read_string(MANIFEST).ok().map(|s| {
         let (m, whole) = read_manifest(&s);
         notes.settings_lost = !whole;
@@ -727,9 +751,20 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         }
     }
     // Even with a record by Lenpitsu, other software may have added something
-    notes.package = lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty(), manifest.as_ref());
+    for p in lost_parts(&mut r, root.full_path.as_str(), &pkg, &blocks, !media.is_empty(), manifest.as_ref()) {
+        notes.lose(p);
+    }
+    // The author layout version of Lenpitsu is made again when saving
+    let other = |rf: &Rootfile| rf.full_path != root.full_path && !(manifest.is_some() && rf.full_path == LAYOUT_OPF);
+    if renditions.iter().any(|(rf, _)| other(rf)) || is_fixed(&root, &pkg) {
+        notes.lose(PackagePart::Rendition);
+    }
+    if has_loose_files(&mut r, &renditions) {
+        notes.lose(PackagePart::Files);
+    }
+    notes.language.clear();
     if manifest.as_ref().is_some_and(|m| m.format_version > FORMAT_VERSION) {
-        notes.package.push(PackagePart::Newer);
+        notes.lose(PackagePart::Newer);
     }
     let has_fixed = renditions.iter().any(|(rf, p)| is_fixed(rf, p));
     let mut layout = inherit_layout(&mut r, &renditions, manifest.as_ref());
@@ -737,6 +772,9 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
     layout.carried = read_fonts(&mut r, &fonts);
     let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
     doc.meta.title = pkg.title.clone();
+    if manifest.is_none() && toc_changes(&mut r, &root.full_path, &pkg, &doc) {
+        notes.lose(PackagePart::Toc);
+    }
     // There is one author box, so join them if there are several
     doc.meta.author = pkg.creators.join("、");
     doc.meta.language = pkg.language.clone();
@@ -789,6 +827,28 @@ fn read_manifest(s: &str) -> (AppManifest, bool) {
     (serde_json::from_value(rest.into()).unwrap_or_default(), false)
 }
 
+/// Whether there are files that are in no list of any version.
+fn has_loose_files(r: &mut EpubReader<Cursor<&[u8]>>, renditions: &[(Rootfile, Package)]) -> bool {
+    let mut known: std::collections::HashSet<String> = ["mimetype", "META-INF/container.xml", "META-INF/metadata.xml", MANIFEST].map(String::from).into();
+    for (rf, p) in renditions {
+        known.insert(rf.full_path.clone());
+        known.extend(p.manifest.iter().map(|i| resolve_href(&rf.full_path, &i.href)));
+    }
+    r.file_names().iter().any(|n| !n.ends_with('/') && !known.contains(n))
+}
+
+/// Whether the table of contents changes when it is made again from the headings.
+fn toc_changes(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, doc: &Document) -> bool {
+    let nav = pkg.manifest.iter().find(|i| i.properties.as_deref().is_some_and(|p| p.split_whitespace().any(|p| p == "nav")));
+    let Some(item) = nav.or_else(|| pkg.manifest.iter().find(|i| i.media_type == NCX)) else { return false };
+    let Ok(xml) = r.read_string(&resolve_href(opf, &item.href)) else { return true };
+    let plain = |s: &String| s.split_whitespace().collect::<Vec<_>>().join(" ");
+    let made = flow::labels(doc, &pkg.title);
+    flow::toc_labels(&xml).is_none_or(|l| !l.iter().map(plain).eq(made.iter().map(plain)))
+}
+
+const NCX: &str = "application/x-dtbncx+xml";
+
 /// The parts of an EPUB made by other software that would be lost when Lenpitsu saves it again.
 fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, blocks: &[pw_model::Block], media: bool, ours: Option<&AppManifest>) -> Vec<PackagePart> {
     let mut out = Vec::new();
@@ -802,10 +862,15 @@ fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, block
     if !css.is_empty() || pkg.manifest.iter().filter(added).any(|i| i.media_type.contains("font") || i.media_type.contains("opentype")) {
         out.push(PackagePart::Style);
     }
-    if media {
+    if ours.is_some_and(|m| !m.css_hash.is_empty() && r.read_file("flow/css/theme.css").is_ok_and(|c| css_hash(&c) != m.css_hash)) {
+        out.push(PackagePart::Style);
+    }
+    let property = |i: &Item, name: &str| i.properties.as_deref().is_some_and(|p| p.split_whitespace().any(|p| p == name));
+    if media || pkg.manifest.iter().any(|i| property(i, "cover-image")) {
         out.push(PackagePart::Media);
     }
-    if !pkg.other_metadata.is_empty() {
+    // Authors are joined into one. Settings of `rendition:layout` other than these are not written back
+    if pkg.other_metadata.iter().any(|n| n != "guide") || pkg.creators.len() > 1 || pkg.meta.iter().any(|m| m.property != "rendition:layout") {
         out.push(PackagePart::Metadata);
     }
     let mut vertical = ours.is_none() && pkg.page_progression_direction.as_deref() == Some("rtl");
@@ -815,6 +880,25 @@ fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, block
     }
     if vertical {
         out.push(PackagePart::Vertical);
+    }
+    // Pages that are not in the reading order, and files that nothing refers to
+    let licenses: Vec<&str> = ours.iter().flat_map(|m| &m.embedded_fonts).filter_map(|f| f.license.as_deref()).collect();
+    let read = |i: &Item| {
+        let t = i.media_type.as_str();
+        // The license text of a font that Lenpitsu put in
+        if licenses.contains(&resolve_href(opf, &i.href).as_str()) {
+            return true;
+        }
+        property(i, "nav") || t == NCX || t == "text/css" || ["font", "opentype", "image/", "audio/", "video/"].iter().any(|k| t.contains(k))
+    };
+    if pkg.manifest.iter().any(|i| !read(i) && !pkg.spine.iter().any(|s| s.idref == i.id)) {
+        out.push(PackagePart::Files);
+    }
+    if pkg.other_metadata.iter().any(|n| n == "guide") {
+        out.push(PackagePart::Toc);
+    }
+    if pkg.spine.iter().any(|s| !s.linear || s.properties.is_some()) {
+        out.push(PackagePart::Details);
     }
     if pkg.spine.iter().filter_map(|i| pkg.item(&i.idref)).any(|i| !i.media_type.contains("xhtml")) {
         out.push(PackagePart::Chapters);
@@ -1066,11 +1150,14 @@ mod tests {
         let mut d = doc();
         d.fonts.body = Some(family.into());
         d.embed_fonts = vec![family.into()];
-        let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: None };
+        let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: Some(("old.txt".into(), b"OFL".to_vec())) };
         let mut cache = LayoutCache { carried: vec![font.clone()], ..LayoutCache::default() };
         let both = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        // License texts were put in by Lenpitsu too
+        assert_eq!(load(&both).unwrap().notes.package, []);
         let mut r = EpubReader::new(Cursor::new(both)).unwrap();
         let files: Vec<String> = r.file_names().into_iter().filter(|n| n.starts_with("shared/fonts/")).collect();
+        let files: Vec<String> = files.into_iter().filter(|n| n.ends_with(".ttf")).collect();
         assert_eq!(files.len(), 1, "{files:?}");
         assert_eq!(r.read_file(&files[0]).unwrap(), font.data);
         let css = |r: &mut EpubReader<Cursor<Vec<u8>>>, f: &str| String::from_utf8(r.read_file(f).unwrap()).unwrap();
@@ -1096,6 +1183,9 @@ mod tests {
             })
         });
         assert_eq!(load(&more).unwrap().notes.package, [PackagePart::Style]);
+        // When the CSS written by Lenpitsu was changed
+        let edited = rewrite(&bytes, |n, s| Some(if n == "flow/css/theme.css" { format!("{s}p {{ color: red; }}") } else { s }));
+        assert_eq!(load(&edited).unwrap().notes.package, [PackagePart::Style]);
     }
 
     /// Even if part of the record by Lenpitsu cannot be read, the readable part is used, and the failure is
