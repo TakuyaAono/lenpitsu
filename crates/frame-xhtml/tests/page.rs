@@ -14,6 +14,7 @@ fn text(x: f64, s: &str, width: f64, ls: f64) -> Item {
         text: s.into(),
         letter_spacing: ls,
         width,
+        line: None,
     })
 }
 
@@ -90,6 +91,7 @@ fn generic_family_is_written_as_fallback() {
             text: "a".into(),
             letter_spacing: 0.0,
             width: 0.0,
+            line: None,
         })],
         src_ids: vec![],
     };
@@ -108,7 +110,7 @@ fn synthetic_styles_and_links() {
         width: 100.0,
         height: 100.0,
         items: vec![
-            Item::Text(Text { x: 0.0, baseline: 20.0, size: 10.0, font: f, color: "#000".into(), text: "字".into(), letter_spacing: 0.0, width: 10.0 }),
+            Item::Text(Text { x: 0.0, baseline: 20.0, size: 10.0, font: f, color: "#000".into(), text: "字".into(), letter_spacing: 0.0, width: 10.0, line: None }),
             Item::Link(frame_xhtml::Link { x: 0.0, y: 10.0, width: 10.0, height: 12.0, href: "https://example.com/?a=1&b=2".into(), label: None }),
         ],
         src_ids: vec![],
@@ -116,4 +118,48 @@ fn synthetic_styles_and_links() {
     let x = page_xhtml(&page, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
     assert!(x.contains("font-weight:700;font-style:italic;font-synthesis:weight style;"), "{x}");
     assert!(x.contains("<a class=\"l\" href=\"https://example.com/?a=1&amp;b=2\""), "{x}");
+}
+
+/// Text placed directly remains even if every character has letter spacing (lines with only spans looked
+/// shifted down on Kindle).
+#[test]
+fn the_common_spacing_is_on_the_line_itself() {
+    let render = |items| page_xhtml(&Page { width: 200.0, height: 300.0, items, src_ids: vec![] }, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
+    let x = render(vec![text(10.0, "あいう", 31.5, 0.5)]);
+    assert!(x.contains("letter-spacing:0.5px;color") && x.contains("</span>あいう</div>"), "{x}");
+    // Only characters with a different letter spacing become spans. 0 is written too
+    let x = render(vec![text(10.0, "あいう", 31.5, 0.5), text(41.5, "え", 10.0, 0.0)]);
+    assert!(x.contains("</span>あいう<span style=\"letter-spacing:0px\">え</span></div>"), "{x}");
+}
+
+/// A paragraph becomes one element, and the text inside a line flows continuously even if the fonts differ.
+/// Line spacing and indents stay as set.
+#[test]
+fn a_paragraph_is_one_block_with_fixed_lines() {
+    let t = |index, x, up: f64, s: &str, family: &str| {
+        let baseline = 100.0 + 20.0 * index as f64;
+        Item::Text(Text {
+            x,
+            baseline: baseline - up,
+            size: 10.0,
+            font: FontRef { family: family.into(), ..font() },
+            color: "#000000".into(),
+            text: s.into(),
+            letter_spacing: 0.0,
+            width: 10.0 * s.chars().count() as f64,
+            line: Some(Line { para: 0, index, baseline, part: usize::from(s == "お") }),
+        })
+    };
+    let ruby = text(20.0, "る", 5.0, 0.0);
+    // Line 1: "あいう" + "ab" in another font. Line 2: "え" + superscript "2" + (after a formula) "お"
+    let items = vec![t(0, 20.0, 0.0, "あいう", "f"), ruby, t(0, 52.0, 0.0, "ab", "g"), t(1, 10.0, 0.0, "え", "f"), t(1, 20.0, 3.0, "2", "f"), t(1, 32.0, 0.0, "お", "f")];
+    let x = page_xhtml(&Page { width: 200.0, height: 300.0, items, src_ids: vec![] }, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });
+    let b = "<span class=\"b\" style=\"height:20px\"></span>";
+    let want = format!(
+        "<p class=\"t\" style=\"left:20px;top:80px;font-size:10px;font-family:&apos;f&apos;;color:#000000\">\
+         <span class=\"n\" style=\"height:20px\">{b}あい<span style=\"letter-spacing:2px\">う</span><span style=\"font-family:&apos;g&apos;\">ab</span></span>\
+         <span class=\"n\" style=\"margin-left:-10px\">{b}え<span style=\"vertical-align:3px\">2</span>\
+         <span class=\"a\" style=\"left:12px;top:20px\">{b}お</span></span></p>\n<div class=\"t\""
+    );
+    assert!(x.contains(&want), "{x}\n{want}");
 }

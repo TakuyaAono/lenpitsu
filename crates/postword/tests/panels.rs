@@ -108,6 +108,20 @@ fn outline_width_follows_the_headings() {
     assert_eq!(edge(&h).x, long);
 }
 
+/// A heading with only spaces also appears in the list, as "(Empty heading)" (not as a blank row that cannot
+/// be pressed).
+#[test]
+fn blank_headings_are_named_in_the_outline() {
+    for text in ["", " ", "\u{3000}"] {
+        let kind = pw_model::BlockKind::Heading(1);
+        let mut ids = pw_model::IdGen::new();
+        let id = ids.next(kind, |_| false);
+        let b = pw_model::Block::new(id, pw_model::BlockAttrs::new(kind), text);
+        let h = harness(App::new(pw_model::Document::from_blocks(vec![b], ids).unwrap(), None), 1280.0);
+        assert!(h.query_by_label(&pw_i18n::tr("outline-empty-heading")).is_some(), "{text:?}");
+    }
+}
+
 /// Even with many headings, the list can be scrolled to press the lower ones.
 #[test]
 fn a_long_outline_scrolls() {

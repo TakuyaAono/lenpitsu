@@ -272,17 +272,19 @@ fn large_print_shows_while_writing() {
     assert_eq!(high(&h), first);
 }
 
+/// A long document with paragraphs of various lengths.
+fn long() -> Document {
+    let mut m = Document::with_id_gen(IdGen::fixed(1));
+    let blocks = (0..600)
+        .map(|i| if i % 20 == 0 { m.new_block(BlockAttrs::new(BlockKind::Heading(1)), &format!("見出し{i}")) } else { m.new_block(BlockAttrs::new(BlockKind::Paragraph), &"長い文です。".repeat(i % 40)) })
+        .collect();
+    Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+}
+
 /// In a long document, both choosing "Large print" and going back stay at the place in view (the line of the
 /// cursor if it is visible, otherwise the paragraph at the upper edge).
 #[test]
 fn the_place_is_kept_when_the_size_changes() {
-    let long = || {
-        let mut m = Document::with_id_gen(IdGen::fixed(1));
-        let blocks = (0..600)
-            .map(|i| if i % 20 == 0 { m.new_block(BlockAttrs::new(BlockKind::Heading(1)), &format!("見出し{i}")) } else { m.new_block(BlockAttrs::new(BlockKind::Paragraph), &"長い文です。".repeat(i % 40)) })
-            .collect();
-        Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
-    };
     for caret_seen in [true, false] {
         let mut h = harness(long(), "ja", (1280.0, 800.0));
         let d = now(&h).clone();
@@ -343,4 +345,31 @@ fn the_style_panel_is_wide_enough() {
         run(&mut h, ids::EDIT_STYLES);
     }
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// The place in view stays when the panel on the right opens in a narrow window and lines get shorter, when
+/// it closes, and when the zoom changes.
+#[test]
+fn the_place_is_kept_when_the_lines_are_refitted() {
+    for caret_seen in [true, false] {
+        let mut h = harness(long(), "ja", (900.0, 700.0));
+        let d = now(&h).clone();
+        let id = d.blocks()[400].id.clone();
+        let c = h.state_mut().canvas_mut();
+        if caret_seen {
+            c.set_selection(&d, Selection::caret(Position::new(id.clone(), 0)));
+        }
+        c.reveal(pw_canvas::Reveal::Top(Position::new(id.clone(), 0)));
+        h.run_steps(8);
+        let y = |h: &Harness<'_, App>| h.state().canvas().range_rect(now(h), &id, 0..1).unwrap();
+        let first = y(&h);
+        for open in [true, false] {
+            run(&mut h, ids::EDIT_STYLES);
+            h.run_steps(8);
+            assert!((y(&h).top() - first.top()).abs() < 30.0, "{caret_seen} {open} {first:?} {:?}", y(&h));
+        }
+        h.state_mut().canvas_mut().set_zoom(1.5);
+        h.run_steps(8);
+        assert!((y(&h).top() - first.top()).abs() < 40.0, "{caret_seen} 倍率 {first:?} {:?}", y(&h));
+    }
 }

@@ -26,8 +26,8 @@ use crate::typeset::Typeset;
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+cut",
-        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2+notes",
+        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+cut+para",
+        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2+notes+para",
     }
 }
 
@@ -529,6 +529,7 @@ fn place_formula(f: &Formula, math_font: usize, o: &yk::PlacedObject, out: &mut 
                 hscale: 1.0,
                 bold: false,
                 italic: false,
+                line: None,
                 glyphs: vec![pw_page::Glyph { id, x: o.x + x, text: ch.map(String::from).unwrap_or_default() }],
             }),
             suushiki::MathItem::Rule { x, y, w, h } => {
@@ -550,7 +551,7 @@ fn is_external(url: &str) -> bool {
 
 /// Puts laid-out glyphs into the form placed on the page. Also makes the ranges of underlines, strikethroughs
 /// and links.
-fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], out: &mut Vec<pw_page::Item>) {
+fn place_runs(runs: Vec<yk::GlyphRun>, lines: &[yk::LineAt], decos: &[Deco], fonts: &[pw_page::Font], out: &mut Vec<pw_page::Item>) {
     let deco = |r: &yk::GlyphRun| r.tag.checked_sub(1).and_then(|i| decos.get(i as usize));
     for (i, r) in runs.iter().enumerate() {
         let Some(d) = deco(r) else { continue };
@@ -585,7 +586,8 @@ fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], 
             out.push(pw_page::Item::Link { x: x1, y: base - d.size * 0.88, w: x2 - x1, h: d.size * 1.1, url: url.clone() });
         }
     }
-    for r in runs {
+    for (i, r) in runs.into_iter().enumerate() {
+        let line = lines.iter().enumerate().find(|(_, l)| l.runs.contains(&i));
         let d = deco(&r).cloned().unwrap_or_default();
         out.push(pw_page::Item::Glyphs(pw_page::GlyphRun {
             font: r.font,
@@ -596,6 +598,11 @@ fn place_runs(runs: Vec<yk::GlyphRun>, decos: &[Deco], fonts: &[pw_page::Font], 
             // Do not embolden faces that are already bold, as in headings
             bold: d.bold && fonts[r.font].weight < 600,
             italic: d.italic,
+            // Ruby does not flow in the line
+            line: line.filter(|l| (r.baseline + r.shift - l.1.baseline).abs() < 0.01).map(|(index, l)| {
+                let x = r.glyphs.first().map_or(0.0, |g| g.x);
+                pw_page::LineAt { para: l.para, index, baseline: l.baseline, part: l.objects.iter().filter(|o| **o <= x).count() }
+            }),
             glyphs: r.glyphs.into_iter().map(|g| pw_page::Glyph { id: g.id, x: g.x, text: g.text }).collect(),
         }));
     }
@@ -864,7 +871,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         if let Some((x, y, w)) = p.note_rule {
             pg.items.push(pw_page::Item::Line { x1: x, y1: y, x2: x + w, y2: y, width: 0.5, color: pw_page::Color::BLACK });
         }
-        place_runs(p.runs, &decos, &out.fonts, &mut pg.items);
+        place_runs(p.runs, &p.lines, &decos, &out.fonts, &mut pg.items);
         for o in &p.objects {
             match &objects[o.tag] {
                 Object::Formula(m) => place_formula(m, math_font.unwrap_or(0), o, &mut pg.items),
@@ -881,7 +888,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             let x = (spec.width - l.width) / 2.0;
             // Keep it on the paper even when the bottom margin is small
             let y = (spec.height - spec.margin_bottom + 14.0).min(spec.height - 14.0);
-            place_runs(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs, &decos, &out.fonts, &mut pg.items);
+            place_runs(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs, &[], &decos, &out.fonts, &mut pg.items);
         }
         numbers.add(i, rows, &pg);
         i += 1;
@@ -895,7 +902,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                     let np = yk::Paragraph { id: None, text: n.to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
                     let l = yk::layout_paragraph(&set, &np, f32::MAX / 4.0, &opts).remove(0);
                     let mut items = Vec::new();
-                    place_runs(yk::place_line(&set, &l, &style, &opts, right - l.width, y, false).runs, &[], &out.fonts, &mut items);
+                    place_runs(yk::place_line(&set, &l, &style, &opts, right - l.width, y, false).runs, &[], &[], &out.fonts, &mut items);
                     if level == 1 && thick.bold {
                         for i in &mut items {
                             if let pw_page::Item::Glyphs(g) = i {
@@ -1127,7 +1134,7 @@ fn hole_text(set: &yk::FontSet, hole: &[yk::Paragraph], at: (f32, f32, f32, f32)
     let mut y = at.1 + (at.3 - lines.len() as f32 * style.line_height) / 2.0;
     let mut items = Vec::new();
     for l in &lines {
-        place_runs(yk::place_line(set, l, style, opts, at.0 + (at.2 - l.width) / 2.0, y, false).runs, &[], fonts, &mut items);
+        place_runs(yk::place_line(set, l, style, opts, at.0 + (at.2 - l.width) / 2.0, y, false).runs, &[], &[], fonts, &mut items);
         y += style.line_height;
     }
     items.into_iter().filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None }).collect()

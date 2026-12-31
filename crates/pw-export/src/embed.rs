@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pw_model::{BlockKind, Document, MarkKind};
+use pw_model::{Document, MarkKind};
 use pw_page::Embedding;
 
 use crate::fonts::{FontBook, Loaded};
@@ -68,31 +68,30 @@ fn used_chars(doc: &Document, book: &FontBook) -> BTreeMap<String, BTreeSet<char
         v
     };
     let t = Typeset::of_doc(doc);
-    let body = families(book.body(t, &doc.fonts, 400), &doc.fonts.body);
-    let heading = families(book.heading_of(t, doc, 700), &doc.fonts.heading);
+    // In table header rows, the table of contents and so on, body characters appear in the heading font and
+    // heading characters in the body font, so both basic fonts get all the characters
+    let mut base = families(book.body(t, &doc.fonts, 400), &doc.fonts.body);
+    base.extend(families(book.heading_of(t, doc, 700), &doc.fonts.heading));
+    base.sort();
+    base.dedup();
     let mut add = |names: &[String], chars: &mut dyn Iterator<Item = char>| {
         let chars: Vec<char> = chars.collect();
         for n in names {
             out.entry(n.clone()).or_default().extend(chars.iter().copied());
         }
     };
-    // Page numbers, list bullets and numbers, and indents
-    let extra = "0123456789.・•◦‣○●■-—()（） \u{3000}";
-    add(&body, &mut extra.chars());
-    add(&heading, &mut extra.chars());
+    // Page numbers, list bullets and numbers, indents, and the title of the table of contents
+    add(&base, &mut "0123456789.・•◦‣○●■-—()（） \u{3000}".chars());
+    add(&base, &mut doc.toc_title().chars());
     for b in doc.blocks() {
-        let base = if matches!(b.kind(), BlockKind::Heading(_)) { &heading } else { &body };
-        // If the specified font lacks a character, it appears in the base font, so include all characters in
-        // the base font
-        add(base, &mut b.text().chars());
+        add(&base, &mut b.text().chars());
         for m in b.marks().iter() {
             match &m.kind {
                 MarkKind::Font(f) => {
                     let text = pw_model::text::slice(b.text(), m.range.clone()).unwrap_or_default();
                     add(&[canonical(book, f)], &mut text.chars());
                 }
-                MarkKind::Ruby { text, .. } => add(base, &mut text.chars()),
-                MarkKind::Footnote(text) => add(&body, &mut text.chars()),
+                MarkKind::Ruby { text, .. } | MarkKind::Footnote(text) => add(&base, &mut text.chars()),
                 _ => {}
             }
         }

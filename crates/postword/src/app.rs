@@ -751,7 +751,7 @@ impl App {
                                     ui.add_space(indent);
                                     let empty = t!("outline-empty-heading");
                                     let label = b.label();
-                                    let t = if label.is_empty() { empty.as_str() } else { label.as_ref() };
+                                    let t = if label.trim().is_empty() { empty.as_str() } else { label.as_ref() };
                                     let size = if l == 1 { 13.5 } else { 12.5 };
                                     let back = ui.painter().add(egui::Shape::Noop);
                                     let r = ui.add(egui::Button::new(RichText::new(t).size(size)).frame(false));
@@ -955,7 +955,7 @@ impl App {
         for b in self.session.doc().blocks() {
             let BlockKind::Heading(l) = b.kind() else { continue };
             any = true;
-            let text = if b.is_empty() { t!("outline-empty-heading") } else { b.label().to_string() };
+            let text = if b.label().trim().is_empty() { t!("outline-empty-heading") } else { b.label().to_string() };
             w = w.max(f32::from(l.saturating_sub(1)) * 12.0 + measure(text, if l == 1 { 13.5 } else { 12.5 }));
             if w >= OUTLINE_MAX {
                 break;

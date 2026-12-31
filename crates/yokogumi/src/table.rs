@@ -5,7 +5,7 @@
 //! row is taller than a page. Heading rows are repeated on the following pages.
 
 use crate::notes::Foot;
-use crate::{FontSet, Options, Page, Paragraph, PlacedLine, layout_paragraph, place_line};
+use crate::{FontSet, Options, Page, Paragraph, layout_paragraph, place_line};
 
 /// One cell of a table.
 #[derive(Debug, Clone, PartialEq)]
@@ -252,11 +252,13 @@ impl Sheet<'_> {
                 pg.cells.push(CellBox { x: x0 + x, y: py, width: w, height: b2 - t2 + extra, header });
             }
         }
+        let mut prev: Option<&Paragraph> = None;
         for l in self.lines.iter().filter(|l| l.top >= from - 0.01 && l.top < to - 0.01) {
             let py = y + l.top - from + gap;
-            let PlacedLine { runs, objects, .. } = place_line(fonts, &l.line, &l.para.style, opts, x0 + l.x, py, false);
-            pg.runs.extend(runs);
-            crate::push_objects(pg, l.para, &objects);
+            let placed = place_line(fonts, &l.line, &l.para.style, opts, x0 + l.x, py, false);
+            crate::push_objects(pg, l.para, &placed.objects);
+            pg.push_line(placed, !prev.is_some_and(|p| std::ptr::eq(p, l.para)));
+            prev = Some(l.para);
             if let Some(id) = &l.para.id
                 && pg.block_ids.last() != Some(id)
             {
