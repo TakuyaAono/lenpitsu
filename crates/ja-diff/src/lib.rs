@@ -92,8 +92,24 @@ fn class(g: &str) -> Class {
     }
 }
 
+/// Whether it is a letter of a language like English that separates words with spaces (including accented
+/// letters).
+fn is_latin(g: &str) -> bool {
+    g.chars().next().is_some_and(|c| c.is_alphabetic() && c < '\u{250}')
+}
+
+/// Whether the characters are inside an English word. The apostrophe in don't and o'clock also counts as part
+/// of the word.
+fn in_word(a: &str, b: &str) -> bool {
+    let mark = |g: &str| matches!(g, "'" | "’");
+    is_latin(a) && (is_latin(b) || mark(b)) || mark(a) && is_latin(b)
+}
+
 /// Whether there is a phrase boundary where `b` follows `a`.
 fn is_break(a: &str, b: &str) -> bool {
+    if in_word(a, b) {
+        return false;
+    }
     let (ca, cb) = (class(a), class(b));
     if ca == Class::Break || cb == Class::Break {
         return true;
@@ -150,6 +166,7 @@ pub fn diff_by(old: &str, new: &str, max_expand: usize) -> Diff {
     // characters in both texts, so decide the width on the old text and widen the new text by the same number
     // of characters. Positions in the two texts do not correspond inside a neighboring change, so widen only
     // within the equal part (when it is used up to the end, join with the neighboring change)
+    let goes_on = |k: usize, a: &str, b: &str| k < max_expand || max_expand > 0 && in_word(a, b);
     let mut hunks: Vec<(Range<usize>, Range<usize>)> = Vec::new();
     for (i, (o, n)) in raw.iter().cloned().enumerate() {
         let same_before = o.start - if i == 0 { 0 } else { raw[i - 1].0.end };
@@ -157,19 +174,23 @@ pub fn diff_by(old: &str, new: &str, max_expand: usize) -> Diff {
         let first_changed = og.get(o.start).or_else(|| ng.get(n.start)).copied();
         let last_changed = if o.is_empty() { ng.get(n.end.wrapping_sub(1)) } else { og.get(o.end - 1) }.copied();
         let mut left = 0;
-        while left < max_expand && left < same_before {
+        while left < same_before {
             let a = og[o.start - left - 1];
             let b = if left == 0 { first_changed.unwrap_or("") } else { og[o.start - left] };
-            if b.is_empty() || is_break(a, b) {
+            // If it is in the middle of an English word in either text, extend to the start of the word
+            let word = left == 0 && max_expand > 0 && [og.get(o.start), ng.get(n.start)].into_iter().flatten().any(|c| in_word(a, c));
+            if !word && (b.is_empty() || is_break(a, b) || !goes_on(left, a, b)) {
                 break;
             }
             left += 1;
         }
         let mut right = 0;
-        while right < max_expand && right < same_after {
+        while right < same_after {
             let a = if right == 0 { last_changed.unwrap_or("") } else { og[o.end + right - 1] };
             let b = og[o.end + right];
-            if a.is_empty() || is_break(a, b) {
+            let last = |t: &[&str]| t.last().is_some_and(|c| in_word(c, b));
+            let word = right == 0 && max_expand > 0 && (last(&og[..o.end]) || last(&ng[..n.end]));
+            if !word && (a.is_empty() || is_break(a, b) || !goes_on(right, a, b)) {
                 break;
             }
             right += 1;
@@ -308,6 +329,44 @@ mod tests {
         // modifier alone)
         assert_eq!(d.hunks[0].old_text, "👍🏽");
         assert_eq!(d.hunks[0].new_text, "👍");
+    }
+
+    /// The color does not split in the middle of an English word. Long words and words with an apostrophe are
+    /// kept whole.
+    #[test]
+    fn latin_words_are_whole() {
+        for (old, new, want) in [
+            ("at two o'clock", "at two of them", vec![("o'clock", "of them")]),
+            ("I don’t know", "I didn’t know", vec![("don’t", "didn’t")]),
+            ("the internationalization of", "the internationalizing of", vec![("internationalization", "internationalizing")]),
+            ("we go on now", "we gone now", vec![("go on", "gone")]),
+            ("a café here", "a cafés here", vec![("café", "cafés")]),
+        ] {
+            assert_eq!(pairs(&diff(old, new)), want, "{old}");
+            check(old, new);
+        }
+        // The edge of an English word does not spread to the word next to the changed characters
+        assert_eq!(pairs(&diff("red cat", "red dog")), vec![("cat", "dog")]);
+        // Check with random numbers from a fixed seed that the edges of changes are never in the middle of an
+        // English word
+        let mut seed = 7u64;
+        let mut next = |n: usize| {
+            seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+            (seed >> 33) as usize % n
+        };
+        let letters = ["a", "b", "o", "n", "'", " ", " ", "。"];
+        for _ in 0..20_000 {
+            let mut text = || (0..next(24)).map(|_| letters[next(letters.len())]).collect::<String>();
+            let (old, new) = (text(), text());
+            check(&old, &new);
+            let (og, ng): (Vec<&str>, Vec<&str>) = (old.graphemes(true).collect(), new.graphemes(true).collect());
+            for h in diff(&old, &new).hunks {
+                for (g, r) in [(&og, &h.old), (&ng, &h.new)] {
+                    let split = |at: usize| !r.is_empty() && at > 0 && at < g.len() && is_latin(g[at - 1]) && is_latin(g[at]);
+                    assert!(!split(r.start) && !split(r.end), "{old} → {new}: {h:?}");
+                }
+            }
+        }
     }
 
     #[test]

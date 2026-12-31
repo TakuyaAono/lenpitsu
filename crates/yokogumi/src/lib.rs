@@ -795,7 +795,11 @@ fn simple_unit(bytes: Range<usize>, kind: Kind, text: &str, font: FontId, adv: f
         Class::Middle if full => (size * 0.5, -size * 0.25, size * 0.25, size * 0.25),
         _ => (adv, 0.0, 0.0, 0.0),
     };
-    let class = if class.is_punct() && !full && !rules.narrow_keeps_rules { Class::FullSymbol } else { class };
+    // For narrow glyphs (fonts whose characters have different widths, such as BIZ UDPMincho), no space is
+    // added or removed; only kinsoku at line starts and ends is kept
+    let narrow = class.is_punct() && !full && !rules.narrow_keeps_rules;
+    let (no_start, no_end) = (narrow && class::forbids_line_start(class, true), narrow && class::forbids_line_end(class));
+    let class = if narrow { Class::FullSymbol } else { class };
     Unit {
         bytes,
         first: class,
@@ -807,8 +811,8 @@ fn simple_unit(bytes: Range<usize>, kind: Kind, text: &str, font: FontId, adv: f
         aki_before: before,
         aki_after: after,
         lead: if class == Class::Open && rules.trim_open_at_line_start { 0.0 } else { before },
-        no_start: kind.no_start && class != Class::SmallKana,
-        no_end: kind.no_end,
+        no_start: no_start || kind.no_start && class != Class::SmallKana,
+        no_end: no_end || kind.no_end,
         ruby: None,
         base: Vec::new(),
         split: false,

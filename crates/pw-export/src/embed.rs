@@ -99,6 +99,14 @@ fn used_chars(doc: &Document, book: &FontBook) -> Chars {
     out
 }
 
+/// The fonts set in the document that are not on this PC (including the font for formulas).
+pub(crate) fn missing(doc: &Document, book: &FontBook) -> Vec<String> {
+    let f = &doc.fonts;
+    let mut names: BTreeSet<&str> = [&f.body, &f.heading, &f.math].into_iter().flatten().map(String::as_str).collect();
+    names.extend(doc.blocks().iter().flat_map(|b| b.marks().iter()).filter_map(|m| if let MarkKind::Font(f) = &m.kind { Some(f.as_str()) } else { None }));
+    names.into_iter().filter(|n| book.get(n, 400).is_none()).map(String::from).collect()
+}
+
 fn canonical(book: &FontBook, name: &str) -> String {
     book.get(name, 400).map_or_else(|| name.to_string(), |l| l.font.family.clone())
 }

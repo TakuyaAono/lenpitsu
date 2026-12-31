@@ -5,6 +5,7 @@ Tags are `ja-diff-v<version>`.
 
 ## [Unreleased]
 
+- Changes no longer split in the middle of an English word (long words and words with an apostrophe are also kept whole)
 - Added `diff_by`, where the number of characters for widening to phrases can be chosen (0 for text of continuous Chinese characters, such as Chinese)
 
 - First implementation: `diff` (diff by grapheme cluster, grouping to roughly phrase level, detection of rewrites)

@@ -17,7 +17,7 @@ inseparable = "―—…‥"
 [punctuation]                    # Widths of punctuation and how it is tightened (lengths are relative to 1 character)
 exclam_space = false             # ？！ are also handled as "half em + space after"
 middle_any_width = false         # Middle dots that are not full width are also handled as "middle dots", and placed at the center of half an em
-narrow_keeps_rules = false       # Punctuation that is not full width also follows kinsoku at the start and end of lines
+narrow_keeps_rules = false       # Treat punctuation that is not full width as the same class as full width (even if false, kinsoku at line starts and ends is kept)
 trim_open_at_line_start = false  # Drops the space before an opening bracket at the start of a line
 stop_shrinks_in_line = false     # Tightens the space after a full stop in the middle of a line
 pair_width = 0.0                 # Width of a pair of inseparable characters. 0 keeps the glyph as it is

@@ -83,7 +83,8 @@ pub struct Rules {
     pub exclam_space: bool,
     /// Places middle dots at the center of half an em whatever the width of the glyph (without space around).
     pub middle_any_width: bool,
-    /// Punctuation that is not full width also follows kinsoku at the start and end of lines.
+    /// Treats punctuation that is not full width as the same class as full width. If false, it is set as
+    /// ordinary symbols (kinsoku at line starts and ends is kept).
     pub narrow_keeps_rules: bool,
     /// Drops the space before an opening bracket at the start of a line.
     pub trim_open_at_line_start: bool,

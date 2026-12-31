@@ -123,6 +123,10 @@ pub struct AppManifest {
     /// without laying out again, when they can now be included.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub page_fonts: Vec<String>,
+    /// The fonts that were not on the PC when the author's layout version was laid out (set in the document).
+    /// It is laid out again when saved on a PC that has them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub missing_fonts: Vec<String>,
     /// How fonts are treated in the author's layout version (`reference`: not embedded, `embed`: embedded).
     #[serde(default)]
     pub layout_fonts: String,
@@ -272,6 +276,8 @@ struct BuiltLayout {
     /// The fonts that appear on the pages and their characters (no characters if taken over from the opened
     /// file). `None` for old files without a record.
     page_fonts: Option<Chars>,
+    /// The fonts that were not on this PC at layout time (it was laid out with substitutes).
+    missing: Vec<String>,
 }
 
 impl LayoutCache {
@@ -378,6 +384,7 @@ fn build_layout(doc: &Document, pages: &pw_page::Document, title: &str, lang: &s
         pages: frame_pages.len(),
         content_hash: String::new(),
         page_fonts: Some(crate::embed::page_chars(pages)),
+        missing: crate::embed::missing(doc, &crate::fonts::book()),
     }
 }
 
@@ -484,6 +491,7 @@ fn inherit_layout<R: std::io::Read + std::io::Seek>(
             pages: pkg.spine.len(),
             content_hash: String::new(),
             page_fonts: (!m.font_embedding.is_empty()).then(|| m.page_fonts.iter().map(|n| (n.clone(), Default::default())).collect()),
+            missing: m.missing_fonts.clone(),
         }),
         builds: 0,
         ..LayoutCache::default()
@@ -647,6 +655,8 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         b.package.identifier == doc.meta.identifier
             // When the layout version goes up, lay out again even if the text is the same
             && b.engine == crate::layout::engine_name(doc.mode)
+            // Even if it was laid out with substitutes, lay out again once the set font can be used
+            && !b.missing.iter().any(|n| book.get(n, 400).is_some())
     };
     // For old files without a record, what the settings of the document tell
     let page_fonts_of = |b: &BuiltLayout| b.page_fonts.clone().unwrap_or_else(|| crate::embed::doc_chars(doc, &book));
@@ -736,6 +746,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             FontEmbedding::Never => "never".into(),
         },
         page_fonts: cache.built.as_ref().filter(|_| with_layout).map(|b| page_fonts_of(b).into_keys().collect()).unwrap_or_default(),
+        missing_fonts: cache.built.as_ref().filter(|_| with_layout).map(|b| b.missing.clone()).unwrap_or_default(),
         layout_engine,
         flow_hash,
         css_hash: css_hash(css.as_bytes()),
@@ -1307,6 +1318,39 @@ mod tests {
         let mut l = load(&old).unwrap();
         let bytes = save_with(&mut l.doc, &opts, &mut l.layout).unwrap();
         assert_eq!((l.layout.builds(), font_names(&bytes).len()), (1, 2));
+    }
+
+    /// A PC without the set font lays out with a substitute, and saving on a PC with the font lays out again
+    /// (the pages with the substitute font used to stay). While the font is still missing, it is not laid out
+    /// again.
+    #[test]
+    fn pages_are_laid_out_again_once_the_font_is_here() {
+        let mut d = doc();
+        d.fonts.body = Some("この PC にないフォント".into());
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let again = |bytes: &[u8]| {
+            let mut l = load(bytes).unwrap();
+            let bytes = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+            (l.layout.builds(), bytes)
+        };
+        let (n, same) = again(&bytes);
+        assert_eq!(n, 0, "ないままなら、組み直さない");
+        assert_eq!(again(&same).0, 0, "記録は、組み直さなくても残る");
+        let book = crate::fonts::book();
+        let Some(here) = book.families().first().map(|f| f.names[0].clone()) else { return };
+        let found = rewrite(&same, |n, s| {
+            Some(if n == MANIFEST {
+                assert!(s.contains("missing_fonts"), "{s}");
+                let mut v: serde_json::Value = serde_json::from_str(&s).unwrap();
+                v["missing_fonts"] = serde_json::json!([here]);
+                v.to_string()
+            } else {
+                s
+            })
+        });
+        let (n, fresh) = again(&found);
+        assert_eq!(n, 1, "使えるようになったら、組み直す");
+        assert_eq!(again(&fresh).0, 0, "2 度目は、組み直さない");
     }
 
     /// Characters in the table of contents and table headings are also in the included fonts (characters

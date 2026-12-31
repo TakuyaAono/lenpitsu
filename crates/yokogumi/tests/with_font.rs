@@ -55,6 +55,28 @@ fn shapes_and_justifies() {
     }
 }
 
+/// Kinsoku at line starts and ends is also kept with fonts whose characters have different widths (BIZ
+/// UDPMincho, MS PMincho and so on).
+#[test]
+fn narrow_punctuation_keeps_the_line_rules() {
+    for (path, index) in [("BIZ-UDMinchoM.ttc", 1), ("BIZ-UDGothicR.ttc", 1), ("msmincho.ttc", 1), ("msgothic.ttc", 2)] {
+        let Ok(data) = std::fs::read(format!("C:/Windows/Fonts/{path}")) else { continue };
+        let mut fonts = FontSet::default();
+        fonts.add(Font::new(Arc::new(data), index).unwrap());
+        let text = "名前は、まだ無い。「ニャー」と（鳴く）。『本』・【注】と、「『二重』」。それから、「はい。」と。".repeat(3);
+        let para = Paragraph { id: None, text: text.clone(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style() };
+        for m in 60..=260 {
+            let lines = layout_paragraph(&fonts, &para, m as f32, &Options::default());
+            assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), text);
+            for (i, l) in lines.iter().enumerate().filter(|(_, l)| !l.forced) {
+                assert!(!l.text.ends_with(['「', '（', '『', '【']), "{path} {m}: {}", l.text);
+                let after_forced = i > 0 && lines[i - 1].forced;
+                assert!(i == 0 || after_forced || !l.text.starts_with(['」', '）', '』', '】', '。', '、', '・']), "{path} {m}: {}", l.text);
+            }
+        }
+    }
+}
+
 /// A dash set two characters wide is one connected line even in a font that leaves a gap between the lines
 /// (SimSun).
 #[test]

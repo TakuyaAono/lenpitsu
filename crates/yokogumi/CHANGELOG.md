@@ -13,6 +13,7 @@
 - Returns, for each line on a page, the range of glyph runs, the paragraph number, the baseline and the left edges of inline objects (`Page::lines`)
 - Half-width spaces at the start of a paragraph now stay as an indent (they used to disappear)
 - Half-width brackets and punctuation now follow the rules for the start and the end of a line too
+- With fonts whose characters have different widths (BIZ UDPMincho and so on), brackets and punctuation also follow kinsoku at line starts and ends
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
 
 ## 0.3.1 (unreleased)
