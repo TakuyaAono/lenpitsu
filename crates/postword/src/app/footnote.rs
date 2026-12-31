@@ -227,7 +227,7 @@ impl App {
     /// to edit is gone, it becomes a window for adding a new one.
     fn move_footnote(&mut self, w: &mut FootnoteWindow) {
         let doc = self.session.doc();
-        let (at, sure) = match doc.block(&w.at.block).filter(|b| b.picture().is_none() && b.display_math().is_none()) {
+        let (at, sure) = match doc.block(&w.at.block).filter(|b| !b.is_whole() && b.display_math().is_none()) {
             Some(b) => {
                 let (old, new) = (text::graphemes(&w.block), text::graphemes(b.text()));
                 let head = old.iter().zip(&new).take_while(|(a, b)| a == b).count();

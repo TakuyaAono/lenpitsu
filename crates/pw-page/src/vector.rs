@@ -128,6 +128,11 @@ impl Drawer {
                     let (a, b) = (to.at(*x1, *y1), to.at(*x2, *y2));
                     sink.stroke(&[Seg::Move(a.0, a.1), Seg::Line(b.0, b.1)], width * to.scale, *color);
                 }
+                Item::Dots { x1, x2, y, size, step, color } => {
+                    for x in crate::dots(*x1, *x2, *size, *step) {
+                        sink.fill(&rect(x, y - size / 2.0, *size, *size), *color);
+                    }
+                }
                 Item::Rect { x, y, w, h, stroke, fill } => {
                     let path = rect(*x, *y, *w, *h);
                     if let Some(c) = fill {
@@ -150,7 +155,7 @@ impl Drawer {
                     }
                     instead.iter().for_each(|r| self.run(doc, r, to, sink));
                 }
-                Item::Link { .. } => {}
+                Item::Link { .. } | Item::Goto { .. } => {}
             }
         }
     }

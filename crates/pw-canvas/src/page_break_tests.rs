@@ -43,6 +43,7 @@ fn show(s: &Session) -> String {
             BlockKind::Cell(_) if d.page_break_owner(i) < i => continue,
             BlockKind::Cell(_) => format!("{mark}|"),
             BlockKind::Picture => format!("{mark}#"),
+            BlockKind::Toc(_) => format!("{mark}%"),
             BlockKind::ListItem { .. } => format!("{mark}・{}", b.text()),
             BlockKind::Heading(_) => format!("{mark}*{}", b.text()),
             BlockKind::Paragraph => format!("{mark}{}", b.text()),

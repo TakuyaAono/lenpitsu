@@ -320,6 +320,21 @@ page-break-add = 改ページを入れる
 page-break-drop = 改ページを消す
 page-break-before-table = 表の前で改ページしました
 page-break-before-picture = 画像の前で改ページしました
+page-break-before-toc = 目次の前で改ページしました
+
+# Table of contents
+toc = 目次
+toc-levels = 載せる見出し
+toc-level-1 = 大見出しだけ
+toc-level-2 = 中見出しまで
+toc-level-3 = 小見出しまで
+toc-title = 「目次」の題
+toc-remove = 目次を消す
+toc-go = この見出しへ移る
+toc-exists = 目次はもうあります。そこへ移りました。
+toc-horizontal-only = 横書きの文書で使えます。
+toc-docx-note = 目次のページ番号は、Word で目次を右クリックし、「フィールド更新」を選ぶと合います。
+
 sheet-table = 表
 sheet-picture = 画像
 sheet-picture-no-alt = （説明のない画像）
@@ -1313,6 +1328,7 @@ history-reading = 読んでいます…
 history-going-back = 戻しています…
 history-no-text-change = 本文は同じです
 history-picture = ［{ $text }］
+history-toc = ［目次］
 history-table-row = 表: { $cells }
 history-cell-separator = { " ｜ " }
 history-on = する

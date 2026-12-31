@@ -1266,6 +1266,7 @@ fn block_kind_name(k: pw_model::BlockKind) -> String {
         pw_model::BlockKind::Paragraph => t!("block-paragraph"),
         pw_model::BlockKind::Cell(_) => t!("block-cell"),
         pw_model::BlockKind::Picture => t!("picture-title"),
+        pw_model::BlockKind::Toc(_) => t!("toc"),
         pw_model::BlockKind::Heading(l) => t!("block-heading", level = l),
         pw_model::BlockKind::ListItem { ordered: false, .. } => t!("block-bullet"),
         pw_model::BlockKind::ListItem { ordered: true, .. } => t!("block-numbered"),

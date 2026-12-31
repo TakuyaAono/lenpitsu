@@ -310,7 +310,7 @@ impl Part {
     pub fn around(&self, doc: &Document) -> (Option<String>, Option<String>) {
         let Some(pieces) = self.pieces(doc) else { return (None, None) };
         let (Some(first), Some(last)) = (pieces.first(), pieces.last()) else { return (None, None) };
-        let has_text = |b: &&Block| b.picture().is_none() && !b.text().trim().is_empty();
+        let has_text = |b: &&Block| !b.is_whole() && !b.text().trim().is_empty();
         let near = |rest: &str, next: Option<&Block>| if rest.trim().is_empty() { next.map(Block::source) } else { Some(rest.to_string()) };
         let at = |b: &Block| doc.index_of(&b.id).unwrap_or(0);
         let before = doc.blocks()[..at(first.block)].iter().rev().find(has_text);
@@ -388,7 +388,7 @@ impl Chapter {
 }
 
 fn can_ask(b: &Block) -> bool {
-    !b.attrs.protected && b.picture().is_none() && b.display_math().is_none() && !b.text().trim().is_empty()
+    !b.attrs.protected && !b.is_whole() && b.display_math().is_none() && !b.text().trim().is_empty()
 }
 
 impl Scope {
@@ -597,7 +597,7 @@ impl Asked {
         // If it starts partway through a paragraph, the rest of that paragraph is shown as context
         let before = if first.before.trim().is_empty() {
             let above = &doc.blocks()[..doc.index_of(&first.id)?];
-            above.iter().rev().find(|b| b.picture().is_none() && !b.text().trim().is_empty()).map(Block::source)
+            above.iter().rev().find(|b| !b.is_whole() && !b.text().trim().is_empty()).map(Block::source)
         } else {
             Some(first.before.clone())
         };

@@ -78,6 +78,8 @@ enum Msg {
     Start(pw_page::Document),
     /// A page, and how far the whole has come (0 to 1).
     Page(pw_page::Page, f32),
+    /// The pages with the numbers put into the table of contents.
+    Numbered(usize, pw_page::Page),
     Done,
     Failed(String),
 }
@@ -295,6 +297,7 @@ pub(super) fn make(doc: Document, title: String, ctx: egui::Context) -> Making {
                 }
                 send(Msg::Page(p, (at + 1) as f32 / total as f32))
             }
+            pw_export::layout::Step::Numbered(i, p) => send(Msg::Numbered(i, p)),
         });
         send(match r {
             Ok(()) => Msg::Done,
@@ -322,6 +325,11 @@ impl Making {
                         }
                         b.holes.0 += n;
                         b.pages.push(Arc::new(p));
+                    }
+                }
+                Ok(Msg::Numbered(i, p)) => {
+                    if let Some(at) = self.book.as_mut().and_then(|b| b.pages.get_mut(i)) {
+                        *at = Arc::new(p);
                     }
                 }
                 Ok(Msg::Done) => {

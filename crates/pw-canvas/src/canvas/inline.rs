@@ -141,12 +141,13 @@ impl Canvas {
         });
         self.fonts = f;
         self.cache.clear();
+        self.toc.forget();
     }
 
     /// Family list of a paragraph (in CSS notation).
     pub(super) fn family(&self, kind: pw_model::BlockKind) -> String {
         // Table headings use the heading font too, as in the layout
-        let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.cell().is_some_and(|c| c.header);
+        let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.toc().is_some_and(|t| t.depth == 1) || kind.cell().is_some_and(|c| c.header);
         let out = &self.typeset.output;
         let (base, rest) = if heading { (&self.fonts.heading, &out.editor_sans) } else { (&self.fonts.body, &out.editor_serif) };
         let mut names: Vec<_> = base.iter().map(|f| quote(f)).collect();

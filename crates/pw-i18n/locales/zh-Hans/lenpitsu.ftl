@@ -320,6 +320,21 @@ page-break-add = 插入换页
 page-break-drop = 移除换页
 page-break-before-table = 已在表格前换页
 page-break-before-picture = 已在图片前换页
+page-break-before-toc = 已在目录前换页
+
+# Table of contents
+toc = 目录
+toc-levels = 包含的标题
+toc-level-1 = 仅大标题
+toc-level-2 = 到中标题
+toc-level-3 = 到小标题
+toc-title = “目录”标题
+toc-remove = 移除目录
+toc-go = 转到此标题
+toc-exists = 已有目录，已转到该处。
+toc-horizontal-only = 可在横排文档中使用。
+toc-docx-note = 如需更正页码，请在 Word 中右键单击目录并选择“更新域”。
+
 sheet-table = 表格
 sheet-picture = 图片
 sheet-picture-no-alt = （没有说明的图片）
@@ -1312,6 +1327,7 @@ history-reading = 正在读取…
 history-going-back = 正在恢复…
 history-no-text-change = 正文相同
 history-picture = ［{ $text }］
+history-toc = ［目录］
 history-table-row = 表格：{ $cells }
 history-cell-separator = { " ｜ " }
 history-on = 开

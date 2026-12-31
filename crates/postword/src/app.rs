@@ -46,6 +46,7 @@ mod settings_window;
 mod about;
 mod status;
 mod table;
+mod toc;
 mod trust;
 pub use about::is_release;
 mod strip;
@@ -126,6 +127,7 @@ pub struct App {
     /// Size of the picture bar (previous frame), and its width when laid out in one row.
     picture_bar_size: egui::Vec2,
     picture_bar_wide: f32,
+    toc_bar: toc::TocBar,
     /// For the V or Insert key, either the key press or the paste event has arrived.
     paste_key: picture::PasteKey,
     /// The list of the font box on the "Home" tab.
@@ -307,6 +309,7 @@ impl App {
             picture_width: None,
             picture_bar_size: egui::vec2(480.0, 46.0),
             picture_bar_wide: 0.0,
+            toc_bar: Default::default(),
             paste_key: Default::default(),
             font_picker: None,
             font_panel: None,
@@ -860,6 +863,7 @@ impl App {
         if self.page_view.is_none() {
             self.table_bar(ui.ctx(), view);
             self.picture_bar(ui.ctx(), view);
+            self.toc_bar(ui.ctx(), view);
         }
 
         if let Some(c) = clicked {
@@ -1153,6 +1157,10 @@ impl App {
                 let why = self.picture_refused();
                 CmdState { enabled: why.is_none(), checked: false, why }
             }
+            ids::INSERT_TOC => {
+                let why = self.toc_refused();
+                CmdState { enabled: why.is_none(), checked: false, why }
+            }
             // Math appears as plain characters on manuscript paper, so it cannot be inserted
             ids::INSERT_MATH => CmdState { enabled: doc.mode == pw_model::Mode::Yokogaki, checked: false, why: Some("math-not-in-genko") },
             ids::INSERT_RUBY => {
@@ -1250,11 +1258,13 @@ impl App {
                     match before {
                         Some(edit::BrokeBefore::Table) => self.notify(t!("page-break-before-table")),
                         Some(edit::BrokeBefore::Picture) => self.notify(t!("page-break-before-picture")),
+                        Some(edit::BrokeBefore::Toc) => self.notify(t!("page-break-before-toc")),
                         None => {}
                     }
                     s
                 })
             }
+            ids::INSERT_TOC => self.insert_toc(&sel, now),
             ids::SELECT_ALL => Ok(edit::select_all(self.session.doc())),
             ids::COPY => {
                 self.canvas.copy(ctx, self.session.doc());
@@ -1478,7 +1488,7 @@ impl App {
                     .iter()
                     .map(|b| b.text().chars().filter(|c| !c.is_whitespace() && *c != pw_model::OBJECT).count())
                     .sum();
-                self.notify(t!("word-count-result", all = all, no_space = no_space, paragraphs = doc.blocks().len()));
+                self.notify(t!("word-count-result", all = all, no_space = no_space, paragraphs = doc.blocks().len() - usize::from(doc.toc().is_some())));
                 return;
             }
             _ => return,
@@ -1518,13 +1528,14 @@ fn edits_text(c: CommandId) -> bool {
             | ids::INSERT_RUBY
             | ids::INSERT_FOOTNOTE
             | ids::INSERT_TCY
+            | ids::INSERT_TOC
             | ids::PAGE_BREAK
             | ids::AI_PROTECT
     )
 }
 
 /// Commands that have a button but are not made yet. The button is gray, and says so on hover.
-const NOT_YET: [CommandId; 5] = [ids::INSERT_TOC, ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
+const NOT_YET: [CommandId; 4] = [ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

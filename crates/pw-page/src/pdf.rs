@@ -177,12 +177,15 @@ pub fn write_papers(doc: &Document, pages: &[&Page], papers: &[Paper]) -> Result
 
     // Pages
     let mut page_ids = Vec::new();
+    // Links inside the document (written once the numbers of the target pages are complete)
+    let mut inner: Vec<(Ref, Rect, usize)> = Vec::new();
     for paper in papers {
         let page_id = alloc.bump();
         let content_id = alloc.bump();
         page_ids.push(page_id);
         let mut content = Content::new();
         let mut links = Vec::new();
+        let mut gotos = Vec::new();
         for at in &paper.pages {
             let page = pages[at.page];
             let h = page.height;
@@ -217,7 +220,19 @@ pub fn write_papers(doc: &Document, pages: &[&Page], papers: &[Paper]) -> Result
                         instead.iter().for_each(|r| write_run(&mut content, doc, &remappers, &uses, r, h));
                     }
                     Item::Link { x, y, w, h: lh, url } if whole => links.push((Rect::new(*x, h - y - lh, x + w, h - y), url)),
-                    Item::Link { .. } => {}
+                    Item::Goto { x, y, w, h: lh, page, .. } if whole => gotos.push((Rect::new(*x, h - y - lh, x + w, h - y), *page)),
+                    Item::Link { .. } | Item::Goto { .. } => {}
+                    Item::Dots { x1, x2, y, size, step, color } => {
+                        content.set_fill_rgb(f32::from(color.0) / 255.0, f32::from(color.1) / 255.0, f32::from(color.2) / 255.0);
+                        let mut any = false;
+                        for x in crate::dots(*x1, *x2, *size, *step) {
+                            content.rect(x, h - y - size / 2.0, *size, *size);
+                            any = true;
+                        }
+                        if any {
+                            content.fill_nonzero();
+                        }
+                    }
                     Item::Rect { x, y, w, h: rh, stroke, fill } => {
                         if let Some(f) = fill {
                             content.set_fill_rgb(f32::from(f.0) / 255.0, f32::from(f.1) / 255.0, f32::from(f.2) / 255.0);
@@ -244,6 +259,11 @@ pub fn write_papers(doc: &Document, pages: &[&Page], papers: &[Paper]) -> Result
             a.action().action_type(ActionType::Uri).uri(Str(ascii_url(url).as_bytes()));
             annotations.push(id);
         }
+        for (rect, page) in gotos {
+            let id = alloc.bump();
+            inner.push((id, rect, page));
+            annotations.push(id);
+        }
         let mut p = pdf.page(page_id);
         if !annotations.is_empty() {
             p.annotations(annotations);
@@ -268,6 +288,15 @@ pub fn write_papers(doc: &Document, pages: &[&Page], papers: &[Paper]) -> Result
         objects.finish();
         res.finish();
         p.finish();
+    }
+    for (id, rect, page) in inner {
+        // If the target page is not in this PDF at its own size, pressing does nothing
+        let to = papers.iter().position(|p| p.pages.iter().any(|at| at.page == page));
+        let mut a = pdf.annotation(id);
+        a.subtype(AnnotationType::Link).rect(rect).border(0.0, 0.0, 0.0, None);
+        if let Some(i) = to {
+            a.action().action_type(ActionType::GoTo).destination().page(page_ids[i]).xyz(0.0, papers[i].height, None);
+        }
     }
     pdf.pages(tree_id).kids(page_ids.iter().copied()).count(page_ids.len() as i32);
     pdf.catalog(catalog_id).pages(tree_id);

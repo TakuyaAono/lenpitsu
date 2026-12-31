@@ -45,6 +45,8 @@ pub enum BlockKind {
     Cell(crate::Cell),
     /// A picture (the text is empty; the contents are in [`BlockAttrs::picture`]).
     Picture,
+    /// The table of contents (its text is empty; the contents are made from the headings of the document).
+    Toc(crate::Toc),
 }
 
 impl BlockKind {
@@ -57,6 +59,7 @@ impl BlockKind {
             BlockKind::ListItem { .. } => "li",
             BlockKind::Cell(_) => "c",
             BlockKind::Picture => "img",
+            BlockKind::Toc(_) => "toc",
         }
     }
 
@@ -65,6 +68,7 @@ impl BlockKind {
             BlockKind::Heading(l) => (1..=6).contains(&l),
             BlockKind::ListItem { depth, .. } => depth < 9,
             BlockKind::Cell(c) => c.rows > 0 && c.cols > 0,
+            BlockKind::Toc(t) => (1..=3).contains(&t.depth),
             BlockKind::Paragraph | BlockKind::Picture => true,
         }
     }
@@ -154,13 +158,13 @@ impl Block {
         self.attrs.picture.as_ref()
     }
 
-    /// Whether it has neither characters nor a picture.
+    /// Whether there is no text, picture or table of contents.
     pub fn is_blank(&self) -> bool {
-        self.is_empty() && self.attrs.picture.is_none()
+        self.is_empty() && !self.is_whole()
     }
 
     pub(crate) fn is_valid(&self) -> bool {
-        self.attrs.is_valid() && (self.attrs.picture.is_none() || self.is_empty())
+        self.attrs.is_valid() && (!self.is_whole() || self.is_empty())
     }
 
     pub fn marks(&self) -> &MarkSet {

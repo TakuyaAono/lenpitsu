@@ -166,6 +166,7 @@ pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> 
         match s {
             Step::Start(d) => out = d,
             Step::Page(p) => pages.push(p),
+            Step::Numbered(i, p) => pages[i] = p,
         }
         true
     })?;
@@ -177,8 +178,12 @@ pub fn layout(doc: &Document, title: &str) -> Result<pw_page::Document, String> 
 pub enum Step {
     /// Only once, at the start. Contains fonts, pictures and so on, but no pages yet.
     Start(pw_page::Document),
-    /// A finished page (in order from the first).
+    /// The pages that are done (in order from the first). A page with the table of contents is passed first
+    /// without the numbers.
     Page(pw_page::Page),
+    /// The pages with the numbers put into the table of contents (the number from 0, and the page to replace
+    /// it with). Passed once the pages of all headings are decided.
+    Numbered(usize, pw_page::Page),
 }
 
 /// Lays out like [`layout`], passing pages as they are finished. Stops when `emit` returns false.
@@ -583,15 +588,25 @@ fn markers(blocks: &[Block], t: &Typeset) -> Vec<Option<String>> {
 const TABLE_RULE: pw_page::Color = pw_page::Color(0x8a, 0x86, 0x7c);
 const TABLE_HEAD: pw_page::Color = pw_page::Color(0xf0, 0xee, 0xe8);
 
-/// In a run of paragraphs, gathers table cells into tables, and puts page breaks between.
-fn flow(doc: &Document, paras: Vec<yk::Paragraph>, k: f32) -> Vec<yk::Flow> {
+/// Gathers the table cells in the sequence of paragraphs into tables, and puts in page breaks.
+/// `toc` is the number of the paragraph of the table of contents, and its lines.
+fn flow(doc: &Document, paras: Vec<yk::Paragraph>, toc: Option<(usize, Vec<yk::Paragraph>)>, k: f32) -> Vec<yk::Flow> {
     let blocks = doc.blocks();
     let mut paras = paras.into_iter();
+    let (toc_at, mut toc) = toc.map_or((None, Vec::new()), |t| (Some(t.0), t.1));
     let mut out = Vec::new();
     let mut i = 0;
     while i < blocks.len() {
-        if doc.page_break_at(i) {
+        // A table of contents without headings to list shows nothing, so page breaks may follow each other or
+        // come first
+        if doc.page_break_at(i) && !matches!(out.last(), None | Some(yk::Flow::PageBreak)) {
             out.push(yk::Flow::PageBreak);
+        }
+        if toc_at == Some(i) {
+            paras.next();
+            out.extend(std::mem::take(&mut toc).into_iter().map(yk::Flow::Paragraph));
+            i += 1;
+            continue;
         }
         let Some(r) = table_range(blocks, i) else {
             out.extend(paras.next().map(yk::Flow::Paragraph));
@@ -697,6 +712,8 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
                     yk::ParaStyle { left_indent: 15.0 * k * f32::from(depth + 1), space_after: 2.0 * k, ..body.clone() }
                 }
                 BlockKind::Paragraph => body.clone(),
+                // The contents are laid out below
+                BlockKind::Toc(_) => body.clone(),
                 // The picture alone decides the height of the line
                 BlockKind::Picture => yk::ParaStyle {
                     text: yk::TextStyle { size: 0.1, ..body.text },
@@ -746,7 +763,9 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             yk::Paragraph { id: Some(b.id.to_string()), spans: c.spans, text: c.text, ruby: c.ruby, objects: c.objects, marker, style }
         })
         .collect();
-    let flow = flow(doc, paras, k);
+    let toc = doc.toc().map(|(i, t)| (i, toc_rows(doc, i, t, &mut comp, &body, &heading(13.0, 20.0, 10.0, 6.0), measure)));
+    let mut numbers = TocNumbers::new(doc);
+    let flow = flow(doc, paras, toc, k);
     let spec = page_spec(doc.page_setup(), body_text);
     let opts = f.typeset.options();
     let Composer { mut reg, decos, objects, images, notes, .. } = comp;
@@ -760,7 +779,8 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
         return;
     }
     let mut i = 0;
-    yk::layout_notes_each(&set, &flow, &notes, &spec, &opts, |p| {
+    yk::layout_notes_each(&set, &flow, &notes, &spec, &opts, |mut p| {
+        let rows = numbers.take_rows(&mut p);
         let spots = p.spots.iter().map(|s| {
             let from = &origin[&p.block_ids[s.block]];
             let offset = source_offset(from, s.at);
@@ -799,9 +819,211 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
             let y = (spec.height - spec.margin_bottom + 14.0).min(spec.height - 14.0);
             place_runs(yk::place_line(&set, l, &nombre, &opts, x, y, false).runs, &decos, &out.fonts, &mut pg.items);
         }
+        numbers.add(i, rows, &pg);
         i += 1;
-        emit(Step::Page(pg))
+        if !emit(Step::Page(pg)) {
+            return false;
+        }
+        if numbers.is_ready() {
+            for (at, mut pg, rows) in numbers.pages.drain(..) {
+                place_numbers(&mut pg, rows, &numbers.lines, &numbers.at, &spec, &|n, level, right, y| {
+                    let style = toc_style(level, &body, gothic, gothic_p);
+                    let np = yk::Paragraph { id: None, text: n.to_string(), spans: vec![], ruby: vec![], objects: vec![], marker: None, style: style.clone() };
+                    let l = yk::layout_paragraph(&set, &np, f32::MAX / 4.0, &opts).remove(0);
+                    let mut items = Vec::new();
+                    place_runs(yk::place_line(&set, &l, &style, &opts, right - l.width, y, false).runs, &[], &out.fonts, &mut items);
+                    (items, right - l.width)
+                });
+                if !emit(Step::Numbered(at, pg)) {
+                    return false;
+                }
+            }
+        }
+        true
     });
+}
+
+/// The ID of the paragraph of a line of the table of contents is the ID of the paragraph of the table of
+/// contents, followed by this and the number of the line (only for the last line of a heading).
+const TOC_ROW: char = '\n';
+
+/// The indent for each level of the table of contents (as a ratio to the size of the body text).
+const TOC_INDENT: f32 = 1.2;
+
+/// The style of a line of the table of contents. Large headings use the heading font.
+fn toc_style(level: u8, body: &yk::ParaStyle, gothic: usize, gothic_p: usize) -> yk::ParaStyle {
+    let text = if level == 1 { yk::TextStyle { cjk_font: gothic, latin_font: gothic_p, ..body.text } } else { body.text };
+    yk::ParaStyle { text, justify: false, space_before: 0.0, space_after: 0.0, left_indent: f32::from(level - 1) * TOC_INDENT * body.text.size, ..body.clone() }
+}
+
+/// The paragraphs that lay out the title and the lines of the table of contents. So that the number of lines
+/// does not change with the digits of the numbers, space for 4 digits and the dotted line is left at the
+/// right, and each line is its own paragraph.
+fn toc_rows(doc: &Document, at: usize, toc: pw_model::Toc, comp: &mut Composer, body: &yk::ParaStyle, title: &yk::ParaStyle, measure: f32) -> Vec<yk::Paragraph> {
+    let lines = doc.toc_lines(toc.depth);
+    if lines.is_empty() {
+        return Vec::new();
+    }
+    let id = &doc.blocks()[at].id;
+    let size = body.text.size;
+    let gothic = title.text;
+    let row = |comp: &mut Composer, name: String, text: &str, style: yk::ParaStyle| {
+        let c = comp.content(&Block::new(id.clone(), pw_model::BlockAttrs::new(BlockKind::Paragraph), text), style.text, measure);
+        yk::Paragraph { id: Some(name), spans: c.spans, text: c.text, ruby: vec![], objects: vec![], marker: None, style }
+    };
+    let mut out = Vec::new();
+    if toc.title {
+        out.push(row(comp, format!("{id}{TOC_ROW}"), doc.toc_title(), title.clone()));
+    }
+    let digits = [gothic, body.text].map(|t| yk::measure_text(&comp.reg.set, "0000", &yk::TextStyle { size, ..t }));
+    let digits = digits[0].max(digits[1]);
+    let opts = comp.fonts.typeset.options();
+    for (n, l) in lines.iter().enumerate() {
+        let mut style = toc_style(l.level, body, gothic.cjk_font, gothic.latin_font);
+        let first = style.left_indent;
+        let mut rest = l.text.trim().to_string();
+        loop {
+            // Lets at least some characters fit on a line even on narrow paper
+            let room = (measure - style.left_indent - digits - size * 1.5).max(size * 4.0);
+            let p = row(comp, format!("{id}{TOC_ROW}"), &rest, style.clone());
+            let made = yk::layout_paragraph(&comp.reg.set, &p, room, &opts);
+            let cut = made.get(1).and_then(|l| l.stops.first()).map(|s| s.at).filter(|at| *at > 0 && p.text.is_char_boundary(*at));
+            let Some(cut) = cut else {
+                out.push(yk::Paragraph { id: Some(format!("{id}{TOC_ROW}{n}")), ..p });
+                break;
+            };
+            let (head, tail) = (p.text[..cut].to_string(), p.text[cut..].to_string());
+            // The lines of one heading do not go across pages
+            out.push(row(comp, format!("{id}{TOC_ROW}"), &head, yk::ParaStyle { keep_with_next: true, ..style.clone() }));
+            style.left_indent = first + size;
+            rest = tail;
+        }
+    }
+    if let Some(l) = out.last_mut() {
+        l.style.space_after = size * 0.8;
+    }
+    out
+}
+
+/// One line of the table of contents placed on a page (the last line of a heading).
+struct TocRow {
+    /// The number of the heading (in the order of [`Document::toc_lines`]).
+    line: usize,
+    /// The left and right ends of the text, and the upper edge and the height of the line.
+    x: (f32, f32),
+    y: f32,
+    h: f32,
+}
+
+/// Notes for deciding the numbers of the table of contents.
+struct TocNumbers {
+    lines: Vec<pw_model::TocLine>,
+    /// The ID of the paragraph of the heading, and its number in `lines`.
+    ids: HashMap<String, usize>,
+    /// The page with the heading (from 0).
+    at: Vec<Option<usize>>,
+    left: usize,
+    /// The page with the line of the table of contents.
+    pages: Vec<(usize, pw_page::Page, Vec<TocRow>)>,
+}
+
+impl TocNumbers {
+    fn new(doc: &Document) -> Self {
+        let lines = doc.toc().map(|(_, t)| doc.toc_lines(t.depth)).unwrap_or_default();
+        let ids = lines.iter().enumerate().map(|(n, l)| (doc.blocks()[l.block].id.to_string(), n)).collect();
+        Self { at: vec![None; lines.len()], left: lines.len(), ids, lines, pages: Vec::new() }
+    }
+
+    /// Takes out the places of the lines of the table of contents, and puts back the paragraph ID to that of
+    /// the table of contents.
+    fn take_rows(&self, p: &mut yk::Page) -> Vec<TocRow> {
+        let mut rows: Vec<TocRow> = Vec::new();
+        if self.lines.is_empty() || !p.block_ids.iter().any(|i| i.contains(TOC_ROW)) {
+            return rows;
+        }
+        for s in &p.spots {
+            let Some(line) = p.block_ids[s.block].split_once(TOC_ROW).and_then(|r| r.1.parse().ok()) else { continue };
+            match rows.last_mut().filter(|r| r.line == line) {
+                Some(r) => r.x.1 = r.x.1.max(s.x + s.width),
+                None => rows.push(TocRow { line, x: (s.x, s.x + s.width), y: s.y, h: s.height }),
+            }
+        }
+        let mut ids: Vec<String> = Vec::new();
+        let to: Vec<usize> = std::mem::take(&mut p.block_ids)
+            .into_iter()
+            .map(|i| {
+                let i = i.split(TOC_ROW).next().unwrap_or_default().to_string();
+                if ids.last() != Some(&i) {
+                    ids.push(i);
+                }
+                ids.len() - 1
+            })
+            .collect();
+        p.block_ids = ids;
+        p.spots.iter_mut().for_each(|s| s.block = to[s.block]);
+        rows
+    }
+
+    fn add(&mut self, page: usize, rows: Vec<TocRow>, pg: &pw_page::Page) {
+        if self.lines.is_empty() {
+            return;
+        }
+        for id in &pg.block_ids {
+            if let Some(n) = self.ids.get(id).copied().filter(|n| self.at[*n].is_none()) {
+                self.at[n] = Some(page);
+                self.left -= 1;
+            }
+        }
+        if !rows.is_empty() {
+            self.pages.push((page, pg.clone(), rows));
+        }
+    }
+
+    /// Whether the pages of all headings are decided.
+    fn is_ready(&self) -> bool {
+        self.left == 0 && !self.pages.is_empty()
+    }
+}
+
+/// Puts the dotted line, the number and the link into the lines of the table of contents. `number` makes the
+/// glyphs to place and their left end from the number, the level, the right end and the upper edge of the
+/// line.
+fn place_numbers(
+    pg: &mut pw_page::Page,
+    rows: Vec<TocRow>,
+    lines: &[pw_model::TocLine],
+    at: &[Option<usize>],
+    spec: &yk::PageSpec,
+    number: &dyn Fn(usize, u8, f32, f32) -> (Vec<pw_page::Item>, f32),
+) {
+    let right = spec.width - spec.margin_right;
+    for r in rows {
+        let (l, Some(page)) = (&lines[r.line], at[r.line]) else { continue };
+        let (items, x) = number(page + 1, l.level, right, r.y);
+        let Some((baseline, size)) = items.iter().find_map(|i| if let pw_page::Item::Glyphs(g) = i { Some((g.baseline, g.size)) } else { None }) else { continue };
+        // Put right after the text of that line, so that the reading order stays right
+        let here = |i: &pw_page::Item| matches!(i, pw_page::Item::Glyphs(g) if (g.baseline - baseline).abs() < 0.05);
+        let to = pg.items.iter().rposition(here).map_or(pg.items.len(), |i| i + 1);
+        let dots = pw_page::Item::Dots { x1: r.x.1 + size * 0.5, x2: x - size * 0.4, y: baseline - size * 0.1, size: size * 0.07, step: size * 0.3, color: pw_page::Color(0x5c, 0x58, 0x50) };
+        let link = pw_page::Item::Goto { x: r.x.0, y: r.y, w: right - r.x.0, h: r.h, page, label: format!("{} {}", l.text, page + 1) };
+        pg.items.splice(to..to, std::iter::once(dots).chain(items).chain([link]));
+    }
+}
+
+/// The page numbers (from 1) of the headings listed in the table of contents, by paragraph number. Empty if
+/// it cannot be laid out.
+pub fn heading_pages(doc: &Document) -> HashMap<usize, usize> {
+    let mut left: HashMap<&str, usize> = doc.toc_lines(3).iter().map(|l| (doc.blocks()[l.block].id.as_str(), l.block)).collect();
+    let mut out = HashMap::new();
+    let mut page = 0;
+    let _ = layout_each(doc, "", &mut |s| {
+        if let Step::Page(p) = s {
+            page += 1;
+            out.extend(p.block_ids.iter().filter_map(|id| Some((left.remove(id.as_str())?, page))));
+        }
+        !left.is_empty()
+    });
+    out
 }
 
 /// The position in the original paragraph for byte position `at` of the laid-out string. The start for things
@@ -875,7 +1097,7 @@ fn genko(doc: &Document, f: &Fonts, head: pw_page::Document, emit: &mut dyn FnMu
     }
     let grid = pw_page::Color(0xc8, 0x55, 0x3d);
     let c = gk::pt(geo.cell_mm);
-    for page in 0..lines.div_ceil(per_page) {
+    for page in 0..lines.max(1).div_ceil(per_page) {
         let mut pg = pw_page::Page { width: gk::pt(geo.paper.width_mm), height: gk::pt(geo.paper.height_mm), ..Default::default() };
         for line in 0..if setup.ruled { per_page } else { 0 } {
             for slot in 0..spec.chars_per_line {

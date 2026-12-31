@@ -171,10 +171,10 @@ impl ImeBridge {
         let marks = canvas.typing_marks(session.doc());
         let before = canvas.selection().clone();
         let doc_text = session.doc().block(&block).map(|b| b.text().to_string()).unwrap_or_default();
-        // If the user typed over a selection spanning paragraphs, or the text changed during composition,
-        // insert only the typed characters. If a picture was selected, they go into the paragraph below
-        // (`edit::insert_text`)
-        let on_picture = session.doc().block(&block).is_some_and(|b| b.picture().is_some());
+        // If it was typed over a selection across paragraphs, or if the text changed during the conversion,
+        // only the typed text goes in If a picture or the table of contents was selected, it goes into the
+        // paragraph below (`edit::insert_text`)
+        let on_picture = session.doc().block(&block).is_some_and(|b| b.is_whole());
         if before.anchor.block != before.focus.block || doc_text != self.pushed || on_picture {
             let (at, typed) = typed_part(&self.pushed, &t);
             self.block = None;

@@ -270,6 +270,8 @@ pub enum ProposeError {
     NoTarget,
     /// A picture cannot be deleted (only its description can be rewritten).
     Picture(BlockId),
+    /// The table of contents cannot be changed.
+    Toc(BlockId),
     /// The math cannot be read (formula and reason).
     BadFormula(String, String),
     /// There is an empty footnote, or a footnote within a footnote.
@@ -307,6 +309,10 @@ impl fmt::Display for ProposeError {
             ProposeError::Picture(id) => write!(
                 f,
                 "block {id} is a picture; the AI can only rewrite its description (replace), not delete it"
+            ),
+            ProposeError::Toc(id) => write!(
+                f,
+                "block {id} is the table of contents, made automatically from the headings; the AI cannot change or delete it. Edit the headings instead"
             ),
             ProposeError::BadFormula(latex, why) => write!(
                 f,
@@ -394,6 +400,9 @@ fn checked(doc: &Document, base_rev: u64, mut e: Edit, seen: &mut HashSet<(Block
     let b = doc.block(&target).expect("上で確かめた");
     if e.text.contains(PAGE_BREAK_TAG) && !b.text().contains(PAGE_BREAK_TAG) {
         return Err(ProposeError::PageBreakTag);
+    }
+    if b.kind().toc().is_some() && matches!(e.kind, EditKind::Replace | EditKind::Delete) {
+        return Err(ProposeError::Toc(target));
     }
     let described = b.picture().is_some() && matches!(e.kind, EditKind::Replace | EditKind::Delete);
     if described && e.kind == EditKind::Delete {
@@ -964,7 +973,7 @@ pub fn format_line(kind: BlockKind, text: &str) -> String {
     match kind {
         BlockKind::Paragraph if needs_escape(text) => format!("\\{text}"),
         BlockKind::Paragraph => text.to_string(),
-        BlockKind::Cell(_) | BlockKind::Picture => text.to_string(),
+        BlockKind::Cell(_) | BlockKind::Picture | BlockKind::Toc(_) => text.to_string(),
         BlockKind::Heading(l) => format!("{} {text}", "#".repeat(l as usize)),
         BlockKind::ListItem { ordered, depth } => {
             format!("{}{}{text}", "  ".repeat(depth as usize), if ordered { "1. " } else { "- " })
@@ -1200,6 +1209,9 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
     if e.kind == EditKind::PageBreak {
         ops.extend(doc.set_page_break_op(target, e.page_break)?);
         return Ok(out);
+    }
+    if b.kind().toc().is_some() && e.kind != EditKind::InsertAfter {
+        return Err(ModelError::Invalid("AI は目次を変えられない".into()));
     }
     // Pictures only accept rewriting of the description
     if let Some(p) = b.picture().filter(|_| e.kind != EditKind::InsertAfter) {

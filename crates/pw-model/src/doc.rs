@@ -479,8 +479,8 @@ impl Document {
                     return Err(ModelError::Invalid("装飾の範囲が入れる文字の外".into()));
                 }
                 let b = self.get_mut(block)?;
-                if b.attrs.picture.is_some() {
-                    return Err(ModelError::Invalid("画像の段落に文字は入れられない".into()));
+                if b.is_whole() {
+                    return Err(ModelError::Invalid("画像と目次の段落に文字は入れられない".into()));
                 }
                 if *at > b.len() {
                     return Err(ModelError::OutOfRange {
@@ -588,8 +588,8 @@ impl Document {
                 if b.attrs != *before {
                     return Err(ModelError::Mismatch(block.clone()));
                 }
-                if after.picture.is_some() && !b.is_empty() {
-                    return Err(ModelError::Invalid("文字のある段落は画像にできない".into()));
+                if (after.picture.is_some() || after.kind.toc().is_some()) && !b.is_empty() {
+                    return Err(ModelError::Invalid("文字のある段落は画像や目次にできない".into()));
                 }
                 b.attrs = after.clone();
             }
@@ -619,8 +619,14 @@ impl Document {
         if self.blocks.is_empty() {
             return Err("ブロックがない".into());
         }
+        if self.blocks.iter().filter(|b| b.kind().toc().is_some()).count() > 1 {
+            return Err("目次が 2 つ以上ある".into());
+        }
         let mut seen = HashSet::new();
         for b in &self.blocks {
+            if b.is_whole() && !b.is_empty() {
+                return Err(format!("{}: 画像か目次に字がある", b.id));
+            }
             if !seen.insert(&b.id) {
                 return Err(format!("ID が重複: {}", b.id));
             }

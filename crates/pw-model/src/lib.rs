@@ -17,6 +17,7 @@ mod page_break;
 mod picture;
 mod source;
 mod table;
+mod toc;
 pub mod text;
 
 pub use block::{Block, BlockAttrs, BlockId, BlockKind};
@@ -29,3 +30,4 @@ pub use page::{BaseFonts, BodyText, GridSetup, PAPERS, PageSetup};
 pub use picture::{ImageData, Picture};
 pub use source::{ShowNote, Source, has_bad_footnote, read_source, ruby_mark, shown_source};
 pub use table::{Cell, Grid, GridCell, table_blocks, table_range};
+pub use toc::{Toc, TocLine};

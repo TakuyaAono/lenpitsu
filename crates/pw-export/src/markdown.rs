@@ -88,6 +88,14 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
             out.push_str(&format!("![{}](<{}>)\n", if p.decorative { String::new() } else { escape(&p.alt) }, link_target(&to)));
             continue;
         }
+        if let Some(t) = b.kind().toc() {
+            let list = if doc.is_hidden(i) { String::new() } else { toc(doc, t) };
+            if !list.is_empty() {
+                out.push_str(if out.is_empty() { "" } else { "\n" });
+                out.push_str(&list);
+            }
+            continue;
+        }
         // Markdown cannot express empty paragraphs
         if b.is_empty() {
             continue;
@@ -104,6 +112,27 @@ pub fn write_with(doc: &Document, folder: &str, images: &Images) -> String {
     }
     for (i, t) in notes.iter().enumerate() {
         out.push_str(&format!("{}[^{}]: {}\n", if i == 0 && !out.is_empty() { "\n" } else { "" }, i + 1, t));
+    }
+    out
+}
+
+/// The table of contents (an indented list of the texts of the headings). Empty if there are no headings to
+/// list.
+fn toc(doc: &Document, t: pw_model::Toc) -> String {
+    let lines = doc.toc_lines(t.depth);
+    let mut out = String::new();
+    if t.title && !lines.is_empty() {
+        out.push_str(&format!("**{}**\n\n", doc.toc_title()));
+    }
+    // If a level is skipped, puts it one level inside the current one (with too much indent it would be read
+    // as code)
+    let mut open: Vec<u8> = Vec::new();
+    for l in lines {
+        while open.last().is_some_and(|o| *o >= l.level) {
+            open.pop();
+        }
+        out.push_str(&format!("{}- {}\n", "  ".repeat(open.len()), escape(&l.text)));
+        open.push(l.level);
     }
     out
 }

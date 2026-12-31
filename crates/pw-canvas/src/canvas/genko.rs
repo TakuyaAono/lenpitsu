@@ -345,10 +345,10 @@ impl Canvas {
             let on = comp.block.as_ref() == Some(&b.id);
             let same = |p: &Para, text: &str, typed: bool| p.typed.is_some() == typed && p.block.text() == text;
             if on {
-                let picture = b.picture().is_some();
+                let picture = b.is_whole();
                 let attrs = if picture { BlockAttrs::new(BlockKind::Paragraph) } else { b.attrs.clone() };
                 let made = Block::new(b.id.clone(), attrs, &comp.text).with_marks(shift_marks(b, comp));
-                if !now.is_some_and(|p| same(p, made.text(), picture) && p.block.marks() == made.marks() && p.block.picture().is_none()) {
+                if !now.is_some_and(|p| same(p, made.text(), picture) && p.block.marks() == made.marks() && !p.block.is_whole()) {
                     let mut grid = ParaGrid::new(&made, &s.spec, self.typeset);
                     let mut typed = None;
                     if picture {
@@ -578,6 +578,9 @@ impl Canvas {
         let para = self.sheets.paras.get(&b.id)?;
         // Lines skipped by a page break belong to the end of the previous paragraph
         if line >= para.grid.lines {
+            if let Some(p) = i.checked_sub(1).filter(|_| doc.is_hidden(i)).map(|j| &doc.blocks()[j]) {
+                return Some((Position::new(p.id.clone(), p.len()), false));
+            }
             return Some((Position::new(b.id.clone(), if b.picture().is_some() { 0 } else { para.block.len() }), false));
         }
         let range = para.grid.line_cells(line);

@@ -329,6 +329,21 @@ page-break-add = Add a page break
 page-break-drop = Remove a page break
 page-break-before-table = Page break added before the table
 page-break-before-picture = Page break added before the picture
+page-break-before-toc = Page break added before the table of contents
+
+# Table of contents
+toc = Contents
+toc-levels = Headings to include
+toc-level-1 = Large only
+toc-level-2 = To medium
+toc-level-3 = To small
+toc-title = “Contents” title
+toc-remove = Remove
+toc-go = Go to this heading
+toc-exists = There is already a table of contents. It is now selected.
+toc-horizontal-only = Available in horizontal documents.
+toc-docx-note = To correct the page numbers in Word, right-click the contents and choose “Update Field”.
+
 sheet-table = Table
 sheet-picture = Picture
 sheet-picture-no-alt = (no description)
@@ -1478,6 +1493,7 @@ history-reading = Reading…
 history-going-back = Going back…
 history-no-text-change = The text is the same
 history-picture = [{ $text }]
+history-toc = [Contents]
 history-table-row = Table: { $cells }
 history-cell-separator = { " | " }
 history-on = on

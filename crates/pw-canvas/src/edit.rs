@@ -63,9 +63,19 @@ impl Held {
     }
 }
 
-/// Brings a position inside the document (the start if the block is missing, the end if beyond the character
-/// count).
+/// Brings a position into the document (the start if there are no blocks, the end if it is past the number of
+/// characters). Brings it to a position in the document. It is not put on a table of contents that manuscript
+/// paper does not show, but on the paragraph right after it (or before it if there is none).
 pub fn clamp(doc: &Document, p: &Position) -> Position {
+    let hidden = doc.toc().map(|t| t.0).filter(|i| doc.mode == pw_model::Mode::Genko && doc.blocks()[*i].id == p.block);
+    if let Some(i) = hidden {
+        if let Some(n) = doc.blocks().get(i + 1) {
+            return Position::new(n.id.clone(), 0);
+        }
+        if let Some(n) = i.checked_sub(1).map(|j| &doc.blocks()[j]) {
+            return Position::new(n.id.clone(), n.len());
+        }
+    }
     match doc.block(&p.block) {
         Some(b) => Position::new(p.block.clone(), p.offset.min(b.len())),
         None => Position::new(doc.blocks()[0].id.clone(), 0),
@@ -118,6 +128,9 @@ pub fn selected_text(doc: &Document, sel: &Selection) -> String {
     };
     let part = |i: usize| {
         let b = &doc.blocks()[i];
+        if let Some(t) = b.kind().toc() {
+            return if doc.is_hidden(i) { String::new() } else { crate::toc::plain(doc, t) };
+        }
         // Pictures are given as text: the description, or else the file name
         if let Some(p) = b.picture() {
             return if p.alt.is_empty() { p.image.name().to_string() } else { p.alt.clone() };
@@ -137,6 +150,11 @@ pub fn selected_text(doc: &Document, sel: &Selection) -> String {
             None => i,
         };
         let text = (i..=end).map(part).collect::<Vec<_>>().join("\n");
+        // A table of contents that is not shown, or that has no lines, leaves no empty line either
+        if text.is_empty() && doc.blocks()[i].kind().toc().is_some() {
+            i = end + 1;
+            continue;
+        }
         if i > i0 {
             let same_row = matches!((cell(i - 1), cell(i)), (Some(a), Some(c)) if a.table == c.table && a.row == c.row);
             out.push(if same_row { '\t' } else { '\n' });
@@ -199,6 +217,19 @@ pub fn copy_blocks(doc: &Document, sel: &Selection) -> Vec<Block> {
         Block::new(b.id.clone(), attrs, text::slice(b.text(), from..to).unwrap_or("")).with_marks(marks)
     };
     let mut out: Vec<Block> = blocks.iter().enumerate().map(part).collect();
+    if let Some((i, _)) = doc.toc().filter(|(i, _)| doc.is_hidden(*i) && (i0..=i1).contains(i)) {
+        // Manuscript paper does not show it, so it is not copied (tables do not span the table of contents,
+        // so it is removed later, to match the numbers below)
+        let hidden = doc.blocks()[i].id.clone();
+        return copy_tables(doc, i0, i1, one_cell, out).into_iter().filter(|b| b.id != hidden).collect();
+    }
+    out = copy_tables(doc, i0, i1, one_cell, out);
+    out
+}
+
+/// Of the copied paragraphs `out` (`i0..=i1` of the document), turns a table of which only a part is selected
+/// into a table of only those rows and columns.
+fn copy_tables(doc: &Document, i0: usize, i1: usize, one_cell: bool, mut out: Vec<Block>) -> Vec<Block> {
     if !one_cell {
         // Start with the table at the end (changing the first one would shift the numbers)
         let ends = [i1, i0].map(|i| pw_model::table_range(doc.blocks(), i));
@@ -284,6 +315,23 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
         let marks: Vec<Mark> = b.marks().iter().map(fresh).collect();
         *b = b.clone().with_marks(marks);
     }
+    if let Some(at) = blocks.iter().position(|b| b.kind().toc().is_some()) {
+        let doc = session.doc();
+        let (s, e) = ordered(doc, sel);
+        let (i0, i1) = (doc.index_of(&s.block), doc.index_of(&e.block));
+        // A table of contents that disappears with the selection is not counted
+        let has = doc.toc().is_some_and(|(i, _)| sel.is_caret() || Some(i) < i0 || Some(i) > i1);
+        // A document has only one table of contents. Manuscript paper does not show it, and it cannot be in a
+        // table
+        if has || doc.mode == pw_model::Mode::Genko || doc.block(&s.block).is_some_and(is_cell) {
+            let on = blocks.remove(at).attrs.break_before;
+            match blocks.get_mut(at) {
+                Some(next) if on => next.attrs.break_before = true,
+                None if at == 0 => return Ok(sel.clone()),
+                _ => {}
+            }
+        }
+    }
     if blocks.iter().any(is_cell) {
         let doc = session.doc();
         let genko = doc.mode == pw_model::Mode::Genko;
@@ -313,13 +361,15 @@ pub fn insert_blocks(session: &mut Session, sel: &Selection, blocks: &[Block], n
         .map(|(i, b)| Line {
             text: b.text().to_string(),
             marks: b.marks().iter().cloned().collect(),
-            kind: (i > 0 || is_cell(b)).then_some(b.kind()),
+            kind: (i > 0 || is_cell(b) || b.kind().toc().is_some()).then_some(b.kind()),
             picture: b.picture().cloned(),
             page_break: b.attrs.break_before,
         })
         .collect();
     if blocks[0].kind().cell().is_some() {
         // Nor does a table go into the current paragraph
+        lines.insert(0, Line::default());
+    } else if blocks[0].kind().toc().is_some() {
         lines.insert(0, Line::default());
     }
     let doc = session.doc();
@@ -431,7 +481,7 @@ fn range_ops(doc: &Document, sel: &Selection, beyond: bool) -> Result<(Vec<Op>, 
     }
     let mut ops = Vec::new();
     if beyond && (first_table.is_some() || last_table.is_some()) {
-        let picture = |p: &Position| doc.block(&p.block).is_some_and(|b| b.picture().is_some());
+        let picture = |p: &Position| doc.block(&p.block).is_some_and(Block::is_whole);
         if let (Some(i0), Some(i1)) = (doc.index_of(&s.block), doc.index_of(&e.block))
             && !picture(&s)
             && !picture(&e)
@@ -446,7 +496,7 @@ fn range_ops(doc: &Document, sel: &Selection, beyond: bool) -> Result<(Vec<Op>, 
     let i0 = doc.index_of(&s.block).ok_or(ModelError::NoBlock(s.block.clone()))?;
     let i1 = doc.index_of(&e.block).ok_or(ModelError::NoBlock(e.block.clone()))?;
     let first = &doc.blocks()[i0];
-    if first.picture().is_some() || doc.blocks()[i1].picture().is_some() {
+    if first.is_whole() || doc.blocks()[i1].is_whole() {
         return picture_range_ops(doc, &s, &e, i0..i1 + 1);
     }
     if !joinable(first, &doc.blocks()[i1]) {
@@ -455,12 +505,16 @@ fn range_ops(doc: &Document, sel: &Selection, beyond: bool) -> Result<(Vec<Op>, 
     if s.offset < first.len() {
         ops.push(doc.delete_text_op(&s.block, s.offset..first.len())?);
     }
-    // Delete the blocks between and the last block (after each deletion the preceding one is the first block)
-    for b in &doc.blocks()[i0 + 1..=i1] {
-        ops.push(Op::DeleteBlock {
-            after: Some(s.block.clone()),
-            block: b.clone(),
-        });
+    // Deletes the blocks in between and the last block (after each deletion, the one before is the first
+    // block or the table of contents that was kept)
+    let mut after = s.block.clone();
+    for (i, b) in doc.blocks().iter().enumerate().take(i1 + 1).skip(i0 + 1) {
+        // A table of contents that is not visible is kept, so that it is not lost unnoticed
+        if doc.is_hidden(i) {
+            after = b.id.clone();
+            continue;
+        }
+        ops.push(Op::DeleteBlock { after: Some(after.clone()), block: b.clone() });
     }
     // Move the rest of the last block (after the selection) to the first block
     let last = &doc.blocks()[i1];
@@ -476,10 +530,11 @@ fn range_ops(doc: &Document, sel: &Selection, beyond: bool) -> Result<(Vec<Op>, 
     Ok((ops, s))
 }
 
-/// Ops that delete a selection with a picture at an end. The pictures at the ends are deleted too. If there
-/// are only pictures, an empty paragraph is left where the first one was.
+/// The Ops that delete a selection that has a picture or the table of contents at an end. What is at the ends
+/// is deleted too. If nothing else is left, an empty paragraph stays in place of the first one. A table of
+/// contents that is not visible is kept.
 fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::ops::Range<usize>) -> Result<(Vec<Op>, Position), ModelError> {
-    let is_picture = |i: usize| doc.blocks()[i].picture().is_some();
+    let is_picture = |i: usize| doc.blocks()[i].is_whole();
     let (mut a, mut z) = (blocks.start, blocks.end);
     while a < z && is_picture(a) {
         a += 1;
@@ -487,7 +542,7 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
     while a < z && is_picture(z - 1) {
         z -= 1;
     }
-    let mut gone: Vec<usize> = (blocks.start..a).chain(z..blocks.end).collect();
+    let mut gone: Vec<usize> = (blocks.start..a).chain(z.max(a)..blocks.end).filter(|i| !doc.is_hidden(*i)).collect();
     let mut ops = Vec::new();
     let mut scratch = doc.clone();
     let mut push = |ops: &mut Vec<Op>, op: Op| -> Result<(), ModelError> {
@@ -496,9 +551,10 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
         Ok(())
     };
     let only = a == z;
-    if only {
-        gone.remove(0);
+    if only && gone.is_empty() {
+        return Ok((ops, s.clone()));
     }
+    let left = only.then(|| gone.remove(0));
     for i in gone {
         // The earlier Ops change the preceding paragraph, so compute the remaining preceding paragraph in the
         // order of deletion (from the front)
@@ -507,8 +563,8 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
         let after = doc.blocks()[..i].iter().rev().map(|b| b.id.clone()).find(|id| !deleted(id));
         push(&mut ops, Op::DeleteBlock { after, block })?;
     }
-    if only {
-        let id = doc.blocks()[blocks.start].id.clone();
+    if let Some(left) = left {
+        let id = doc.blocks()[left].id.clone();
         push(&mut ops, picture::emptied(doc, &id)?)?;
         return Ok((ops, Position::new(id, 0)));
     }
@@ -518,6 +574,11 @@ fn picture_range_ops(doc: &Document, s: &Position, e: &Position, blocks: std::op
     let (rest, at) = range_ops(&scratch, &Selection { anchor: from, focus: to }, true)?;
     ops.extend(rest);
     Ok((ops, at))
+}
+
+/// The selected picture or table of contents.
+pub fn whole_at<'a>(doc: &'a Document, sel: &Selection) -> Option<&'a Block> {
+    sel.is_caret().then(|| doc.block(&sel.focus.block)).flatten().filter(|b| b.is_whole())
 }
 
 fn is_tcy(m: &Mark) -> bool {
@@ -692,7 +753,7 @@ fn without_cut_ruby(b: &Block, at: usize) -> Vec<Mark> {
 /// Whether two may be joined into one paragraph (a table cell is not joined with the outside or with another
 /// cell).
 fn joinable(a: &Block, b: &Block) -> bool {
-    if a.picture().is_some() || b.picture().is_some() {
+    if a.is_whole() || b.is_whole() {
         return false;
     }
     match (a.kind().cell(), b.kind().cell()) {
@@ -733,7 +794,7 @@ fn clear_range_ops(
         let b = &doc.blocks()[i];
         let ends = b.id == at.block || b.id == s.block && !first_gone || b.id == e.block && !last_gone;
         let extra = prev.is_some_and(|p| p.kind().cell().is_some() && joinable(p, b));
-        if !ends && (b.kind().cell().is_none() || whole(i) || extra) {
+        if !ends && !doc.is_hidden(i) && (b.kind().cell().is_none() || whole(i) || extra) {
             ops.push(Op::DeleteBlock { after: prev.map(|p| p.id.clone()), block: b.clone() });
             continue;
         }
@@ -742,7 +803,7 @@ fn clear_range_ops(
         if from < to {
             ops.extend(delete_ops(doc, &b.id, from..to)?);
         }
-        if first_gone && last_gone {
+        if first_gone && last_gone && !doc.is_hidden(i) {
             ops.push(picture::emptied(doc, &b.id)?);
         }
         prev = Some(b);
@@ -902,7 +963,7 @@ pub fn overwrites_at(doc: &Document, at: &Position) -> bool {
 /// Number of characters after `at` that overwrite can replace (up to `n`. Stops before objects and line
 /// breaks).
 fn replaceable(b: &Block, at: usize, n: usize) -> usize {
-    if b.picture().is_some() {
+    if b.is_whole() {
         return 0;
     }
     let rest = text::slice(b.text(), at..b.len()).unwrap_or("");
@@ -980,8 +1041,8 @@ fn after_ops(doc: &Document, ops: &[Op], id: &BlockId) -> Result<Block, ModelErr
 /// Inserts a sequence of paragraphs (the first into the current paragraph, the rest as new paragraphs).
 fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coalesce: Coalesce, now_ms: u64) -> Result<Selection, ModelError> {
     let (mut ops, mut at) = delete_range_ops(session.doc(), sel)?;
-    // If a picture is selected, the paragraph right below
-    let on = picture::picture_at(session.doc(), &Selection::caret(at.clone())).map(|b| b.id.clone());
+    // If a picture or the table of contents is selected, goes to the paragraph right below
+    let on = whole_at(session.doc(), &Selection::caret(at.clone())).map(|b| b.id.clone());
     if let Some(id) = on.filter(|_| ops.is_empty()) {
         (ops, at, _) = picture::below(session, &id)?;
     }
@@ -1042,7 +1103,8 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
     let mut lines = lines;
     // If it ends with a picture or a table, the following text becomes a separate paragraph. After a table,
     // leave a paragraph to continue writing in
-    let on_picture = lines.last().is_some_and(|l| l.picture.is_some());
+    let is_toc = |l: &Line| l.kind.is_some_and(|k| k.toc().is_some());
+    let on_picture = lines.last().is_some_and(|l| l.picture.is_some() || is_toc(l));
     let is_table = |l: &Line| l.kind.is_some_and(|k| k.cell().is_some());
     let next = session.doc().index_of(&at.block).and_then(|i| session.doc().blocks().get(i + 1));
     let on_table = lines.last().is_some_and(is_table) && next.is_none_or(is_cell);
@@ -1050,10 +1112,15 @@ fn insert_lines(session: &mut Session, sel: &Selection, lines: Vec<Line>, coales
         lines.push(Line::default());
     }
     let last = lines.len() - 1;
-    let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some() || is_table(l));
+    let first_picture = lines[0].text.is_empty() && lines.get(1).is_some_and(|l| l.picture.is_some() || is_table(l) || is_toc(l));
     for (i, line) in lines.into_iter().enumerate().skip(1) {
-        if let Some(p) = line.picture {
-            let attrs = BlockAttrs { break_before: line.page_break, ..BlockAttrs::picture(p) };
+        let whole = match (line.picture, line.kind) {
+            (Some(p), _) => Some(BlockAttrs::picture(p)),
+            (None, Some(k)) if k.toc().is_some() => Some(BlockAttrs::new(k)),
+            _ => None,
+        };
+        if let Some(whole) = whole {
+            let attrs = BlockAttrs { break_before: line.page_break, ..whole };
             let nb = session.doc_for_ops().new_block(attrs, "");
             let id = nb.id.clone();
             ops.push(Op::InsertBlock { after: Some(prev), block: nb });
@@ -1123,7 +1190,7 @@ pub fn insert_math(session: &mut Session, sel: &Selection, latex: &str, display:
 pub fn footnote_place(doc: &Document, sel: &Selection) -> Option<(Position, bool)> {
     let (s, e) = ordered(doc, sel);
     let b = doc.block(&e.block)?;
-    if b.picture().is_some() || b.display_math().is_some() {
+    if b.is_whole() || b.display_math().is_some() {
         return None;
     }
     if let Some(at) = e.offset.checked_sub(1)
@@ -1231,7 +1298,7 @@ pub(crate) fn drop_stale_break(doc: &Document) -> Result<Option<Op>, ModelError>
 /// Enter: splits the paragraph. In an empty list item, leaves the list and makes it body text.
 pub fn split(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Selection, ModelError> {
     let doc = session.doc();
-    if let Some(b) = picture::picture_at(doc, sel) {
+    if let Some(b) = whole_at(doc, sel) {
         let after = Some(b.id.clone());
         let nb = session.doc_for_ops().new_block(BlockAttrs::new(BlockKind::Paragraph), "");
         let caret = Selection::caret(Position::new(nb.id.clone(), 0));
@@ -1307,6 +1374,7 @@ fn split_at(
 pub enum BrokeBefore {
     Table,
     Picture,
+    Toc,
 }
 
 /// Adds a page break (Ctrl+Enter). Selected characters are deleted first, as with Enter. Tables and pictures
@@ -1319,7 +1387,7 @@ pub fn insert_page_break(session: &mut Session, sel: &Selection, now_ms: u64) ->
     let whole = if doc.blocks()[i].kind().cell().is_some() {
         Some(BrokeBefore::Table)
     } else {
-        picture::picture_at(doc, sel).map(|_| BrokeBefore::Picture)
+        whole_at(doc, sel).map(|b| if b.picture().is_some() { BrokeBefore::Picture } else { BrokeBefore::Toc })
     };
     if let Some(w) = whole {
         let i = doc.page_break_owner(i);
@@ -1341,7 +1409,7 @@ pub fn insert_page_break(session: &mut Session, sel: &Selection, now_ms: u64) ->
     if at.offset > 0 {
         return Ok((split_at(session, sel, ops, at, now.blocks()[i].clone(), true, now_ms)?, None));
     }
-    if i == 0 || now.page_break_at(i) {
+    if i == 0 || now.page_break_shown(i) {
         let attrs = BlockAttrs { break_before: i > 0, ..BlockAttrs::new(BlockKind::Paragraph) };
         let nb = session.doc_for_ops().new_block(attrs, "");
         ops.push(Op::InsertBlock { after: i.checked_sub(1).map(|j| now.blocks()[j].id.clone()), block: nb });
@@ -1352,13 +1420,18 @@ pub fn insert_page_break(session: &mut Session, sel: &Selection, now_ms: u64) ->
 
 /// Removes the page break before a paragraph (the first paragraph for a table).
 pub fn remove_page_break(session: &mut Session, sel: &Selection, id: &BlockId, now_ms: u64) -> Result<Selection, ModelError> {
-    let ops = Vec::from_iter(session.doc().set_page_break_op(id, false)?);
+    let doc = session.doc();
+    let mut ops = Vec::from_iter(doc.set_page_break_op(id, false)?);
+    // A page break of a table of contents that is not visible is shown as belonging to this paragraph
+    if let Some(p) = doc.index_of(id).and_then(|i| i.checked_sub(1)).filter(|p| doc.is_hidden(*p)) {
+        ops.extend(doc.set_page_break_op(&doc.blocks()[p].id, false)?);
+    }
     commit(session, sel, ops, sel.clone(), Coalesce::Never, now_ms)
 }
 
 /// BackSpace.
 pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<Selection, ModelError> {
-    if let Some(id) = picture::picture_at(session.doc(), sel).map(|b| b.id.clone()) {
+    if let Some(id) = whole_at(session.doc(), sel).map(|b| b.id.clone()) {
         return picture::delete(session, sel, &id, now_ms);
     }
     let doc = session.doc();
@@ -1381,7 +1454,7 @@ pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<
     // At the start of a block: a list item goes back to body text; otherwise join with the preceding block
     let i = doc.index_of(&p.block).ok_or(ModelError::NoBlock(p.block.clone()))?;
     let b = doc.blocks()[i].clone();
-    if doc.page_break_at(i) {
+    if doc.page_break_shown(i) {
         return remove_page_break(session, sel, &b.id, now_ms);
     }
     if matches!(b.kind(), BlockKind::ListItem { .. }) {
@@ -1390,10 +1463,9 @@ pub fn backspace(session: &mut Session, sel: &Selection, now_ms: u64) -> Result<
         let op = doc.set_attrs_op(&b.id, a)?;
         return commit(session, sel, vec![op], sel.clone(), Coalesce::Never, now_ms);
     }
-    if i == 0 {
+    let Some(prev) = (0..i).rev().find(|j| !doc.is_hidden(*j)).map(|j| doc.blocks()[j].clone()) else {
         return Ok(sel.clone());
-    }
-    let prev = doc.blocks()[i - 1].clone();
+    };
     if !joinable(&prev, &b) {
         if b.kind().cell().is_some() {
             return Ok(sel.clone());
@@ -1435,7 +1507,7 @@ pub fn delete_forward(
     sel: &Selection,
     now_ms: u64,
 ) -> Result<Selection, ModelError> {
-    if let Some(id) = picture::picture_at(session.doc(), sel).map(|b| b.id.clone()) {
+    if let Some(id) = whole_at(session.doc(), sel).map(|b| b.id.clone()) {
         return picture::delete(session, sel, &id, now_ms);
     }
     let doc = session.doc();
@@ -1450,15 +1522,16 @@ pub fn delete_forward(
         let ops = delete_ops(doc, &p.block, p.offset..p.offset + 1)?;
         return commit(session, sel, ops, Selection::caret(p), Coalesce::Never, now_ms);
     }
-    let Some(next) = doc.blocks().get(i + 1).cloned() else {
+    let Some(j) = (i + 1..doc.blocks().len()).find(|j| !doc.is_hidden(*j)) else {
         return Ok(sel.clone());
     };
-    if doc.page_break_at(i + 1) {
+    let next = doc.blocks()[j].clone();
+    if doc.page_break_shown(j) {
         return remove_page_break(session, sel, &next.id, now_ms);
     }
     if !joinable(&b, &next) {
-        // If the next one is a picture, select it before deleting
-        if next.picture().is_some() && !b.is_empty() && b.kind().cell().is_none() {
+        // If a picture or the table of contents is next, selects it before deleting
+        if next.is_whole() && !b.is_empty() && b.kind().cell().is_none() {
             return Ok(Selection::caret(Position::new(next.id.clone(), 0)));
         }
         if b.kind().cell().is_some() || !b.is_empty() {
@@ -1542,7 +1615,7 @@ pub fn toggle_mark(
 
 /// Whether the paragraph may become a heading or a list item (table cells and pictures do not change).
 fn restylable(b: &Block) -> bool {
-    b.kind().cell().is_none() && b.picture().is_none()
+    b.kind().cell().is_none() && !b.is_whole()
 }
 
 /// Changes the kind of the blocks in the selection (table cells and pictures do not change).

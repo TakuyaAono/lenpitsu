@@ -88,7 +88,7 @@ impl Canvas {
     pub(super) fn break_look(&self, doc: &Document, i: usize) -> Option<Look> {
         let id = &doc.blocks()[i].id;
         let proposed = self.suggestions.iter().filter(|s| s.block == *id).find_map(|s| s.page_break);
-        match (doc.page_break_at(i), proposed) {
+        match (doc.page_break_shown(i), proposed) {
             (true, _) if self.picked_break.as_ref() == Some(id) => Some(Look::Picked),
             (true, Some(false)) => Some(Look::Remove),
             (true, _) => Some(Look::Plain),
@@ -99,7 +99,7 @@ impl Canvas {
 
     /// Checks whether the selected page break still exists.
     pub(super) fn check_picked_break(&mut self, doc: &Document) {
-        let there = |id: &BlockId| doc.index_of(id).is_some_and(|i| doc.page_break_at(i));
+        let there = |id: &BlockId| doc.index_of(id).is_some_and(|i| doc.page_break_shown(i));
         if self.composition.block.is_some() || !self.picked_break.as_ref().is_some_and(there) {
             self.picked_break = None;
         }

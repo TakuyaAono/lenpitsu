@@ -174,12 +174,29 @@ pub fn to_frame_pages(doc: &Document, image: &dyn Fn(usize) -> Option<String>) -
                         })),
                         None => instead.iter().for_each(|r| run_texts(doc, r, &mut fp.items)),
                     },
+                    Item::Dots { x1, x2, y, size, step, color } => {
+                        let mut d = String::new();
+                        for x in crate::dots(*x1, *x2, *size, *step) {
+                            let s = fx::num(px(*size));
+                            d.push_str(&format!("M{} {}h{s}v{s}h-{s}Z", fx::num(px(x)), fx::num(px(y - size / 2.0))));
+                        }
+                        fp.items.push(fx::Item::Path(fx::Path { d, fill: Some(color.css()), stroke: None, stroke_width: 0.0 }));
+                    }
+                    Item::Goto { x, y, w, h, page, label } => fp.items.push(fx::Item::Link(fx::Link {
+                        x: px(*x),
+                        y: px(*y),
+                        width: px(*w),
+                        height: px(*h),
+                        href: crate::page_file(*page),
+                        label: Some(label.clone()),
+                    })),
                     Item::Link { x, y, w, h, url } => fp.items.push(fx::Item::Link(fx::Link {
                         x: px(*x),
                         y: px(*y),
                         width: px(*w),
                         height: px(*h),
                         href: url.clone(),
+                        label: None,
                     })),
                     Item::Rect { x, y, w, h, stroke, fill } => fp.items.push(fx::Item::Path(fx::Path {
                         d: format!(

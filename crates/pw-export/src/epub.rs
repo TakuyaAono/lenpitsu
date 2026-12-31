@@ -286,7 +286,7 @@ fn build_layout(doc: &Document, title: &str, lang: &str, flow_hash: &str, embedd
     let opts = fx::PageOptions { title: title.into(), lang: lang.into(), css_href: "css/page.css".into() };
     let mut toc = Vec::new();
     for (i, page) in frame_pages.iter().enumerate() {
-        let name = format!("page-{:04}.xhtml", i + 1);
+        let name = pw_page::page_file(i);
         files.push((format!("layout/{name}"), fx::page_xhtml(page, &opts).into_bytes()));
         let mut item = Item::new(format!("pg{:04}", i + 1), &name, "application/xhtml+xml");
         if fx::uses_svg(page) {

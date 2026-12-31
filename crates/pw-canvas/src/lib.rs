@@ -19,8 +19,11 @@ mod ime;
 mod ime_system;
 #[cfg(test)]
 mod page_break_tests;
+#[cfg(test)]
+mod toc_tests;
 pub mod picture;
 pub mod table;
+pub mod toc;
 
 pub use canvas::{ClipLink, 
     Canvas, CanvasFonts, CanvasOutput, Composition, MathView, OpenObject, Pasted, Reveal, Suggestion, SuggestionAction,

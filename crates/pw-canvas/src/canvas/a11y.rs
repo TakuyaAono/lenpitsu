@@ -80,10 +80,14 @@ impl Canvas {
             let base = self.origin + vec2(g.x, g.top);
             let lines: Vec<_> = c.layout.lines().collect();
             let n_lines = lines.len().max(1);
-            if let Some(p) = doc.blocks().get(bi).and_then(|b| b.picture()).filter(|_| self.composition.block.as_ref() != Some(&g.id)) {
-                // For pictures, have the description read (a character can be up to 255 bytes long, so pass
-                // it in pieces)
-                let spoken = if p.alt.is_empty() || p.decorative { pw_i18n::tr("picture-spoken-none") } else { pw_i18n::t!("picture-spoken", alt = p.alt.as_str()) };
+            if let Some(b) = doc.blocks().get(bi).filter(|b| b.is_whole() && self.composition.block.as_ref() != Some(&g.id)) {
+                // For a picture, the description is read aloud (a run is limited to 255 bytes, so it is
+                // passed in parts). The lines of the table of contents are read separately as links
+                let spoken = if let Some(p) = b.picture() {
+                    if p.alt.is_empty() || p.decorative { pw_i18n::tr("picture-spoken-none") } else { pw_i18n::t!("picture-spoken", alt = p.alt.as_str()) }
+                } else {
+                    pw_i18n::tr("toc")
+                };
                 let mut lens: Vec<u8> = Vec::new();
                 let mut rest = spoken.as_str();
                 while !rest.is_empty() {
@@ -92,7 +96,7 @@ impl Canvas {
                     rest = &rest[n..];
                 }
                 lens.push(1);
-                let r = self.picture_rect(&g.id).unwrap_or(Rect::from_min_size(base, vec2(1.0, 1.0)));
+                let r = self.picture_rect(&g.id).or_else(|| self.toc_rect(&g.id)).unwrap_or(Rect::from_min_size(base, vec2(1.0, 1.0)));
                 let run_id = id.with(("a11y", g.id.as_str(), "picture"));
                 child.interact(r, run_id, Sense::hover());
                 ctx.accesskit_node_builder(run_id, |b| {

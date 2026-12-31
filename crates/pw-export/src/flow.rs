@@ -1,16 +1,18 @@
-//! Converts between the XHTML of the reflowable version (manuscript) and the document model.
+//! Goes between the XHTML of the reflowable version (the manuscript) and the document model.
 //!
-//! Writing: splits into chapter files at each level 1 heading. A block is one element (`h1` to `h6`, `p`,
-//! `li` of `ul`/`ol`, `td`/`th` of tables), with the block ID as `id` and the style name as `class`. If the
-//! page breaks before it, `pw-break` is added to `class` (on `table` for tables). Marks are `strong`, `em`,
-//! `u`, `s`, `sup`, `sub` and `a`; the font is `font-family` on a `span`, furigana is `ruby`, and math is
-//! `math` (the original LaTeX is kept in `annotation`). Reading: reads the elements above, and keeps only the
-//! text inside unknown elements. Math without a LaTeX annotation cannot be read.
+//! Writing: divided into a chapter file at each level 1 heading. A block is one element (`h1` to `h6`, `p`,
+//! `li` of `ul`/`ol`, `td`/`th` of a table), the block ID is `id`, and the style name is `class`. One with a
+//! page break before it also gets `pw-break` in its `class` (for a table, on `table`). Marks are `strong`,
+//! `em`, `u`, `s`, `sup`, `sub` and `a`, and fonts are `font-family` of a `span`. The table of contents is a
+//! `nav` (its `class` is `pw-toc`; its contents are made from the headings each time it is written, and
+//! dropped when read), ruby is `ruby`, and math is `math` (the original LaTeX stays in `annotation`).
+//! Reading: reads the elements above, and keeps only the text inside unknown elements. Math without the LaTeX
+//! annotation cannot be read.
 
 use std::collections::{HashMap, HashSet};
 
 use epub_multi::escape;
-use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, ImageData, Mark, MarkKind, Mode, OBJECT, Picture, text};
+use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Cell, Document, Grid, IdGen, ImageData, Mark, MarkKind, Mode, OBJECT, Picture, Toc, text};
 use quick_xml::Reader;
 use quick_xml::events::{BytesStart, Event};
 
@@ -36,6 +38,7 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
         }
         groups.last_mut().expect("直前に足した").push(b);
     }
+    let toc = toc_xhtml(doc, &groups);
     let mut from = 0;
     groups
         .iter()
@@ -50,18 +53,67 @@ pub fn chapters(doc: &Document, title: &str) -> Vec<Chapter> {
                 .unwrap_or_else(|| title.to_string());
             Chapter {
                 href: format!("text/ch-{:03}.xhtml", i + 1),
-                xhtml: chapter_xhtml(doc, &label, g, first, &images),
+                xhtml: chapter_xhtml(doc, &label, g, first, &images, &toc),
                 label,
             }
         })
         .collect()
 }
 
+/// The class of the element of the table of contents.
+const TOC: &str = "pw-toc";
+
+/// The contents of the table of contents (the title, and a list of links to the headings). Empty if there are
+/// no headings to list, and on manuscript paper.
+fn toc_xhtml(doc: &Document, groups: &[Vec<&Block>]) -> String {
+    let Some((_, toc)) = doc.toc().filter(|_| doc.mode == Mode::Yokogaki) else { return String::new() };
+    let lines = doc.toc_lines(toc.depth);
+    if lines.is_empty() {
+        return String::new();
+    }
+    // The chapters with the headings (in the order of their numbers)
+    let ends: Vec<usize> = groups.iter().scan(0, |n, g| { *n += g.len(); Some(*n) }).collect();
+    let chapter = |i: usize| ends.partition_point(|e| *e <= i);
+    let home = chapter(doc.toc().expect("上で確かめた").0);
+    let mut s = String::new();
+    if toc.title {
+        s.push_str(&format!("<p class=\"pw-toc-title\">{}</p>\n", escape(doc.toc_title())));
+    }
+    // Whether an li of an item is open in the open lists
+    let mut open: Vec<bool> = Vec::new();
+    for l in &lines {
+        while open.len() > usize::from(l.level) {
+            s.push_str(if open.pop() == Some(true) { "</li>\n</ol>\n" } else { "</ol>\n" });
+        }
+        if open.len() == usize::from(l.level) && open.pop() == Some(true) {
+            s.push_str("</li>\n");
+            open.push(false);
+        }
+        while open.len() < usize::from(l.level) {
+            // If a level is skipped, wraps it in an item without contents
+            if let Some(li) = open.last_mut().filter(|li| !**li) {
+                s.push_str("<li class=\"pw-wrap\">\n");
+                *li = true;
+            }
+            s.push_str("<ol>\n");
+            open.push(false);
+        }
+        let to = chapter(l.block);
+        let file = if to == home { String::new() } else { format!("ch-{:03}.xhtml", to + 1) };
+        s.push_str(&format!("<li><a href=\"{file}#{}\">{}</a>", escape(doc.blocks()[l.block].id.as_str()), escape(&l.text)));
+        *open.last_mut().expect("上で開いた") = true;
+    }
+    while let Some(li) = open.pop() {
+        s.push_str(if li { "</li>\n</ol>\n" } else { "</ol>\n" });
+    }
+    s
+}
+
 /// Class put on elements with a page break before them.
 pub(crate) const BREAK: &str = "pw-break";
 
 /// XHTML of a chapter. `from` is the number of its first block in the document.
-fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, images: &Images) -> String {
+fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, images: &Images, toc: &str) -> String {
     let lang = if doc.meta.language.is_empty() { "ja" } else { doc.meta.language.as_str() };
     let mut s = String::new();
     s.push_str("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<!DOCTYPE html>\n");
@@ -148,6 +200,16 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, im
                 s.push_str(&format!("<p{attrs}>"));
                 inline(&mut s, b, &mut notes);
                 s.push_str("</p>\n");
+            }
+            BlockKind::Toc(t) => {
+                close_all(&mut s, &mut lists);
+                let class = if page { format!("{TOC} {BREAK}") } else { TOC.into() };
+                let title = if t.title { "" } else { " data-title=\"no\"" };
+                s.push_str(&format!(
+                    "<nav id=\"{}\" class=\"{class}\" role=\"doc-toc\" data-depth=\"{}\"{title}>\n{toc}</nav>\n",
+                    escape(b.id.as_str()),
+                    t.depth
+                ));
             }
             BlockKind::Picture => {
                 close_all(&mut s, &mut lists);
@@ -573,6 +635,16 @@ fn picture(
     p.decorative = p.alt.is_empty() && matches!(attr(e, "role").as_deref(), Some("presentation" | "none"));
     let attrs = BlockAttrs { style: class.filter(|c| !c.is_empty()), ..BlockAttrs::picture(p) };
     out.push(Block::new(id, attrs, ""));
+}
+
+/// Reads the element of the table of contents (not its contents).
+fn toc_block(e: &BytesStart, ids: &mut IdGen, taken: &mut HashSet<BlockId>) -> Block {
+    let depth = attr(e, "data-depth").and_then(|d| d.trim().parse().ok()).filter(|d| (1..=3).contains(d)).unwrap_or(3);
+    let kind = BlockKind::Toc(Toc { depth, title: attr(e, "data-title").as_deref() != Some("no") });
+    let id = attr(e, "id").and_then(BlockId::new).filter(|i| !taken.contains(i));
+    let id = id.unwrap_or_else(|| ids.next(kind, |i| taken.contains(i)));
+    taken.insert(id.clone());
+    Block::new(id, BlockAttrs::new(kind), "")
 }
 
 /// The parts of an EPUB that Lenpitsu does not write back.
@@ -1014,6 +1086,18 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         push_unique(&mut notes.flattened, "figcaption");
                         cur = Some(Building::new(attr(&e, "id"), None, BlockKind::Paragraph));
                     }
+                    // The contents are made again from the headings, so they are not read. A second one, or
+                    // one in a table or a list, cannot be held either
+                    "nav" if attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == TOC)) => {
+                        skip = 1;
+                        if table.is_none() && lists.is_empty() && !out.iter().any(|b| b.kind().toc().is_some()) {
+                            finish(&mut cur, out, ids, &mut taken, exact);
+                            out.push(toc_block(&e, ids, &mut taken));
+                            if page.0 {
+                                breaks.push(out.len() - 1);
+                            }
+                        }
+                    }
                     "figure" | "svg" | "script" | "style" | "aside" => {
                         push_unique(&mut notes.skipped, &name);
                         skip = 1;
@@ -1200,6 +1284,16 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                 }
                 if skip == 0 && name == "tr" && nested == 0 && let Some(t) = &mut table {
                     t.next_row();
+                }
+                if skip == 0 && in_body && name == "nav" && cur.is_none() && table.is_none() && lists.is_empty()
+                    && attr(&e, "class").is_some_and(|c| c.split_whitespace().any(|c| c == TOC))
+                    && !out.iter().any(|b| b.kind().toc().is_some())
+                {
+                    if page_breaks(&e).0 {
+                        breaks.push(out.len());
+                    }
+                    out.push(toc_block(&e, ids, &mut taken));
+                    continue;
                 }
                 if skip == 0 && in_body && name == "img" {
                     let in_table = table.is_some();

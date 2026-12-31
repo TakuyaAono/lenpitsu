@@ -109,7 +109,7 @@ fn synthetic_styles_and_links() {
         height: 100.0,
         items: vec![
             Item::Text(Text { x: 0.0, baseline: 20.0, size: 10.0, font: f, color: "#000".into(), text: "字".into(), letter_spacing: 0.0, width: 10.0 }),
-            Item::Link(frame_xhtml::Link { x: 0.0, y: 10.0, width: 10.0, height: 12.0, href: "https://example.com/?a=1&b=2".into() }),
+            Item::Link(frame_xhtml::Link { x: 0.0, y: 10.0, width: 10.0, height: 12.0, href: "https://example.com/?a=1&b=2".into(), label: None }),
         ],
         src_ids: vec![],
     };

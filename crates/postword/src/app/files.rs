@@ -681,6 +681,9 @@ impl App {
                 if frames > 0 && matches!(form, Export::Pdf | Export::Docx) {
                     msg = format!("{msg} {}", t!("file-exported-pictures", count = frames));
                 }
+                if form == Export::Docx && self.has_shown_toc() {
+                    msg = format!("{msg} {}", t!("toc-docx-note"));
+                }
                 self.notify(msg);
             }
             Err(e) => self.notify(t!("file-export-failed", error = e)),

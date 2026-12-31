@@ -230,11 +230,15 @@ pub fn note_grids(doc: &Document, used: u32, spec: &GridSpec, t: &Typeset) -> Ve
 /// First line of paragraph `i`, when the paragraphs before it used `used` lines. With a page break, skips to
 /// the start of the next sheet.
 pub fn first_line(doc: &Document, i: usize, used: u32, spec: &GridSpec) -> u32 {
-    if doc.page_break_at(i) { used.next_multiple_of(u32::from(spec.lines_per_page.max(1))) } else { used }
+    if doc.page_break_shown(i) { used.next_multiple_of(u32::from(spec.lines_per_page.max(1))) } else { used }
 }
 
 impl ParaGrid {
+    /// The table of contents is not shown, so it uses no lines.
     pub fn new(b: &Block, spec: &GridSpec, t: &Typeset) -> Self {
+        if b.kind().toc().is_some() {
+            return Self::default();
+        }
         Self::of_text(GridText::of(b), spec, t)
     }
 

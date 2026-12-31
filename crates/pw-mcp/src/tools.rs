@@ -665,6 +665,7 @@ fn kind_name(k: BlockKind) -> String {
         BlockKind::ListItem { ordered: false, .. } => "bullet".into(),
         BlockKind::ListItem { ordered: true, .. } => "numbered".into(),
         BlockKind::Picture => "picture".into(),
+        BlockKind::Toc(_) => "toc".into(),
     }
 }
 
@@ -677,6 +678,10 @@ fn block_note(b: &Block) -> String {
             (false, false) => "description follows",
         };
         return format!(" <picture, width {}%, {about}>", f32::from(p.width) / 10.0);
+    }
+    // Headings in the table of contents are not returned (they are in the text too)
+    if b.kind().toc().is_some() {
+        return " <toc>".into();
     }
     b.kind().cell().map(|_| format!(" <{}>", kind_name(b.kind()))).unwrap_or_default()
 }

@@ -11,7 +11,7 @@ use parley::{
     LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
 };
 use pw_export::typeset::Typeset;
-use pw_model::{
+use pw_model::{Block, 
     BlockId, BlockKind, Document, Grid, Mark, MarkKind, Position, Selection, Session, table_range, text,
 };
 
@@ -21,6 +21,7 @@ mod inline;
 mod page_break;
 mod picture;
 mod suggest;
+mod toc;
 
 pub use inline::{CanvasFonts, MathView, OpenObject};
 pub use suggest::{Suggestion, SuggestionAction, keep_underlines};
@@ -89,6 +90,8 @@ fn block_style(kind: BlockKind) -> BlockStyle {
             ..body
         },
         BlockKind::Picture => BlockStyle { space_before: 8.0, space_after: 16.0, ..body },
+        // One line of the table of contents (`depth` is the level of its heading)
+        BlockKind::Toc(t) => BlockStyle { weight: if t.depth == 1 { 700.0 } else { 400.0 }, space_after: 0.0, indent: 16.0 * 1.2 * f32::from(t.depth.saturating_sub(1)), ..body },
         // The table layout decides the space before and after
         BlockKind::Cell(c) => BlockStyle {
             weight: if c.header { 700.0 } else { 400.0 },
@@ -280,6 +283,8 @@ pub struct Canvas {
     copied: Option<Copied>,
     /// The way to copy to and from Lenpitsu in another window.
     clip: Option<ClipLink>,
+    /// The table of contents in horizontal writing.
+    toc: toc::TocView,
     pictures: picture::Pictures,
     picture_geoms: Vec<picture::PictureGeom>,
     resize: Option<picture::Resize>,
@@ -400,6 +405,7 @@ impl Canvas {
             hold_caret: false,
             copied: None,
             clip: None,
+            toc: Default::default(),
             pictures: picture::Pictures::new(),
             picture_geoms: Vec::new(),
             resize: None,
@@ -632,7 +638,9 @@ impl Canvas {
         // Layout (only changed blocks are laid out again)
         self.follow_language(session.doc());
         let genko = self.begin_genko(session.doc());
+        let mut grown = 0.0;
         let size = if genko {
+            self.toc.clear();
             self.update_card(session.doc());
             let before = self.sheets.zoom();
             let size = self.place_genko(session.doc(), avail);
@@ -644,6 +652,7 @@ impl Canvas {
         } else {
             self.build_ghosts(ui, text_w);
             let y = self.place(session.doc(), text_w, side, pad);
+            grown = self.toc_growth(session.doc(), text_w);
             vec2(avail.x, (y + pad).max(avail.y))
         };
         // Even a short document can be scrolled by the height of the notices
@@ -662,13 +671,19 @@ impl Canvas {
             // When the sheet does not fit, starts from the right edge, where writing begins
             area = area.horizontal_scroll_offset(size.x - avail.x);
         }
+        if grown != 0.0 {
+            // A button or the like changed a heading, and the table of contents grew or shrank. Scroll so
+            // that the line being written does not move
+            self.keep = Some(((self.keep.map_or(self.scroll_y, |k| k.0) + grown).max(0.0), 3));
+        }
         if let Some((y, _)) = self.keep {
             area = area.vertical_scroll_offset(y);
         }
         let shown = area.id_salt(if genko { "pw-canvas-sheets" } else { "pw-canvas-scroll" })
             .auto_shrink(false)
             .show_viewport(ui, |ui, vp| {
-                let (rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let (mut rect, _) = ui.allocate_exact_size(size, Sense::hover());
+                let mut vp = vp;
                 let resp = ui.interact(rect, id, Sense::click_and_drag());
                 self.origin = rect.min;
                 if self.suspended {
@@ -727,12 +742,21 @@ impl Canvas {
                         place(self, session.doc());
                     }
                 }
+                if !genko {
+                    // What the table of contents grew or shrank by typing is drawn shifted in this frame, and
+                    // scrolled in the next
+                    grown = self.toc_growth(session.doc(), text_w).max(-vp.top());
+                    rect = rect.translate(vec2(0.0, -grown));
+                    vp = vp.translate(vec2(0.0, grown));
+                    self.origin = rect.min;
+                }
                 if genko {
                     self.paint_genko(ui, session.doc(), rect, vp);
                 } else {
                     self.paint(ui, session.doc(), rect, vp, column_w, side);
                     self.paint_drop(ui, session.doc(), side + pad, text_w);
                     self.paint_bands(ui, session.doc(), rect.min.to_vec2(), vp);
+                    self.paint_toc(ui, session.doc(), rect.min.to_vec2(), vp);
                     out.suggestion = self.paint_suggestions(ui, session.doc(), rect.min.to_vec2(), vp);
                 }
                 self.hover_note(ui, &resp, session.doc());
@@ -781,7 +805,7 @@ impl Canvas {
                         // Move to distant places at once without showing the way (pressing PageDown
                         // repeatedly does not lag)
                         let away = (self.view.top() - r.top()).max(r.bottom() - self.view.bottom()).max(self.view.left() - r.left()).max(r.right() - self.view.right());
-                        if rolling || away > avail.y / 4.0 {
+                        if rolling || away > avail.y / 4.0 || grown != 0.0 {
                             ui.scroll_to_rect_animation(r.expand(24.0), None, egui::style::ScrollAnimation::none());
                         } else {
                             ui.scroll_to_rect(r.expand(24.0), None);
@@ -794,6 +818,9 @@ impl Canvas {
                 }
             });
         self.scroll_y = shown.state.clamped_offset().y;
+        if grown != 0.0 {
+            self.keep = Some((self.scroll_y + grown, 3));
+        }
         // The scroll widget clamps the position to the content size of the previous frame, so if it falls
         // short, adjust again next time
         self.keep = self.keep.take().filter(|(y, left)| *left > 0 && (y - self.scroll_y).abs() > 0.5).map(|(y, left)| (y, left - 1));
@@ -820,6 +847,7 @@ impl Canvas {
         self.tables.clear();
         self.bands.clear();
         self.picture_geoms.clear();
+        self.toc.clear();
         let mut in_table = 0;
         for (i, b) in doc.blocks().iter().enumerate() {
             if i < in_table {
@@ -839,16 +867,21 @@ impl Canvas {
                 y = self.place_ghosts(y, side + pad, text_w, |s| s.page_break.is_none() && doc.blocks()[r.clone()].iter().any(|b| s.block == b.id));
                 continue;
             }
-            let st = block_style(b.kind());
+            let st = block_style(shown_kind(b));
             let h = self.cache.get(&b.id).map(|c| c.layout.height()).unwrap_or(0.0);
             y += st.space_before * z;
             let mut geom = Geom { id: b.id.clone(), x: side + pad + st.indent * z, top: y, height: h };
-            if let Some(p) = b.picture() {
+            let whole = if let Some(p) = b.picture() {
                 let rect = self.picture_box(&b.id, p, side + pad, y, text_w);
                 self.picture_geoms.push(picture::PictureGeom { id: b.id.clone(), rect });
+                Some(rect)
+            } else {
+                b.kind().toc().map(|t| self.place_toc(doc, b, t, side + pad, y, text_w))
+            };
+            if let Some(rect) = whole {
                 if self.composition.block.as_ref() == Some(&b.id) {
-                    // Text being typed while a picture is selected is shown below the picture (on commit it
-                    // goes into the paragraph below)
+                    // Text typed while a picture or the table of contents is selected appears below it (once
+                    // confirmed, it goes into the paragraph below)
                     geom.top = rect.bottom() + st.space_before * z;
                 } else {
                     geom.height = rect.height();
@@ -954,7 +987,8 @@ impl Canvas {
                 Some(c) => (width / cell_w[&c.table] * f32::from(c.cols) - CELL_PAD.x * 2.0 * z).max(16.0 * z),
                 None => width,
             };
-            let (kind, quant_w, zoom) = (b.kind(), quant(width - block_style(b.kind()).indent * z), quant(z));
+            let kind = shown_kind(b);
+            let (quant_w, zoom) = (quant(width - block_style(kind).indent * z), quant(z));
             let key = |text: String, marks| LayoutKey { text, marks, kind, width: quant_w, zoom };
             let now = self.cache.get(&b.id).map(|c| &c.key);
             let first = notes;
@@ -993,6 +1027,7 @@ impl Canvas {
         if t.index() != self.typeset.index() {
             self.typeset = t;
             self.cache.clear();
+            self.toc.forget();
         }
     }
 
@@ -1090,7 +1125,7 @@ impl Canvas {
         let g = self.geom_of(&p.block)?;
         let c = self.cache.get(&p.block)?;
         if c.key.kind == BlockKind::Picture && self.composition.block.as_ref() != Some(&p.block) {
-            return self.picture_geoms.iter().find(|x| x.id == p.block).map(|x| x.rect);
+            return self.toc.rect_of(&p.block).or_else(|| self.picture_geoms.iter().find(|x| x.id == p.block).map(|x| x.rect));
         }
         let txt = self.shown_text(doc, &p.block);
         let byte = text::byte_offset(txt, p.offset).unwrap_or(txt.len());
@@ -1259,6 +1294,7 @@ impl Canvas {
         let events = ui.input(|i| i.events.clone());
         let mut changed = false;
         for ev in events {
+            self.sel = edit::clamp_sel(session.doc(), &self.sel);
             match ev {
                 egui::Event::Text(t) => {
                     if t.chars().all(|c| c.is_control()) {
@@ -1347,9 +1383,10 @@ impl Canvas {
         changed
     }
 
-    /// Whether something that can be copied or cut is selected (including a single picture).
+    /// Whether something that can be copied or cut is selected (including a single picture and the table of
+    /// contents).
     pub fn has_selection(&self, doc: &Document) -> bool {
-        !self.sel.is_caret() || self.selected_picture(doc).is_some()
+        !self.sel.is_caret() || edit::whole_at(doc, &self.sel).is_some()
     }
 
     /// Removes a page break. The caret does not move, and the view does not scroll.
@@ -1389,6 +1426,19 @@ impl Canvas {
         let ext = m.shift;
         let word = m.command;
         let on_picture = self.selected_picture(doc).map(|b| b.id.clone());
+        if self.selected_toc(doc).is_some() {
+            match key {
+                K::Tab if !m.command && !m.alt => {
+                    self.next_toc_row(m.shift);
+                    return false;
+                }
+                K::Enter if !m.command && !m.shift && let Some(id) = self.picked_toc_row() => {
+                    self.go_to_heading(id);
+                    return false;
+                }
+                _ => {}
+            }
+        }
         if self.sheets.on {
             let in_cell = table::cell_at(doc, &self.sel).is_some();
             match key {
@@ -1406,14 +1456,16 @@ impl Canvas {
                 _ => {}
             }
         }
+        let on_whole = edit::whole_at(doc, &self.sel).is_some();
         let r = match key {
             K::Escape if self.sheets.on && self.sheets.has_card() => {
                 self.close_card();
                 return false;
             }
-            // Deselect the picture and go to the paragraph below (or else to the end of the paragraph above)
-            K::Escape if on_picture.is_some() => {
-                let is_text = |p: &Position| doc.block(&p.block).is_some_and(|b| b.picture().is_none());
+            // Stops selecting the picture or the table of contents, and goes to the paragraph below (or the
+            // end of the paragraph above if there is none)
+            K::Escape if on_whole => {
+                let is_text = |p: &Position| doc.block(&p.block).is_some_and(|b| !b.is_whole());
                 let near = [true, false].map(|fwd| step(doc, &self.sel.focus, fwd, false));
                 if let Some(p) = near.into_iter().find(is_text) {
                     self.move_to(p, false);
@@ -1421,16 +1473,16 @@ impl Canvas {
                 self.preferred_x = None;
                 return false;
             }
-            K::ArrowUp | K::ArrowDown if on_picture.is_some() && !ext => {
+            K::ArrowUp | K::ArrowDown if on_whole && !ext => {
                 let x = *self.preferred_x.get_or_insert(self.geom_of(&self.sel.focus.block).map_or(0.0, |g| g.x));
                 if let Some(p) = self.beyond(doc, &self.sel.focus, x, key == K::ArrowDown) {
                     self.move_to(p, false);
                 }
                 return false;
             }
-            K::Home | K::End if on_picture.is_some() && !m.command => return false,
+            K::Home | K::End if on_whole && !m.command => return false,
             // Do not type an indent below the picture
-            K::Tab if on_picture.is_some() => return false,
+            K::Tab if on_whole => return false,
             K::Backspace | K::Delete => {
                 let count = |s: &Session| s.doc().footnotes_before(s.doc().blocks().len());
                 let before = if self.sel.is_caret() { count(session) } else { 0 };
@@ -1704,7 +1756,7 @@ impl Canvas {
             if g.top + g.height < vp.top() - 50.0 || g.top > vp.bottom() + 50.0 {
                 continue;
             }
-            if block.picture().is_some() && self.composition.block.as_ref() != Some(&g.id) {
+            if block.is_whole() && self.composition.block.as_ref() != Some(&g.id) {
                 continue;
             }
             let Some(c) = self.cache.get(&g.id) else {
@@ -1823,7 +1875,7 @@ impl Canvas {
             let r = cr.translate(o);
             self.caret_rect = Some(r);
             let t = ui.input(|i| i.time);
-            let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(|b| b.picture().is_some());
+            let on_picture = self.composition.block.is_none() && doc.block(&focus.block).is_some_and(Block::is_whole);
             if (self.focused && (t * 2.0) as i64 % 2 == 0 || self.hold_caret) && self.picked_break.is_none() && !on_picture && !self.paint_overwrite(&painter, doc) {
                 painter.rect_filled(
                     Rect::from_min_size(r.min, vec2((1.5 * self.zoom).max(1.0), r.height())),
@@ -1918,6 +1970,12 @@ impl Canvas {
     }
 }
 
+/// The kind of thing to place for a paragraph. A picture and the table of contents are each placed as one
+/// whole object.
+fn shown_kind(b: &Block) -> BlockKind {
+    if b.is_whole() { BlockKind::Picture } else { b.kind() }
+}
+
 /// Shifts the marks to match the text being composed (everything after the composed range moves by the number
 /// of characters added).
 fn shift_marks(b: &pw_model::Block, comp: &Composition) -> Vec<Mark> {
@@ -2003,12 +2061,13 @@ fn step(doc: &Document, p: &Position, fwd: bool, word: bool) -> Position {
     };
     let b = &doc.blocks()[i];
     let len = b.len();
+    // Skips a table of contents that is not visible
+    let seen = |j: &usize| !doc.is_hidden(*j);
     if fwd {
         if p.offset >= len {
-            return doc
-                .blocks()
-                .get(i + 1)
-                .map(|n| Position::new(n.id.clone(), 0))
+            return (i + 1..doc.blocks().len())
+                .find(seen)
+                .map(|j| Position::new(doc.blocks()[j].id.clone(), 0))
                 .unwrap_or_else(|| p.clone());
         }
         let mut o = p.offset + 1;
@@ -2021,8 +2080,9 @@ fn step(doc: &Document, p: &Position, fwd: bool, word: bool) -> Position {
         Position::new(p.block.clone(), o)
     } else {
         if p.offset == 0 {
-            return i
-                .checked_sub(1)
+            return (0..i)
+                .rev()
+                .find(seen)
                 .map(|j| {
                     let pb = &doc.blocks()[j];
                     Position::new(pb.id.clone(), pb.len())

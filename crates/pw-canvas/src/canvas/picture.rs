@@ -10,7 +10,7 @@ use pw_model::{Block, BlockId, Document, ImageData, Picture, Session};
 use super::{Canvas, SELECTION};
 use crate::picture;
 
-const INDIGO: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
+pub(super) const INDIGO: Color32 = Color32::from_rgb(0x2F, 0x43, 0xA3);
 const FRAME: Color32 = Color32::from_rgb(0xA8, 0xA3, 0x98);
 const NOTE: Color32 = Color32::from_rgb(0x5C, 0x58, 0x50);
 /// Color in place of a picture not decoded yet.

@@ -218,6 +218,24 @@ pub enum Item {
     },
     /// Range of a link (nothing visible is drawn).
     Link { x: f32, y: f32, w: f32, h: f32, url: String },
+    /// The area of a link to a page in the document (`page` starts from 0). `label` is the text to read
+    /// aloud.
+    Goto { x: f32, y: f32, w: f32, h: f32, page: usize, label: String },
+    /// Dots in a horizontal row (the dotted line of the table of contents). `y` is the center of the dots,
+    /// `size` is the side of a dot, and `step` is the interval.
+    Dots { x1: f32, x2: f32, y: f32, size: f32, step: f32, color: Color },
+}
+
+/// The x of the left ends of the dots. Placed at multiples of the interval, so that they line up vertically
+/// across lines.
+pub(crate) fn dots(x1: f32, x2: f32, size: f32, step: f32) -> impl Iterator<Item = f32> {
+    let first = (x1 / step).ceil() as i32;
+    (first..).map(move |i| i as f32 * step).take_while(move |x| x + size <= x2)
+}
+
+/// The name of the file of a page in a fixed-layout EPUB (`page` starts from 0).
+pub fn page_file(page: usize) -> String {
+    format!("page-{:04}.xhtml", page + 1)
 }
 
 /// Data of an image placed on a page.

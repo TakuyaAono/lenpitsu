@@ -67,11 +67,26 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
     let files: Vec<MediaFile> =
         images.files().map(|(d, n)| (n, d, d.size().and_then(|_| pw_image::plain(d.bytes())))).collect();
     let mut drawings = 0;
+    // The lines of the table of contents, and the page numbers of the headings. The headings get marks for
+    // the table of contents to point at
+    let toc = doc.toc().filter(|_| doc.mode == Mode::Yokogaki).map(|(_, t)| doc.toc_lines(t.depth)).unwrap_or_default();
+    let numbers = if toc.is_empty() { Default::default() } else { crate::layout::heading_pages(doc) };
+    // The page break of a table of contents that shows nothing is put on the next paragraph
+    let mut carry = false;
     for (i, b) in doc.blocks().iter().enumerate() {
         if i < in_table {
             continue;
         }
-        let page = if doc.page_break_at(i) { BREAK } else { "" };
+        let page = if doc.page_break_at(i) || std::mem::take(&mut carry) { BREAK } else { "" };
+        if let BlockKind::Toc(t) = b.kind() {
+            open.clear();
+            if toc.is_empty() {
+                carry = !page.is_empty() && i > 0;
+            } else {
+                contents(&mut body, doc, t, &toc, &numbers, page);
+            }
+            continue;
+        }
         if let Some(r) = table_range(doc.blocks(), i) {
             // Word joins adjacent tables into one and does not accept a document that ends with a table, so
             // put an empty paragraph between them and at the end
@@ -115,15 +130,22 @@ pub fn write(doc: &Document, title: &str) -> Result<Vec<u8>, String> {
                     "<w:pPr>{page}<w:numPr><w:ilvl w:val=\"{depth}\"/><w:numId w:val=\"{id}\"/></w:numPr></w:pPr>"
                 );
             }
-            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture if page.is_empty() => {}
-            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture => {
+            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture | BlockKind::Toc(_) if page.is_empty() => {}
+            BlockKind::Paragraph | BlockKind::Cell(_) | BlockKind::Picture | BlockKind::Toc(_) => {
                 let _ = write!(body, "<w:pPr>{page}</w:pPr>");
             }
         }
         if !matches!(b.kind(), BlockKind::ListItem { .. }) {
             open.clear();
         }
+        let mark = toc.binary_search_by_key(&i, |l| l.block).ok();
+        if let Some(n) = mark {
+            let _ = write!(body, "<w:bookmarkStart w:id=\"{n}\" w:name=\"{}\"/>", toc_mark(n));
+        }
         inline(&mut body, b, &mut refs, false, half_points(doc, b.kind()));
+        if let Some(n) = mark {
+            let _ = write!(body, "<w:bookmarkEnd w:id=\"{n}\"/>");
+        }
         body.push_str("</w:p>");
     }
 
@@ -213,6 +235,51 @@ w:uri=\"http://schemas.microsoft.com/office/word\" w:val=\"15\"/></w:compat></w:
         z.write_all(data).map_err(|e| e.to_string())?;
     }
     Ok(z.finish().map_err(|e| e.to_string())?.into_inner())
+}
+
+/// The name of the mark through which the table of contents points at a heading (the same form as those Word
+/// makes).
+fn toc_mark(n: usize) -> String {
+    format!("_Toc{:08}", n + 1)
+}
+
+/// The table of contents. Written as a table of contents of Word, so that it can be updated in Word. The
+/// lines and numbers in it are those laid out by Lenpitsu.
+fn contents(s: &mut String, doc: &Document, t: pw_model::Toc, lines: &[pw_model::TocLine], numbers: &std::collections::HashMap<usize, usize>, page: &str) {
+    s.push_str("<w:sdt><w:sdtPr><w:docPartObj><w:docPartGallery w:val=\"Table of Contents\"/><w:docPartUnique/></w:docPartObj></w:sdtPr><w:sdtContent>");
+    let mut page = page;
+    if t.title {
+        let _ = write!(
+            s,
+            "<w:p><w:pPr><w:pStyle w:val=\"TOCHeading\"/>{}</w:pPr><w:r><w:t>{}</w:t></w:r></w:p>",
+            std::mem::take(&mut page),
+            escape(doc.toc_title())
+        );
+    }
+    let field = |kind: &str| format!("<w:r><w:fldChar w:fldCharType=\"{kind}\"/></w:r>");
+    for (n, l) in lines.iter().enumerate() {
+        let mark = toc_mark(n);
+        let _ = write!(s, "<w:p><w:pPr><w:pStyle w:val=\"TOC{}\"/>{}</w:pPr>", l.level, std::mem::take(&mut page));
+        if n == 0 {
+            let _ = write!(s, "{}<w:r><w:instrText xml:space=\"preserve\"> TOC \\o \"1-{}\" \\h </w:instrText></w:r>{}", field("begin"), t.depth, field("separate"));
+        }
+        let _ = write!(s, "<w:hyperlink w:anchor=\"{mark}\"><w:r><w:t xml:space=\"preserve\">{}</w:t></w:r>", escape(&l.text));
+        if let Some(p) = numbers.get(&l.block) {
+            let _ = write!(
+                s,
+                "<w:r><w:tab/></w:r>{}<w:r><w:instrText xml:space=\"preserve\"> PAGEREF {mark} \\h </w:instrText></w:r>{}<w:r><w:t>{p}</w:t></w:r>{}",
+                field("begin"),
+                field("separate"),
+                field("end")
+            );
+        }
+        s.push_str("</w:hyperlink>");
+        if n + 1 == lines.len() {
+            s.push_str(&field("end"));
+        }
+        s.push_str("</w:p>");
+    }
+    s.push_str("</w:sdtContent></w:sdt>");
 }
 
 /// The text of footnotes. The first two are the separator line and the line used when continuing on the next
@@ -428,6 +495,26 @@ fn styles(doc: &Document) -> String {
 <w:style w:type=\"character\" w:styleId=\"FootnoteReference\"><w:name w:val=\"footnote reference\"/>\
 <w:rPr><w:vertAlign w:val=\"superscript\"/></w:rPr></w:style>"
     );
+    if doc.toc().is_some() {
+        let p = doc.page_setup();
+        let right = twip(p.width) - twip(p.left) - twip(p.right);
+        let heading = fonts(doc.fonts.heading.as_deref().unwrap_or(&t.output.docx_sans));
+        let title = half_points(doc, BlockKind::Heading(2));
+        let _ = write!(
+            s,
+            "<w:style w:type=\"paragraph\" w:styleId=\"TOCHeading\"><w:name w:val=\"TOC Heading\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:pPr><w:keepNext/><w:spacing w:before=\"200\" w:after=\"100\"/></w:pPr><w:rPr>{heading}<w:b/><w:bCs/><w:sz w:val=\"{title}\"/><w:szCs w:val=\"{title}\"/></w:rPr></w:style>"
+        );
+        for l in 1..=3 {
+            let bold = if l == 1 { format!("<w:rPr>{heading}<w:b/><w:bCs/></w:rPr>") } else { String::new() };
+            let _ = write!(
+                s,
+                "<w:style w:type=\"paragraph\" w:styleId=\"TOC{l}\"><w:name w:val=\"toc {l}\"/><w:basedOn w:val=\"Normal\"/><w:next w:val=\"Normal\"/>\
+<w:pPr><w:tabs><w:tab w:val=\"right\" w:leader=\"dot\" w:pos=\"{right}\"/></w:tabs><w:ind w:left=\"{}\"/></w:pPr>{bold}</w:style>",
+                (l - 1) * size * 12
+            );
+        }
+    }
     s.push_str("</w:styles>");
     s
 }

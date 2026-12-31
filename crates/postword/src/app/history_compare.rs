@@ -83,6 +83,7 @@ struct Words {
     note: String,
     picture: String,
     no_picture_note: String,
+    toc: String,
     table: String,
     separator: String,
 }
@@ -96,6 +97,7 @@ impl Words {
             note: t!("footnote-in-proposal", text = HOLE),
             picture: t!("history-picture", text = t!("picture-spoken", alt = HOLE)),
             no_picture_note: t!("history-picture", text = t!("picture-spoken-none")),
+            toc: t!("history-toc"),
             table: t!("history-table-row", cells = HOLE),
             separator: t!("history-cell-separator"),
         }
@@ -212,6 +214,7 @@ fn units(doc: &Document, words: &Words) -> Vec<Unit> {
         let text = match b.picture() {
             Some(p) if p.alt.is_empty() => words.no_picture_note.clone(),
             Some(p) => words.picture.replace(HOLE, &p.alt),
+            None if b.kind().toc().is_some() => words.toc.clone(),
             None => Source::shown(b, &note).text,
         };
         out.push(Unit { id: b.id.clone(), text, looks: looks(doc, i) });
@@ -771,6 +774,7 @@ mod tests {
             note: format!("（脚注: {HOLE}）"),
             picture: format!("［画像: {HOLE}］"),
             no_picture_note: "［画像（説明なし）］".into(),
+            toc: "［目次］".into(),
             table: format!("表: {HOLE}"),
             separator: " ｜ ".into(),
         }

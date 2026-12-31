@@ -50,6 +50,8 @@ pub struct Link {
     pub width: f64,
     pub height: f64,
     pub href: String,
+    /// The text to read aloud (`href` if there is none).
+    pub label: Option<String>,
 }
 
 /// Font reference. `family` must match [`FontFace::family`].
@@ -311,7 +313,8 @@ pub fn page_xhtml(page: &Page, opts: &PageOptions) -> String {
             Item::Link(l) => {
                 let _ = writeln!(
                     s,
-                    "<a class=\"l\" href=\"{h}\" aria-label=\"{h}\" style=\"left:{}px;top:{}px;width:{}px;height:{}px\"></a>",
+                    "<a class=\"l\" href=\"{h}\" aria-label=\"{}\" style=\"left:{}px;top:{}px;width:{}px;height:{}px\"></a>",
+                    escape(l.label.as_ref().unwrap_or(&l.href)),
                     num(l.x),
                     num(l.y),
                     num(l.width),

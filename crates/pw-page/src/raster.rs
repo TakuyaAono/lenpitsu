@@ -114,6 +114,17 @@ pub fn render_one(doc: &Document, pg: &Page, dpi: f32) -> Option<Pixmap> {
                     pm.stroke_path(&path, &paint(*color), &st, ts, None);
                 }
             }
+            Item::Dots { x1, x2, y, size, step, color } => {
+                let mut pb = PathBuilder::new();
+                for x in crate::dots(*x1, *x2, *size, *step) {
+                    if let Some(r) = tiny_skia::Rect::from_xywh(x, y - size / 2.0, *size, *size) {
+                        pb.push_rect(r);
+                    }
+                }
+                if let Some(path) = pb.finish() {
+                    pm.fill_path(&path, &paint(*color), FillRule::Winding, ts, None);
+                }
+            }
             Item::Image { x, y, w, h, image, instead } => {
                 let need = (w.max(*h) * scale).ceil() as u32;
                 let data = &doc.images[*image].data;
@@ -132,7 +143,7 @@ pub fn render_one(doc: &Document, pg: &Page, dpi: f32) -> Option<Pixmap> {
                 }
                 instead.iter().for_each(|r| draw_run(&mut pm, doc, &mut cache, r, scale));
             }
-            Item::Link { .. } => {}
+            Item::Link { .. } | Item::Goto { .. } => {}
             Item::Rect { x, y, w, h, stroke, fill } => {
                 let Some(rect) = tiny_skia::Rect::from_xywh(*x, *y, *w, *h) else { continue };
                 let path = PathBuilder::from_rect(rect);
