@@ -107,6 +107,16 @@ fn holes() {
     assert!(!has_holes(&parse(r"\frac{a}{b} + {}_1 x").unwrap()));
 }
 
+/// Writing something that ends with a space command gives the same result when it is read back.
+#[test]
+fn a_space_command_at_the_end_is_kept() {
+    for s in [r"\frac{a\ }{b}\ ", r"\ ", r"\ ^2", r"\sqrt[\ ]{x\ }", r"{\ }_i", r"\hat{\ }"] {
+        let n = parse(s).unwrap();
+        let back = suushiki::to_latex(&n);
+        assert_eq!(normalize(&parse(&back).unwrap_or_else(|e| panic!("{s} → {back}: {e}"))), normalize(&n), "{s} → {back}");
+    }
+}
+
 /// No sequence of characters makes it crash or never finish.
 #[test]
 fn odd_input_does_not_panic() {

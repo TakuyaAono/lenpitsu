@@ -325,9 +325,11 @@ impl App {
 
     /// Replaces the current place and goes on to the next.
     fn replace_one(&mut self) {
+        // Put in the characters being converted first (putting them in after the search would shift the
+        // places)
+        self.commit_ime();
         self.search(false);
         let Some(h) = self.find.hits.get(self.find.at).cloned() else { return };
-        self.commit_ime();
         let (sel, now, with) = (self.canvas.selection().clone(), self.now_ms(), self.find.with.clone());
         let done = match find::replace(&mut self.session, &sel, std::slice::from_ref(&h), &with, &HashSet::new(), now) {
             Ok(d) => d,
@@ -358,8 +360,8 @@ impl App {
 
     /// Replaces every place found (paragraphs with proposals waiting for approval are left).
     pub(super) fn replace_all(&mut self) {
-        self.search(false);
         self.commit_ime();
+        self.search(false);
         let skip = self.blocked();
         let left = self.find.hits.iter().filter(|h| skip.contains(&h.block)).count();
         let (sel, now) = (self.canvas.selection().clone(), self.now_ms());

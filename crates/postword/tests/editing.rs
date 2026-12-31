@@ -1256,3 +1256,49 @@ fn down_on_the_last_line_stays_at_the_end() {
         }
     }
 }
+
+/// Pressing End on a wrapped line, or clicking the space to its right, puts the cursor at the end of that
+/// line. Pressing End again does not move on to the next line.
+#[test]
+fn the_end_of_a_wrapped_line_stays_on_the_line() {
+    for t in ["あいうえおかきくけこさしすせそたちつてとなにぬねの".repeat(5), "The quick brown fox jumps over the lazy dog. ".repeat(8)] {
+        let mut h = harness();
+        text(&mut h, &t);
+        let at = |h: &Harness<'static, App>| (h.state().canvas().selection().focus.offset, h.state().canvas().caret_rect().unwrap());
+        key(&mut h, Key::Home, Modifiers::COMMAND);
+        h.run_steps(3);
+        let (_, start) = at(&h);
+        for _ in 0..2 {
+            key(&mut h, Key::End, Modifiers::NONE);
+            let (n, r) = at(&h);
+            assert!(n > 20 && (r.top() - start.top()).abs() < 1.0 && r.left() > start.left() + 300.0, "{n} {r:?}");
+        }
+        let (end, right) = at(&h);
+        // To the end of the lower line, and from there to the end of the upper line
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        assert!((at(&h).1.top() - right.bottom()).abs() < 2.0, "{:?}", at(&h));
+        key(&mut h, Key::ArrowUp, Modifiers::NONE);
+        assert!((at(&h).1.top() - start.top()).abs() < 1.0, "{:?}", at(&h));
+        key(&mut h, Key::End, Modifiers::NONE);
+        key(&mut h, Key::Home, Modifiers::NONE);
+        assert_eq!(at(&h).0, 0);
+        // Moving left and right from the start of a line gives the start of the next line
+        key(&mut h, Key::End, Modifiers::NONE);
+        key(&mut h, Key::ArrowLeft, Modifiers::NONE);
+        key(&mut h, Key::ArrowRight, Modifiers::NONE);
+        assert_eq!(at(&h).0, end);
+        assert!((at(&h).1.left() - start.left()).abs() < 1.0);
+        // The space to the right of the line
+        let p = egui::pos2(right.right() + 20.0, start.center().y);
+        h.event(Event::PointerMoved(p));
+        for pressed in [true, false] {
+            h.event(Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: Modifiers::NONE });
+        }
+        h.run_steps(3);
+        assert_eq!(at(&h).0, end);
+        assert!((at(&h).1.top() - start.top()).abs() < 1.0);
+        // Typed characters go there
+        text(&mut h, "x");
+        assert_eq!(at(&h).0, end + 1);
+    }
+}

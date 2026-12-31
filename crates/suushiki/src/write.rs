@@ -7,7 +7,16 @@ use crate::parse::{ACCENTS, Atom, LARGE_OPS, Node, SYMBOLS, Variant, char_node, 
 pub fn to_latex(nodes: &[Node]) -> String {
     let mut s = String::new();
     list(&mut s, nodes);
-    s.trim_end().to_string()
+    trim(&mut s);
+    s
+}
+
+/// Drops the spaces at the end. The space of a space command (`\ `) is kept.
+fn trim(s: &mut String) {
+    let end = s.trim_end().len();
+    let slashes = s[..end].bytes().rev().take_while(|b| *b == b'\\').count();
+    let keep = usize::from(slashes % 2 == 1 && end < s.len());
+    s.truncate(end + keep);
 }
 
 /// Writes a command. Adds a space so that the name does not run on when a letter follows.
@@ -32,8 +41,7 @@ fn braced(s: &mut String, n: &Node) {
         Node::Group(l) => list(s, l),
         n => node(s, n),
     }
-    let end = s.trim_end().len();
-    s.truncate(end);
+    trim(s);
     s.push('}');
 }
 
@@ -118,7 +126,7 @@ fn node(s: &mut String, n: &Node) {
             s.push_str(name);
             s.push('{');
             char_latex(s, *ch, *atom);
-            s.truncate(s.trim_end().len());
+            trim(s);
             s.push('}');
         }
         Node::OpName { name, .. } if op_name(name).is_some() => cmd(s, name),
@@ -130,7 +138,7 @@ fn node(s: &mut String, n: &Node) {
         Node::Group(_) => braced(s, n),
         Node::Scripts { base, sub, sup } => {
             node(s, base);
-            s.truncate(s.trim_end().len());
+            trim(s);
             for (mark, x) in [('_', sub), ('^', sup)] {
                 if let Some(x) = x {
                     s.push(mark);

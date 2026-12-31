@@ -311,8 +311,8 @@ mod os {
     /// The environment variables needed to run where there is a screen, and those that decide how the app
     /// behaves.
     fn is_needed(name: &str) -> bool {
-        const NAMES: [&str; 11] =
-            ["DISPLAY", "WAYLAND_DISPLAY", "WAYLAND_SOCKET", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XMODIFIERS", "LANG", "LANGUAGE", "DESKTOP_SESSION", "GTK_IM_MODULE", "QT_IM_MODULE"];
+        const NAMES: [&str; 10] =
+            ["DISPLAY", "WAYLAND_DISPLAY", "XAUTHORITY", "DBUS_SESSION_BUS_ADDRESS", "XMODIFIERS", "LANG", "LANGUAGE", "DESKTOP_SESSION", "GTK_IM_MODULE", "QT_IM_MODULE"];
         NAMES.contains(&name) || name.starts_with("LC_") || name.starts_with("XDG_")
     }
 

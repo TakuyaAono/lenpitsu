@@ -5,6 +5,7 @@
 //! where they came from), and fonts added from files are in `files/`.
 
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -218,8 +219,14 @@ fn trash(dir: &Path) -> PathBuf {
 
 /// Cleans up leftovers of removals and of downloads that ended partway.
 pub fn clean(dir: &Path) {
+    clean_older(dir, Duration::from_secs(60 * 60));
+}
+
+fn clean_older(dir: &Path, age: Duration) {
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
-        if e.file_name().to_string_lossy().ends_with(".part") && e.path().is_dir() {
+        // A new one may be in the middle of a download by another window
+        let old = e.metadata().and_then(|m| m.modified()).is_ok_and(|t| t.elapsed().is_ok_and(|d| d >= age));
+        if old && e.file_name().to_string_lossy().ends_with(".part") && e.path().is_dir() {
             let _ = std::fs::remove_dir_all(e.path());
         }
     }
@@ -260,6 +267,8 @@ mod tests {
         std::fs::create_dir_all(t.dir().join("x.part")).unwrap();
         std::fs::create_dir_all(t.dir().join("y")).unwrap();
         clean(&t.dir());
+        assert!(t.dir().join("x.part").exists(), "ほかの窓が入手しているところかもしれない");
+        clean_older(&t.dir(), Duration::ZERO);
         assert!(!t.dir().join("x.part").exists() && t.dir().join("y").exists());
     }
 

@@ -364,7 +364,7 @@ impl Canvas {
                 }
             } else {
                 let alt = |b: &Block| b.picture().map(|p| p.alt.clone());
-                if !now.is_some_and(|p| same(p, b.text(), false) && p.block.marks() == b.marks() && alt(&p.block) == alt(b)) {
+                if !now.is_some_and(|p| same(p, b.text(), false) && p.block.kind() == b.kind() && p.block.marks() == b.marks() && alt(&p.block) == alt(b)) {
                     s.paras.insert(b.id.clone(), Para { block: b.clone(), grid: ParaGrid::new(b, &s.spec, self.typeset), fonts: None, typed: None });
                 }
             }

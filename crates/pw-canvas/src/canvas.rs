@@ -307,6 +307,9 @@ pub struct Canvas {
     overwrite: bool,
     /// Places shown with a light background, and the one of them being viewed.
     spots: (Vec<(BlockId, std::ops::Range<usize>)>, Option<usize>),
+    /// When the cursor is at a wrap, show it at the end of the line before, not at the start of the next line
+    /// (End key, or clicking the end of a line).
+    at_end: bool,
     preferred_x: Option<f32>,
     drag_anchor: Option<Position>,
     /// The vertical scroll position.
@@ -455,6 +458,7 @@ impl Canvas {
             pending_marks: None,
             overwrite: false,
             spots: Default::default(),
+            at_end: false,
             preferred_x: None,
             drag_anchor: None,
             scroll_y: 0.0,
@@ -508,7 +512,7 @@ impl Canvas {
         self.picked_break = None;
         self.pending_marks = None;
         self.preferred_x = None;
-        self.sheets.moved();
+        self.moved();
         self.scroll_to_caret = true;
         self.reveal = None;
     }
@@ -919,6 +923,9 @@ impl Canvas {
         if self.keep.is_some() {
             ui.ctx().request_repaint();
         }
+        if self.atlas.wants_again() {
+            ui.ctx().request_repaint();
+        }
         out.focused = self.focused;
         out.open = self.open.take();
         out.note_removed = std::mem::take(&mut self.note_removed);
@@ -1242,6 +1249,11 @@ impl Canvas {
 
     /// The caret rectangle of a position (grapheme within the block) (text coordinates).
     fn caret_box(&self, doc: &Document, p: &Position) -> Option<Rect> {
+        self.caret_box_at(doc, p, self.at_end && *p == self.sel.focus && self.composition.block.is_none())
+    }
+
+    /// With `end`, at a wrap it is the rectangle at the end of the line before.
+    fn caret_box_at(&self, doc: &Document, p: &Position, end: bool) -> Option<Rect> {
         if self.sheets.on {
             return self.genko_caret(doc, p);
         }
@@ -1252,7 +1264,7 @@ impl Canvas {
         }
         let txt = self.shown_text(doc, &p.block);
         let byte = text::byte_offset(txt, p.offset).unwrap_or(txt.len());
-        let bb = Cursor::from_byte_index(&c.layout, byte, Affinity::Downstream)
+        let bb = Cursor::from_byte_index(&c.layout, byte, if end { Affinity::Upstream } else { Affinity::Downstream })
             .geometry(&c.layout, 1.5 * self.zoom.max(1.0));
         let st = self.style(c.key.kind);
         // An empty paragraph can have height 0, so fall back to the character size
@@ -1264,7 +1276,13 @@ impl Canvas {
     }
 
     /// The position closest to a point in text coordinates.
-    fn hit(&self, doc: &Document, mut p: Pos2) -> Option<Position> {
+    fn hit(&self, doc: &Document, p: Pos2) -> Option<Position> {
+        self.hit_at(doc, p).map(|h| h.0)
+    }
+
+    /// The position closest to a point in body coordinates, and whether it is the end of a line that wraps
+    /// there.
+    fn hit_at(&self, doc: &Document, mut p: Pos2) -> Option<(Position, bool)> {
         // Over the band of a page break counts as the height of the start of the paragraph after it (the 1st
         // row for a table)
         if let Some(g) = self.bands.iter().find(|b| b.1.y_range().contains(p.y)).and_then(|b| self.geom_of(&b.0)) {
@@ -1286,17 +1304,22 @@ impl Canvas {
         let y = (p.y - g.top).clamp(0.0, (g.height - 1.0).max(0.0));
         let cur = Cursor::from_point(&c.layout, p.x - g.x, y);
         let txt = self.shown_text(doc, &g.id);
-        Some(Position::new(
-            g.id.clone(),
-            text::grapheme_index(txt, cur.index()),
-        ))
+        Some((Position::new(g.id.clone(), text::grapheme_index(txt, cur.index())), cur.affinity() == Affinity::Upstream))
+    }
+
+    /// The cursor moved. At a wrap it is shown at the start of the next line.
+    fn moved(&mut self) {
+        self.sheets.moved();
+        self.at_end = false;
     }
 
     /// The position that was pressed. On manuscript paper, also remembers whether to show it at the end of
     /// the line.
     fn point(&mut self, doc: &Document, p: Pos2) -> Option<Position> {
         if !self.sheets.on {
-            return self.hit(doc, p);
+            let (p, end) = self.hit_at(doc, p)?;
+            self.at_end = end;
+            return Some(p);
         }
         let (p, end) = self.genko_hit(doc, p)?;
         self.sheets.moved();
@@ -1523,7 +1546,7 @@ impl Canvas {
     fn after_edit(&mut self, s: Selection) {
         self.sel = s;
         self.picked_break = None;
-        self.sheets.moved();
+        self.moved();
         self.pending_marks = None;
         self.preferred_x = None;
         self.scroll_to_caret = true;
@@ -1598,8 +1621,9 @@ impl Canvas {
             }
             K::ArrowUp | K::ArrowDown if on_whole && !ext => {
                 let x = *self.preferred_x.get_or_insert(self.geom_of(&self.sel.focus.block).map_or(0.0, |g| g.x));
-                if let Some(p) = self.beyond(doc, &self.sel.focus, x, key == K::ArrowDown) {
+                if let Some((p, end)) = self.beyond(doc, &self.sel.focus, x, key == K::ArrowDown) {
                     self.move_to(p, false);
+                    self.at_end = end;
                 }
                 return false;
             }
@@ -1661,22 +1685,22 @@ impl Canvas {
                 };
                 let ty = cr.top() + dy;
                 let first = self.geom.first().map(|g| g.top).unwrap_or(0.0);
-                let p = if ty < first {
-                    Position::new(doc.blocks()[0].id.clone(), 0)
+                let (p, end) = if ty < first {
+                    (Position::new(doc.blocks()[0].id.clone(), 0), false)
                 } else {
-                    match self.hit(doc, pos2(x, ty)) {
+                    match self.hit_at(doc, pos2(x, ty)) {
                         Some(p) => p,
                         None => return false,
                     }
                 };
                 // If it hit the padding of a table or the space between paragraphs and the line did not
                 // change, go to the neighboring paragraph or cell
-                let stuck = self.caret_box(doc, &p).is_some_and(|b| (b.top() - cr.top()).abs() < 1.0);
+                let stuck = self.caret_box_at(doc, &p, end).is_some_and(|b| (b.top() - cr.top()).abs() < 1.0);
                 let next = if stuck && matches!(key, K::ArrowUp | K::ArrowDown) { self.beyond(doc, &p, x, key == K::ArrowDown) } else { None };
                 // If there is no line below, goes to the end of the document (not back into the middle of the
                 // line)
-                let last_line = dy > 0.0 && (stuck && next.is_none() || p == self.sel.focus);
-                let p = next.unwrap_or(p);
+                let last_line = dy > 0.0 && (stuck && next.is_none() || p == self.sel.focus && end == self.at_end);
+                let (p, end) = next.unwrap_or((p, end));
                 let p = if last_line {
                     let last = doc.blocks().last().expect("ブロック");
                     Position::new(last.id.clone(), last.len())
@@ -1684,6 +1708,7 @@ impl Canvas {
                     p
                 };
                 self.move_to(p, ext);
+                self.at_end = end && !last_line;
                 return false;
             }
             K::Home | K::End => {
@@ -1700,6 +1725,7 @@ impl Canvas {
                         .unwrap_or_else(|| self.sel.focus.clone())
                 };
                 self.move_to(p, ext);
+                self.at_end = !home;
                 self.preferred_x = None;
                 return false;
             }
@@ -1772,7 +1798,7 @@ impl Canvas {
 
     /// In the paragraph right below or above the paragraph (cell) with position `p`, the place closest to
     /// horizontal position `x`.
-    fn beyond(&self, doc: &Document, p: &Position, x: f32, down: bool) -> Option<Position> {
+    fn beyond(&self, doc: &Document, p: &Position, x: f32, down: bool) -> Option<(Position, bool)> {
         let i = doc.index_of(&p.block)?;
         let table = self.tables.iter().find(|t| t.cells.iter().any(|c| c.2.contains(&i)));
         let edge = match table {
@@ -1783,10 +1809,10 @@ impl Canvas {
                 match (inner, down) {
                     (true, _) => None,
                     (false, true) if rect.bottom() + 1.0 < t.rect.bottom() => {
-                        return self.hit(doc, pos2(x, rect.bottom() + CELL_PAD.y * self.zoom + 1.0));
+                        return self.hit_at(doc, pos2(x, rect.bottom() + CELL_PAD.y * self.zoom + 1.0));
                     }
                     (false, false) if rect.top() - 1.0 > t.rect.top() => {
-                        return self.hit(doc, pos2(x, rect.top() - CELL_PAD.y * self.zoom - 1.0));
+                        return self.hit_at(doc, pos2(x, rect.top() - CELL_PAD.y * self.zoom - 1.0));
                     }
                     _ => Some(if down { t.cells.iter().map(|c| c.2.end).max()? } else { t.cells.iter().map(|c| c.2.start).min()? }),
                 }
@@ -1800,7 +1826,7 @@ impl Canvas {
             (None, false) => i.checked_sub(1)?,
         };
         let g = self.geom.get(j)?;
-        self.hit(doc, pos2(x, if down { g.top + 1.0 } else { g.top + g.height - 1.0 }))
+        self.hit_at(doc, pos2(x, if down { g.top + 1.0 } else { g.top + g.height - 1.0 }))
     }
 
     fn move_to(&mut self, p: Position, extend: bool) {
@@ -1810,7 +1836,7 @@ impl Canvas {
             self.sel = Selection::caret(p);
         }
         self.pending_marks = None;
-        self.sheets.moved();
+        self.moved();
         self.scroll_to_caret = true;
     }
 
@@ -1819,7 +1845,8 @@ impl Canvas {
         let c = self.cache.get(&p.block)?;
         let txt = self.shown_text(doc, &p.block);
         let byte = text::byte_offset(txt, p.offset)?;
-        let s = parley::Selection::from_byte_index(&c.layout, byte, Affinity::Downstream);
+        let end = self.at_end && *p == self.sel.focus;
+        let s = parley::Selection::from_byte_index(&c.layout, byte, if end { Affinity::Upstream } else { Affinity::Downstream });
         let s = if home {
             s.line_start(&c.layout, false)
         } else {

@@ -83,6 +83,8 @@ pub struct GlyphAtlas {
     cur_y: usize,
     row_h: usize,
     full: bool,
+    /// It was emptied at the start of this frame.
+    cleared: bool,
 }
 
 impl Default for GlyphAtlas {
@@ -101,6 +103,7 @@ impl GlyphAtlas {
             cur_y: 0,
             row_h: 0,
             full: false,
+            cleared: false,
         }
     }
 
@@ -113,6 +116,7 @@ impl GlyphAtlas {
                 TextureOptions::LINEAR,
             ));
         }
+        self.cleared = self.full;
         if self.full {
             self.map.clear();
             self.cur_x = 0;
@@ -120,6 +124,12 @@ impl GlyphAtlas {
             self.row_h = 0;
             self.full = false;
         }
+    }
+
+    /// Some characters could not be drawn because they did not fit. Emptying it and drawing again makes them
+    /// fit (if it was only just emptied, drawing again gives the same result).
+    pub fn wants_again(&self) -> bool {
+        self.full && !self.cleared
     }
 
     pub fn texture_id(&self) -> Option<egui::TextureId> {
