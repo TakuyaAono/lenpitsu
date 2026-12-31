@@ -387,6 +387,18 @@ impl Chapter {
     }
 }
 
+/// The paragraphs of `ids`. If they are in the order of the document, the search starts after the one found
+/// before, so it stays fast in long documents.
+fn found<'a>(doc: &'a Document, ids: &'a [BlockId]) -> impl Iterator<Item = &'a Block> {
+    let blocks = doc.blocks();
+    let mut next = 0;
+    ids.iter().filter_map(move |id| {
+        let i = blocks[next..].iter().position(|b| b.id == *id).map(|n| next + n).or_else(|| blocks[..next].iter().position(|b| b.id == *id))?;
+        next = i + 1;
+        Some(&blocks[i])
+    })
+}
+
 fn can_ask(b: &Block) -> bool {
     !b.attrs.protected && !b.is_whole() && b.display_math().is_none() && !b.text().trim().is_empty()
 }
@@ -424,7 +436,7 @@ impl Scope {
 
     /// Number of characters asked about.
     pub fn chars(&self, doc: &Document) -> usize {
-        self.blocks.iter().filter_map(|id| doc.block(id)).map(|b| chars_in(b, 0..b.len())).sum()
+        found(doc, &self.blocks).map(|b| chars_in(b, 0..b.len())).sum()
     }
 
     /// Whether the document has any text to proofread.
@@ -442,7 +454,7 @@ impl Scope {
 pub fn parts(doc: &Document, scope: &Scope, max: usize) -> Vec<Vec<BlockId>> {
     let mut out: Vec<Vec<BlockId>> = Vec::new();
     let mut used = 0;
-    for b in scope.blocks.iter().filter_map(|id| doc.block(id)) {
+    for b in found(doc, &scope.blocks) {
         let section = matches!(b.kind(), BlockKind::Heading(_)) && used * 2 >= max;
         if out.is_empty() || section || used + b.len() > max {
             out.push(Vec::new());
@@ -785,6 +797,17 @@ mod tests {
             Block::new(BlockId::new(format!("p{i}")).unwrap(), BlockAttrs::new(*k), &t).with_marks(m)
         };
         Document::from_blocks(lines.iter().enumerate().map(make).collect(), IdGen::fixed(1)).unwrap()
+    }
+
+    /// The same paragraphs are found even if the order differs from the document or some paragraphs do not
+    /// exist.
+    #[test]
+    fn blocks_are_found_in_any_order() {
+        let d = doc(&[(BlockKind::Paragraph, "一"), (BlockKind::Paragraph, "二"), (BlockKind::Paragraph, "三")]);
+        let ids: Vec<BlockId> = ["p2", "p0", "p9", "p1", "p1", "p2"].map(|s| BlockId::new(s).unwrap()).to_vec();
+        let text: String = found(&d, &ids).map(|b| b.text()).collect();
+        assert_eq!(text, "三一二二三");
+        assert_eq!(Scope::whole(&d).chars(&d), 3);
     }
 
     fn para(s: &str) -> Document {
