@@ -311,6 +311,8 @@ pub struct Canvas {
     drag_anchor: Option<Position>,
     /// The vertical scroll position.
     scroll_y: f32,
+    /// Line width and zoom of the previous layout.
+    laid: (u32, u32),
     /// The scroll position to set next, and the number of tries left.
     keep: Option<(f32, u8)>,
     /// The height scrolled to follow the notices above the text.
@@ -456,6 +458,7 @@ impl Canvas {
             preferred_x: None,
             drag_anchor: None,
             scroll_y: 0.0,
+            laid: (0, 0),
             keep: None,
             lift: 0.0,
             scroll_to_caret: false,
@@ -715,7 +718,9 @@ impl Canvas {
 
         // Layout (only changed blocks are laid out again)
         let seen = self.landmark(was);
-        let restyled = self.follow_language(session.doc());
+        let laid = (quant(text_w), quant(z));
+        let refit = std::mem::replace(&mut self.laid, laid) != laid;
+        let restyled = self.follow_language(session.doc()) || refit;
         let genko = self.begin_genko(session.doc());
         let mut grown = 0.0;
         let size = if genko {
@@ -732,7 +737,8 @@ impl Canvas {
             self.build_ghosts(ui, text_w);
             let y = self.place(session.doc(), text_w, side, pad);
             grown = self.toc_growth(session.doc(), text_w);
-            // Stays at the place in view even if the size of the text or the form of the headings changes
+            // Stays at the place in view even if the size of the text, the form of the headings, the line
+            // width or the zoom changes
             if self.scroll_y > 0.0
                 && let Some(y) = seen.filter(|_| restyled).and_then(|m| self.landmark_scroll(session.doc(), &m))
             {

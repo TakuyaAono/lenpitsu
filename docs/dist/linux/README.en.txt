@@ -49,7 +49,7 @@ No warranty
 
 What it does not do yet
 -----------------------
-Columns are not available yet. The button is gray, and pointing at it tells you so.
+Columns are not available yet.
 Manuscript paper does not show text formatting or the table of contents, and shows
 tables, math and pictures as text only.
 
