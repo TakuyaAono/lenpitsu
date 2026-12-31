@@ -452,3 +452,38 @@ fn notes_in_tables() {
         assert!(low <= p.note_rule.map_or(240.1, |r| r.1), "{low} {:?}", p.note_rule);
     }
 }
+
+/// A table that repeats a tall heading row is laid out to the end even with a long footnote, and no
+/// characters are lost.
+#[test]
+fn tall_headers_and_long_notes_in_tables_end() {
+    let Some(fonts) = font() else { return };
+    let small = TextStyle { cjk_font: 0, latin_font: 0, size: 6.5 };
+    let mut all = Vec::new();
+    for height in 200..330 {
+        all.extend((3..=6).flat_map(|h| [(20, 60), (90, 60), (90, 200)].map(|(b, n)| (height as f32, h, b, n))));
+    }
+    for (height, head, body, note) in all {
+        let page = yokogumi::PageSpec { width: 240.0, height, margin_top: 20.0, margin_bottom: 20.0, margin_left: 20.0, margin_right: 20.0 };
+        let mut p = plain(&"本文の字。".repeat(body));
+        let at = p.text.len();
+        p.text.push('1');
+        p.spans.push(Span { range: at..at + 1, style: small, shift: 3.8, tag: 0, note: Some(0) });
+        let mut np = plain(&"長い注の文。".repeat(note));
+        np.style = ParaStyle { text: TextStyle { size: 8.0, ..small }, line_height: 12.0, left_indent: 10.0, ..style() };
+        let notes = Notes { paragraphs: vec![np], gap: (6.0, 4.0) };
+        let cell = |row, p| yokogumi::TableCell { row, col: 0, rows: 1, cols: 1, header: row == 0, align_right: false, paragraphs: vec![p] };
+        let cells = vec![cell(0, plain(&"見出しの字。".repeat(3 * head))), cell(1, p), cell(2, plain("後"))];
+        let flow = [Flow::Table(yokogumi::Table { cells, padding: (5.0, 3.0), space_before: 0.0, space_after: 0.0 })];
+        let mut pages = Vec::new();
+        yokogumi::layout_notes_each(&fonts, &flow, &notes, &page, &Options::default(), |p| {
+            pages.push(p);
+            pages.len() < 200
+        });
+        assert!(pages.len() < 200, "終わらない: {height} {head} {body} {note}");
+        let all: String = pages.iter().map(|p| text_of(p, 10.0)).collect();
+        assert_eq!(all.matches('本').count(), body);
+        let notes: String = pages.iter().map(|p| text_of(p, 8.0)).collect();
+        assert_eq!(notes.matches('長').count(), note, "{head} {body} {note}");
+    }
+}

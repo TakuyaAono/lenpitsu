@@ -26,7 +26,7 @@ use crate::typeset::Typeset;
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+para",
+        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+cut+para",
         Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2+notes+para",
     }
 }
@@ -193,11 +193,33 @@ pub enum Step {
 pub fn layout_each(doc: &Document, title: &str, emit: &mut dyn FnMut(Step) -> bool) -> Result<(), String> {
     let fonts = fonts(doc)?;
     let base = pw_page::Document { title: title.into(), author: doc.meta.author.clone(), ..Default::default() };
+    let most = most_pages(doc);
+    let (mut pages, mut stuck) = (0, false);
+    let mut emit = |s: Step| {
+        pages += usize::from(matches!(s, Step::Page(_)));
+        stuck = pages > most;
+        !stuck && emit(s)
+    };
     match doc.mode {
-        Mode::Yokogaki => yokogaki(doc, &fonts, base, emit),
-        Mode::Genko => genko(doc, &fonts, base, emit),
+        Mode::Yokogaki => yokogaki(doc, &fonts, base, &mut emit),
+        Mode::Genko => genko(doc, &fonts, base, &mut emit),
     }
-    Ok(())
+    if stuck { Err(pw_i18n::tr("export-layout-stuck")) } else { Ok(()) }
+}
+
+/// There are never more pages than this. Every page has at least one character, empty paragraph or picture.
+/// A safeguard that stops before memory is used up, if a defect in the layout makes it repeat the same place.
+fn most_pages(doc: &Document) -> usize {
+    let size = |b: &Block| {
+        let marks = b.marks().iter().map(|m| match &m.kind {
+            MarkKind::Footnote(t) => t.len(),
+            MarkKind::Math { latex, .. } => latex.len(),
+            _ => 0,
+        });
+        b.text().len() + marks.sum::<usize>() + 2
+    };
+    // The table of contents never has more lines than the headings have characters
+    1000 + 4 * doc.blocks().iter().map(size).sum::<usize>()
 }
 
 fn mm(v: f32) -> f32 {

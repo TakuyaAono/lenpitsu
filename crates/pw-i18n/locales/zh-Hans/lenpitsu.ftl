@@ -663,6 +663,7 @@ export-package-unreadable = 无法读取包文档：{ $error }
 export-no-rendition = 没有可用的呈现版本
 export-file-unreadable = 无法读取 { $path }：{ $error }
 export-no-font = 这台电脑上没有可用的字体
+export-layout-stuck = 无法排版页面（排版没有结束，已中途停止）
 # Names of the two renditions written into the EPUB (a reader may show them when choosing one)
 rendition-layout = 作者版式
 rendition-reflow = 流式
