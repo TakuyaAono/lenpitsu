@@ -18,6 +18,9 @@ pub use strip::strip;
 
 /// Upper limit on the number of pixels.
 pub const MAX_PIXELS: u64 = 100_000_000;
+/// The largest size of one picture (bytes). It matches the limit when reading from an EPUB
+/// (`epub_multi::MAX_FILE`). Above it, a picture could be saved but not read.
+pub const MAX_BYTES: usize = 256 * 1024 * 1024;
 
 /// Accepted formats.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -79,7 +82,7 @@ pub enum Problem {
     /// Not an accepted format.
     Unsupported,
     Broken,
-    /// Exceeds [`MAX_PIXELS`].
+    /// It is over [`MAX_PIXELS`] or [`MAX_BYTES`].
     TooBig,
 }
 
@@ -104,12 +107,17 @@ pub struct Pixels {
 pub fn import(bytes: &[u8]) -> Result<Imported, Problem> {
     let format = Format::of(bytes).ok_or(Problem::Unsupported)?;
     let size = probe(bytes)?;
-    if format == Format::Bmp {
+    let (format, bytes) = if format == Format::Bmp {
         let p = decode(bytes, None).ok_or(Problem::Broken)?;
-        return Ok(Imported { format: Format::Png, bytes: p.to_png().ok_or(Problem::Broken)?, size });
+        (Format::Png, p.to_png().ok_or(Problem::Broken)?)
+    } else {
+        let bytes = strip(bytes).ok_or(Problem::Broken)?;
+        decode(&bytes, None).ok_or(Problem::Broken)?;
+        (format, bytes)
+    };
+    if bytes.len() > MAX_BYTES {
+        return Err(Problem::TooBig);
     }
-    let bytes = strip(bytes).ok_or(Problem::Broken)?;
-    decode(&bytes, None).ok_or(Problem::Broken)?;
     Ok(Imported { format, bytes, size })
 }
 

@@ -512,7 +512,7 @@ fn percent_decode(s: &str) -> String {
 }
 
 /// Upper limit on the expanded size of one inner file (so that a broken or crafted zip cannot use up memory).
-const MAX_FILE: u64 = 256 * 1024 * 1024;
+pub const MAX_FILE: u64 = 256 * 1024 * 1024;
 
 fn read_limited(r: impl Read, claimed: u64, max: u64, path: &str) -> Result<Vec<u8>> {
     // Do not trust the size written there; limit the initial allocation

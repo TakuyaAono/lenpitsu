@@ -179,11 +179,26 @@ fn write(path: &Path, text: &str, bom: bool, name: &str) -> Result<(), Error> {
 /// Writes a temporary file, fsyncs it and replaces the original.
 fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // For a link, keep the link and rewrite the file it points to
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let real = linked.then(|| std::fs::canonicalize(path).ok()).flatten();
+    let path = real.as_deref().unwrap_or(path);
+    // Files set to read-only are not replaced
+    let was = std::fs::metadata(path).ok().map(|m| m.permissions());
+    if was.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // Adding to a long name goes over the limit of the length of names
+    let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp)?;
+        // Do not change who can read the original file (on Windows it is inherited from the folder)
+        #[cfg(unix)]
+        if let Some(p) = was {
+            let _ = f.set_permissions(p);
+        }
         let done = f.write_all(bytes).and_then(|()| f.sync_all());
         drop(f);
         // Do not leave a partly written file (such as when there is not enough space)

@@ -236,6 +236,9 @@ pub(super) fn file_stem_for(title: &str) -> String {
         })
         .take(120)
         .collect();
+    // On Linux and others, the length of a name is counted in bytes (up to 255; room is left for the mark of
+    // the form and the extension)
+    let s = if cfg!(windows) { &s[..] } else { &s[..s.floor_char_boundary(230)] };
     let s = s.trim().trim_end_matches(['.', ' ']);
     let base = s.split('.').next().unwrap_or("").to_ascii_uppercase();
     let numbered = |p: &str| base.strip_prefix(p).is_some_and(|n| n.len() == 1 && n.chars().all(|c| c.is_ascii_digit()));
@@ -259,11 +262,26 @@ pub(super) fn same_file(a: &Path, b: &Path) -> bool {
 /// Writes a temporary file, fsyncs it and replaces the original.
 pub fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
+    // For a link, keep the link and rewrite the file it points to
+    let linked = std::fs::symlink_metadata(path).is_ok_and(|m| m.file_type().is_symlink());
+    let real = linked.then(|| std::fs::canonicalize(path).ok()).flatten();
+    let path = real.as_deref().unwrap_or(path);
+    // Files set to read-only are not replaced
+    let was = std::fs::metadata(path).ok().map(|m| m.permissions());
+    if was.as_ref().is_some_and(|p| p.readonly()) {
+        return Err(std::io::ErrorKind::PermissionDenied.into());
+    }
     let dir = path.parent().unwrap_or(Path::new("."));
-    let name = path.file_name().map(|n| n.to_string_lossy().to_string()).unwrap_or_default();
+    // Adding to a long name goes over the limit of the length of names
+    let name: String = path.file_name().map(|n| n.to_string_lossy().chars().take(40).collect()).unwrap_or_default();
     let tmp = dir.join(format!(".{name}.{}.tmp", std::process::id()));
     {
         let mut f = std::fs::File::create(&tmp)?;
+        // Do not change who can read the original file (on Windows it is inherited from the folder)
+        #[cfg(unix)]
+        if let Some(p) = was {
+            let _ = f.set_permissions(p);
+        }
         let done = f.write_all(bytes).and_then(|()| f.sync_all());
         drop(f);
         // Do not leave a partly written file (such as when there is not enough space)
@@ -351,6 +369,7 @@ impl App {
         self.losses = None;
         self.on_disk = None;
         self.overwrite = None;
+        self.embed_before = None;
         self.saved_format = self.format();
         self.autosaved_format = self.format();
         self.doc_settings = None;
@@ -484,7 +503,7 @@ impl App {
                 match crate::save_dialog::ask(&request) {
                     Ok(Some(c)) => {
                         if !c.reflow_only {
-                            self.embed_on_save(c.fonts);
+                            self.choose_embedding(c.fonts);
                         }
                         (c.path, c.reflow_only)
                     }
@@ -499,6 +518,13 @@ impl App {
         self.save_checked(path, reflow_only, then);
     }
 
+    /// Puts the check box of "Save as" into the settings of the document. It goes back if the document is not
+    /// saved.
+    pub fn choose_embedding(&mut self, on: bool) {
+        self.embed_before = Some(self.session.doc().embedding);
+        self.embed_on_save(on);
+    }
+
     /// Puts the check box of "Save as" into the settings of the document. Cleared means "None"; checked in a
     /// document set to "None" means "Redistributable fonts". Otherwise nothing changes.
     pub fn embed_on_save(&mut self, on: bool) {
@@ -507,6 +533,13 @@ impl App {
             (false, _) => doc.embedding = FontEmbedding::Never,
             (true, FontEmbedding::Never) => doc.embedding = FontEmbedding::Auto,
             (true, _) => {}
+        }
+    }
+
+    /// The document was not saved, so the setting changed with the check box of the save dialog goes back.
+    fn restore_embedding(&mut self) {
+        if let Some(e) = self.embed_before.take() {
+            self.session.doc_for_ops().embedding = e;
         }
     }
 
@@ -559,7 +592,13 @@ impl App {
 
     fn finish_save(&mut self, s: super::status::Saving) {
         let named = self.path.as_deref() != Some(&s.path);
-        if self.save_as(&s.path, s.reflow_only) {
+        let saved = self.save_as(&s.path, s.reflow_only);
+        if saved {
+            self.embed_before = None;
+        } else {
+            self.restore_embedding();
+        }
+        if saved {
             if s.drop_losses {
                 // The original contents are gone
                 self.losses = None;
@@ -619,6 +658,7 @@ impl App {
         match out.button {
             Some(0) => {
                 self.overwrite = None;
+                self.restore_embedding();
                 self.save(true, o.then);
             }
             Some(1) => {
@@ -630,7 +670,10 @@ impl App {
                     self.start_save(super::status::Saving { path: o.path, reflow_only: o.reflow_only, then: o.then, drop_losses: true, got: None, shown: false });
                 }
             }
-            _ if out.cancelled || out.button.is_some() => self.overwrite = None,
+            _ if out.cancelled || out.button.is_some() => {
+                self.overwrite = None;
+                self.restore_embedding();
+            }
             _ => {}
         }
     }
@@ -880,12 +923,27 @@ impl App {
     /// Autosave at time `now` (seconds since startup). Writing takes time for documents with many pictures,
     /// so it is written on another thread, and the next call after it finishes receives the result.
     pub fn autosave_at(&mut self, now: f64) {
-        if self.autosaving.as_ref().is_some_and(|s| !s.thread.is_finished()) {
+        // After switching to another window, nothing is drawn unless asked for. Schedule the next time to
+        // look
+        let later = |ctx: &Option<egui::Context>, secs: f64| {
+            if let Some(ctx) = ctx {
+                ctx.request_repaint_after(std::time::Duration::from_secs_f64(secs.clamp(0.1, AUTOSAVE_SECS)));
+            }
+        };
+        let rev = self.session.doc().rev();
+        if let Some(s) = self.autosaving.as_ref().filter(|s| !s.thread.is_finished()) {
+            if s.rev != rev || s.format != self.format() {
+                later(&self.ctx, 1.0);
+            }
             return;
         }
         self.finish_autosave();
-        let rev = self.session.doc().rev();
-        if (rev == self.autosaved_rev && self.format() == self.autosaved_format) || !self.is_dirty() || now - self.autosaved_at < AUTOSAVE_SECS {
+        if (rev == self.autosaved_rev && self.format() == self.autosaved_format) || !self.is_dirty() {
+            return;
+        }
+        let left = self.autosaved_at + AUTOSAVE_SECS - now;
+        if left > 0.0 {
+            later(&self.ctx, left);
             return;
         }
         self.autosaved_at = now;
@@ -1101,5 +1159,47 @@ mod tests {
         assert_eq!(file_stem_for("COM1.txt"), "_COM1.txt");
         assert_eq!(file_stem_for("Company"), "Company");
         assert_eq!(file_stem_for(" . "), UNTITLED);
+        let long = file_stem_for(&"長い題名".repeat(60));
+        assert!(if cfg!(windows) { long.chars().count() == 120 } else { (200..=230).contains(&long.len()) }, "{long}");
+    }
+
+    #[test]
+    fn writing_keeps_links_and_refuses_read_only_files() {
+        let dir = std::env::temp_dir().join(format!("pw-write-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("x")).unwrap();
+        let real = dir.join("x/本.epub");
+        write_atomic(&real, b"1").unwrap();
+        // A read-only file stays as it is
+        let set = |on: bool| {
+            let mut p = std::fs::metadata(&real).unwrap().permissions();
+            #[cfg(unix)]
+            std::os::unix::fs::PermissionsExt::set_mode(&mut p, if on { 0o400 } else { 0o600 });
+            #[cfg(not(unix))]
+            p.set_readonly(on);
+            std::fs::set_permissions(&real, p).unwrap();
+        };
+        set(true);
+        assert_eq!(write_atomic(&real, b"2").unwrap_err().kind(), std::io::ErrorKind::PermissionDenied);
+        set(false);
+        // Long name
+        let long = dir.join(format!("{}.epub", file_stem_for(&"長い題名".repeat(60))));
+        write_atomic(&long, b"3").unwrap();
+        // A link (on Windows, it can only be made in developer mode)
+        let link = dir.join("link.epub");
+        #[cfg(unix)]
+        let made = std::os::unix::fs::symlink(&real, &link);
+        #[cfg(windows)]
+        let made = std::os::windows::fs::symlink_file(&real, &link);
+        if made.is_ok() {
+            write_atomic(&link, b"4").unwrap();
+            assert_eq!(std::fs::read(&real).unwrap(), b"4");
+            assert!(std::fs::symlink_metadata(&link).unwrap().file_type().is_symlink());
+        }
+        #[cfg(unix)]
+        assert_eq!(std::os::unix::fs::PermissionsExt::mode(&std::fs::metadata(&real).unwrap().permissions()) & 0o777, 0o600);
+        let left = std::fs::read_dir(&dir).unwrap().chain(std::fs::read_dir(dir.join("x")).unwrap()).flatten();
+        assert!(!left.into_iter().any(|f| f.path().extension().is_some_and(|e| e == "tmp")));
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 }

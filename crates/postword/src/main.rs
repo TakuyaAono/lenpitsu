@@ -40,7 +40,9 @@ fn main() -> eframe::Result {
         .skip(1)
         .enumerate()
         .find(|(i, a)| !a.starts_with("--") && (*i == 0 || !matches!(args[*i].as_str(), "--log" | "--lang")))
-        .map(|(_, a)| std::path::PathBuf::from(a));
+        // So that it points to the same file even if the save dialog or something else changes the current
+        // folder
+        .map(|(_, a)| std::path::absolute(a).unwrap_or_else(|_| a.into()));
     let log = args
         .iter()
         .position(|a| a == "--log")

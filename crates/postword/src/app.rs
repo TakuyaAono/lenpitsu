@@ -212,6 +212,9 @@ pub struct App {
     recover_error: Option<String>,
     /// Original location of a recovered document (the initial value of the save dialog).
     save_hint: Option<PathBuf>,
+    /// The setting for including fonts before the check box of "Save as" changed it (it goes back if the
+    /// document is not saved).
+    embed_before: Option<pw_model::FontEmbedding>,
     /// The operation to perform after asking about unsaved changes.
     pending: Option<files::Pending>,
     /// Closing has been confirmed.
@@ -370,6 +373,7 @@ impl App {
             discarding: None,
             recover_error: None,
             save_hint: None,
+            embed_before: None,
             pending: None,
             close_confirmed: false,
             title_changed: true,
@@ -655,13 +659,14 @@ impl App {
         self.notify(t!("ai-permission-changed", policy = policy.label()));
     }
 
-    /// Whether one of the lists on the right (AI proposals, fonts in use, styles, find, version history) is
-    /// shown. The narrowest width of the list on the right. "Adjust styles" needs a width where the name, the
-    /// field and the unit fit on one row.
+    /// The narrowest width of the panel on the right. "Edit styles" needs a width where a name, a field and a
+    /// unit fit in one row.
     fn right_min(&self) -> f32 {
         if self.styles_shown() { look::PANEL_MIN } else { 200.0 }
     }
 
+    /// Whether one of the lists on the right (AI proposals, fonts in use, styles, find, version history) is
+    /// shown.
     fn right_shown(&self) -> bool {
         self.show_proposals || self.fonts_shown() || self.styles_shown() || self.find_shown() || self.history_shown()
     }

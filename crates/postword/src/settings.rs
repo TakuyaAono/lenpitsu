@@ -175,7 +175,7 @@ impl Settings {
     }
 
     pub fn load_from(path: &Path) -> Self {
-        let Ok(text) = std::fs::read_to_string(path) else { return Self::default() };
+        let Ok(text) = read(path) else { return Self::default() };
         let Ok(table) = text.parse::<toml::Table>() else { return Self::default() };
         Self {
             language: table.get("language").and_then(|v| v.as_str()).map(str::to_string).filter(|s| !s.is_empty()),
@@ -196,12 +196,21 @@ impl Settings {
         self.save_to(&p)
     }
 
-    /// Writes. Other entries in the file are kept.
+    /// Writes. The other items in the file stay. If the file cannot be parsed, a copy (`settings.toml.bak`)
+    /// is left next to it.
     pub fn save_to(&self, path: &Path) -> std::io::Result<()> {
-        let mut table = std::fs::read_to_string(path)
-            .ok()
-            .and_then(|t| t.parse::<toml::Table>().ok())
-            .unwrap_or_default();
+        use std::io::ErrorKind::{InvalidData, NotFound};
+        let old = match read(path) {
+            Ok(t) => Some(t.parse::<toml::Table>().ok()),
+            Err(e) if e.kind() == NotFound => None,
+            Err(e) if e.kind() == InvalidData => Some(None),
+            // It may just be unreadable for now. Do not erase the contents
+            Err(e) => return Err(e),
+        };
+        if old == Some(None) {
+            std::fs::copy(path, path.with_extension("toml.bak"))?;
+        }
+        let mut table = old.flatten().unwrap_or_default();
         match &self.language {
             Some(l) => {
                 table.insert("language".into(), toml::Value::String(l.clone()));
@@ -322,6 +331,20 @@ impl Settings {
     }
 }
 
+/// Reads. While another app is using it, wait a little and try again.
+fn read(path: &Path) -> std::io::Result<String> {
+    use std::io::ErrorKind::{InvalidData, NotFound};
+    let mut got = std::fs::read_to_string(path);
+    for _ in 0..10 {
+        if !got.as_ref().is_err_and(|e| ![InvalidData, NotFound].contains(&e.kind())) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(30));
+        got = std::fs::read_to_string(path);
+    }
+    got
+}
+
 /// Font categories. Unknown values count as not chosen.
 fn classes(table: &toml::Table) -> BTreeMap<String, FontClass> {
     let all = table.get("font_classes").and_then(|v| v.as_table()).into_iter().flatten();
@@ -396,6 +419,27 @@ fn width(table: &toml::Table, key: &str) -> Option<f32> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_broken_file_is_kept_beside() {
+        let dir = std::env::temp_dir().join(format!("pw-settings-broken-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let p = dir.join("settings.toml");
+        for broken in [&b"language = \"en\"\n[proofread\n"[..], b"language = \"\xff\"\n"] {
+            std::fs::write(&p, broken).unwrap();
+            assert_eq!(Settings::load_from(&p), Settings::default());
+            let s = Settings { language: Some("ja".into()), ..Settings::default() };
+            s.save_to(&p).unwrap();
+            assert_eq!(Settings::load_from(&p), s);
+            assert_eq!(std::fs::read(dir.join("settings.toml.bak")).unwrap(), broken);
+        }
+        // What cannot be read is not rewritten
+        std::fs::remove_file(&p).unwrap();
+        std::fs::create_dir(&p).unwrap();
+        assert!(Settings::default().save_to(&p).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
 
     #[test]
     fn language_is_saved_and_other_items_are_kept() {

@@ -235,6 +235,31 @@ fn the_screen_starts_autosave() {
     assert_eq!(pw_export::load(&std::fs::read(&f).unwrap()).unwrap().doc.page_setup(), page);
 }
 
+/// Even if you type and switch to another window at once (nothing would be drawn if nothing happens), it is
+/// drawn when it is time to autosave.
+#[test]
+fn autosave_comes_without_the_focus() {
+    let (_, _, mut h) = saved_and_changed("away");
+    h.input_mut().focused = false;
+    h.event(egui::Event::WindowFocused(false));
+    h.state_mut().pass_time(20.0);
+    h.run_steps(3);
+    let next = h.output().viewport_output[&ViewportId::ROOT].repaint_delay;
+    assert!((5.0..=10.0).contains(&next.as_secs_f64()), "{next:?}");
+}
+
+/// A setting changed with the check box of "Save as" goes back if the document could not be saved.
+#[test]
+fn the_check_is_undone_when_not_saved() {
+    let (r, _, mut h) = saved_and_changed("check");
+    let was = h.state().session().doc().embedding;
+    h.state_mut().choose_embedding(was == pw_model::FontEmbedding::Never);
+    assert_ne!(h.state().session().doc().embedding, was);
+    h.state_mut().save_checked(r.join("no/such/a.epub"), false, None);
+    h.run_steps(3);
+    assert_eq!(h.state().session().doc().embedding, was);
+}
+
 /// Makes an autosave left by a Lenpitsu that crashed earlier. `n` is the number of a process that is no
 /// longer running.
 fn left(root: &Path, n: u32, c: &str, saved: Option<&Path>) -> PathBuf {

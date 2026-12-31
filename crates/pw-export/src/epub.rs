@@ -51,6 +51,9 @@ fn format_for(doc: &Document) -> u32 {
         1
     }
 }
+// Do not add pictures that are too large to read
+const _: () = assert!(pw_image::MAX_BYTES as u64 == epub_multi::MAX_FILE);
+
 const FLOW_OPF: &str = "flow/package.xml";
 /// The name used when there is only the reflowable version. Kindle can convert neither a zip with two `.opf`
 /// files nor one with none.
@@ -832,7 +835,7 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         .map(|i| i.href.rsplit('/').next().unwrap_or(&i.href))
         .collect();
     let mut ids = IdGen::new();
-    let mut pictures: std::collections::HashMap<String, ImageData> = Default::default();
+    let mut pictures: std::collections::HashMap<String, (ImageData, bool)> = Default::default();
     let area = crate::layout::text_area(PageSetup::default_for(Mode::Yokogaki), BodyText::default());
     for it in &pkg.spine {
         let Some(item) = pkg.item(&it.idref) else { continue };
@@ -848,7 +851,13 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
             let Some(pic) = &mut b.attrs.picture else { continue };
             // Do not fetch pictures at external URLs
             let at = if p.src.contains("://") { p.src.clone() } else { resolve_href(&path, &p.src) };
-            pic.image = pictures.entry(at.clone()).or_insert_with(|| read_picture(&mut r, &at, &root.full_path, &pkg)).clone();
+            let read = || read_picture(&mut r, &at, &root.full_path, &pkg);
+            let (image, whole) = pictures.entry(at.clone()).or_insert_with(read);
+            pic.image = image.clone();
+            // A picture that is there but cannot be read is lost when saving over the file
+            if !*whole && !notes.skipped.iter().any(|n| n == "img") {
+                notes.skipped.push("img".into());
+            }
             pic.width = match p.width {
                 Some(Width::Part(v)) => Picture::clamp_width(v),
                 Some(Width::Px(v)) => Picture::clamp_width((v as f32 * 0.75 / area.0 * 1000.0).round().min(1000.0) as u16),
@@ -924,14 +933,16 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
 }
 
 /// Reads a picture in the EPUB. If it is not found, makes a picture without contents (its place and name
-/// remain).
-fn read_picture<R: std::io::Read + std::io::Seek>(r: &mut EpubReader<R>, path: &str, opf: &str, pkg: &Package) -> ImageData {
+/// remain). If it is there but cannot be read, false comes with it.
+fn read_picture<R: std::io::Read + std::io::Seek>(r: &mut EpubReader<R>, path: &str, opf: &str, pkg: &Package) -> (ImageData, bool) {
     if path.contains("://") {
-        return ImageData::new(path, "", Vec::new(), None);
+        return (ImageData::new(path, "", Vec::new(), None), true);
     }
     let name = path.rsplit('/').next().unwrap_or(path);
     let media = pkg.manifest.iter().find(|i| resolve_href(opf, &i.href) == path).map(|i| i.media_type.as_str());
-    images::image_data(name, media, r.read_file(path).unwrap_or_default())
+    let bytes = r.read_file(path);
+    let whole = bytes.is_ok() || !r.file_names().iter().any(|n| n == path);
+    (images::image_data(name, media, bytes.unwrap_or_default()), whole)
 }
 
 /// Reads the record by Lenpitsu. Unreadable entries are dropped and take their defaults (false if any was
@@ -1879,6 +1890,26 @@ mod tests {
             let made = to.finish().unwrap().into_inner();
             assert!(load(&made).is_err(), "{broken:?}");
         }
+    }
+
+    /// If a picture is there but cannot be read, report it as something that is lost when saving over the
+    /// file.
+    #[test]
+    fn an_unreadable_picture_is_told() {
+        let p = pw_model::Picture::new(crate::images::image_data("a.png", None, png(9, 8)), 500);
+        let data = p.image.bytes().to_vec();
+        let mut bytes = save(&mut with_pictures(vec![p]), &SaveOptions::default()).unwrap();
+        assert_eq!(load(&bytes).unwrap().notes, ReadNotes::default());
+        // The picture is stored as it is. Change only the contents so that they do not match the checksum
+        let mut hit = 0;
+        for at in 0..bytes.len() - data.len() {
+            if bytes[at..].starts_with(&data) {
+                bytes[at + data.len() - 1] ^= 1;
+                hit += 1;
+            }
+        }
+        assert!(hit > 0);
+        assert_eq!(load(&bytes).unwrap().notes.skipped, ["img"]);
     }
 
     /// Half-width spaces used for indents stay after opening again, and apply on the pages and in the CSS for
