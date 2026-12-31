@@ -62,6 +62,7 @@ impl Cancel {
 
 pub(crate) struct Request<'a> {
     /// The name of the app that asks (`User-Agent`).
+    #[cfg_attr(not(windows), allow(dead_code))]
     pub agent: &'a str,
     pub method: &'a str,
     pub url: &'a str,
