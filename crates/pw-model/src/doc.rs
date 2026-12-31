@@ -109,6 +109,19 @@ pub struct Applied {
     pub rev: u64,
 }
 
+/// How the fonts to put in the EPUB are decided.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum FontEmbedding {
+    /// In fixed documents, include the redistributable ones among the fonts in use (nothing with only the
+    /// reflowable version).
+    #[default]
+    Auto,
+    /// Include those in `embed_fonts`.
+    Chosen,
+    /// Include none.
+    Never,
+}
+
 /// A document. Holds the sequence of blocks and the revision `rev`, which grows with every transaction.
 ///
 /// Blocks are held in a flat sequence (each list item is a block, and nesting is expressed by the depth
@@ -132,7 +145,9 @@ pub struct Document {
     pub fonts: crate::BaseFonts,
     /// The look (theme, colors, form of the headings). `None` is standard.
     pub look: Option<crate::Look>,
-    /// Fonts to embed in EPUB (family names). Only those the user chose.
+    /// How the fonts to put in the EPUB are decided.
+    pub embedding: FontEmbedding,
+    /// Fonts to put in the EPUB (family names). Only those the user chose (with [`FontEmbedding::Chosen`]).
     pub embed_fonts: Vec<String>,
     blocks: Vec<Block>,
     rev: u64,
@@ -163,6 +178,7 @@ impl Document {
             body_text: None,
             fonts: Default::default(),
             look: None,
+            embedding: FontEmbedding::default(),
             embed_fonts: Vec::new(),
             blocks: vec![Block::new(id, BlockAttrs::new(BlockKind::Paragraph), "")],
             rev: 0,

@@ -5,7 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use pw_model::{Document, MarkKind};
+use pw_model::{Document, FontEmbedding, MarkKind};
 use pw_page::Embedding;
 
 use crate::fonts::{FontBook, Loaded};
@@ -57,8 +57,8 @@ fn license(l: &Loaded) -> Option<Vec<u8>> {
 }
 
 /// Characters in use, per font.
-fn used_chars(doc: &Document, book: &FontBook) -> BTreeMap<String, BTreeSet<char>> {
-    let mut out: BTreeMap<String, BTreeSet<char>> = BTreeMap::new();
+fn used_chars(doc: &Document, book: &FontBook) -> Chars {
+    let mut out = Chars::new();
     let families = |f: Option<(std::sync::Arc<Loaded>, std::sync::Arc<Loaded>)>, named: &Option<String>| -> Vec<String> {
         let mut v: Vec<String> = named.iter().map(|n| canonical(book, n)).collect();
         // With "Automatic", the paired font for alphanumerics is used too
@@ -103,10 +103,104 @@ fn canonical(book: &FontBook, name: &str) -> String {
     book.get(name, 400).map_or_else(|| name.to_string(), |l| l.font.family.clone())
 }
 
+/// The characters for each font.
+pub(crate) type Chars = BTreeMap<String, BTreeSet<char>>;
+
+/// Fonts that were in the opened file.
+#[derive(Clone, Debug, Default)]
+pub(crate) struct Carried {
+    pub fonts: Vec<EmbeddedFont>,
+    /// Included by "Redistributable fonts".
+    pub auto: bool,
+}
+
+impl Carried {
+    fn has(&self, family: &str) -> bool {
+        self.fonts.iter().any(|c| c.family == family)
+    }
+}
+
+/// The fonts that appear on the laid-out pages and their characters (without formulas drawn as outlines, and
+/// spaces).
+pub(crate) fn page_chars(pages: &pw_page::Document) -> Chars {
+    let mut out = Chars::new();
+    let mut add = |font: usize, text: &str| {
+        let f = &pages.fonts[font];
+        if f.outline_in_xhtml || text.chars().all(char::is_whitespace) {
+            return;
+        }
+        match out.get_mut(&f.family) {
+            Some(s) => s.extend(text.chars()),
+            None => {
+                out.insert(f.family.clone(), text.chars().collect());
+            }
+        }
+    };
+    for i in pages.pages.iter().flat_map(|p| &p.items) {
+        match i {
+            pw_page::Item::Glyphs(r) => r.glyphs.iter().for_each(|g| add(r.font, &g.text)),
+            pw_page::Item::Cell(c) => add(c.run.font, &c.text),
+            _ => {}
+        }
+    }
+    out
+}
+
+/// Whether all the weights may be put into documents and may be given to anyone.
+/// `free` holds the fonts the user marked as free after checking the license.
+fn may_share(book: &FontBook, family: &str, free: &BTreeSet<String>) -> bool {
+    let all: Vec<_> = [400, 700].into_iter().filter_map(|w| book.get(family, w)).collect();
+    !all.is_empty() && all.iter().all(|l| may_embed(l).epub && (free.contains(family) || license(l).is_some()))
+}
+
+/// What "Redistributable fonts" includes. `page` holds the fonts and characters that appear on the pages.
+pub(crate) fn build_auto(doc: &Document, book: &FontBook, page: &Chars, carried: &Carried, free: &BTreeSet<String>) -> Vec<EmbeddedFont> {
+    let mut used = used_chars(doc, book);
+    let mut names: BTreeSet<String> = page.keys().filter(|n| may_share(book, n, free)).cloned().collect();
+    // What was in the opened file stays even if the font on this PC cannot be included
+    let kept = |n: &&String| carried.has(n) && !names.contains(*n) && (carried.auto || book.get(n, 400).is_none());
+    let kept: BTreeSet<String> = used.keys().chain(page.keys()).filter(kept).cloned().collect();
+    names.extend(kept.iter().cloned());
+    for (n, chars) in page {
+        used.entry(n.clone()).or_default().extend(chars);
+    }
+    make(&names, &used, None, book, &carried.fonts, &kept)
+}
+
+/// Fonts that appear on the pages but are not in the document (also those with missing characters).
+pub(crate) fn left_out(page: &Chars, fonts: &[EmbeddedFont], book: &FontBook) -> Vec<String> {
+    let lacks = |n: &String, chars: &BTreeSet<char>| {
+        let faces: Vec<_> = fonts.iter().filter(|f| f.family == *n).filter_map(|f| pw_page::Face::new(&f.data, 0)).collect();
+        if faces.is_empty() {
+            return true;
+        }
+        // Characters that the font on this PC does not have did not appear in it in the first place
+        let Some(l) = book.get(n, 400) else { return false };
+        let Some(here) = pw_page::Face::new(&l.data, l.font.index) else { return false };
+        chars.iter().any(|c| here.has_char(*c) && !faces.iter().any(|f| f.has_char(*c)))
+    };
+    page.iter().filter(|(n, c)| lacks(n, c)).map(|(n, _)| n.clone()).collect()
+}
+
+/// The fonts in use and their characters, as far as the settings of the document tell (without formulas and
+/// the paired font for Latin letters and digits).
+pub(crate) fn doc_chars(doc: &Document, book: &FontBook) -> Chars {
+    let t = Typeset::of_doc(doc);
+    let mut names: BTreeSet<String> = BTreeSet::new();
+    for b in doc.blocks().iter().filter(|b| !b.text().trim().is_empty()) {
+        names.extend(b.marks().iter().filter_map(|m| if let MarkKind::Font(f) = &m.kind { Some(canonical(book, f)) } else { None }));
+        let base = if matches!(b.kind(), pw_model::BlockKind::Heading(_)) { book.heading_of(t, doc, 700) } else { book.body(t, &doc.fonts, 400) };
+        names.extend(base.map(|f| f.0.font.family.clone()));
+    }
+    let mut out = used_chars(doc, book);
+    out.retain(|n, _| names.contains(n));
+    out
+}
+
 /// Makes the files of the fonts chosen in the document. For those not on this PC, uses what was in the opened
 /// file (`carried`) as it is. Fonts that must not be embedded are left out even if chosen.
 pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -> Vec<EmbeddedFont> {
-    if doc.embed_fonts.is_empty() {
+    if doc.embedding != FontEmbedding::Chosen || doc.embed_fonts.is_empty() {
         return Vec::new();
     }
     let used = used_chars(doc, book);
@@ -122,15 +216,21 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
     // be lost)
     let has_math = doc.blocks().iter().any(|b| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Math { .. })));
     let math = book.math(&doc.fonts).filter(|_| has_math).map(|m| m.font.family.clone());
+    make(&names, &used, math.as_ref(), book, carried, &BTreeSet::new())
+}
+
+/// Makes the files for `names`. `math` is included whole. For `kept`, the font that was in the opened file is
+/// used even if this PC has it.
+fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &FontBook, carried: &[EmbeddedFont], kept: &BTreeSet<String>) -> Vec<EmbeddedFont> {
     let none = BTreeSet::new();
     let mut out: Vec<EmbeddedFont> = Vec::new();
     for (n, family) in names.iter().enumerate() {
-        let whole = math.as_ref() == Some(family);
+        let whole = math == Some(family);
         let chars = used.get(family).unwrap_or(&none);
-        if chars.is_empty() && !whole {
+        if chars.is_empty() && !whole && !kept.contains(family) {
             continue;
         }
-        if book.get(family, 400).is_none() {
+        if kept.contains(family) || book.get(family, 400).is_none() {
             for c in carried.iter().filter(|c| c.family == *family) {
                 let ext = c.name.rsplit('.').next().unwrap_or("ttf");
                 let license = c.license.as_ref().map(|l| (format!("f{}-license.txt", n + 1), l.1.clone()));
