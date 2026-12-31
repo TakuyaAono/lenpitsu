@@ -9,6 +9,7 @@
 - In fonts where ’ has a full-width glyph, the space around ’ in English words (don’t, students’, ’n’) is tightened. With the Japanese rules too, it is laid out as part of the English word (`apostrophes`)
 - 3 or more dashes in a row are joined into one line too. Up to 8 are not split at the end of a line
 - Footnotes can be laid out (`layout_notes_each`, `Notes`, `Span::note`, `Page::note_rule`)
+- Returns, for each line on a page, the range of glyph runs, the paragraph number, the baseline and the left edges of inline objects (`Page::lines`)
 - Half-width spaces at the start of a paragraph now stay as an indent (they used to disappear)
 - Half-width brackets and punctuation now follow the rules for the start and the end of a line too
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`
