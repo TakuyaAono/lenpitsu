@@ -713,6 +713,7 @@ export-package-unreadable = Cannot read the package document: { $error }
 export-no-rendition = There is no rendition
 export-file-unreadable = Cannot read { $path }: { $error }
 export-no-font = This PC has no font that can be used
+export-layout-stuck = The pages could not be laid out (stopped because the layout did not finish)
 # Names of the two renditions written into the EPUB (a reader may show them when choosing one)
 rendition-layout = Author's layout
 rendition-reflow = Reflowable

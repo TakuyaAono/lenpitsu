@@ -203,6 +203,9 @@ impl Sheet<'_> {
                     if need > 0.0 && cut - from > inner - need { self.line_cut(from, inner - need).min(self.height) } else { cut }
                 }
             };
+            // The place to cut always moves forward (even if the calculation is wrong, the rest is placed on
+            // this page rather than never finishing)
+            let cut = if cut > from + 0.001 { cut } else { self.height };
             foot.add(&self.notes(from, cut), room - (cut - from));
             let pg = pages.last_mut().expect("ページ");
             if repeat > 0.0 {

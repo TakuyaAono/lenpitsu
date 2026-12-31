@@ -9,6 +9,7 @@
 - In fonts where ’ has a full-width glyph, the space around ’ in English words (don’t, students’, ’n’) is tightened. With the Japanese rules too, it is laid out as part of the English word (`apostrophes`)
 - 3 or more dashes in a row are joined into one line too. Up to 8 are not split at the end of a line
 - Footnotes can be laid out (`layout_notes_each`, `Notes`, `Span::note`, `Page::note_rule`)
+- Fixed: with a long footnote in a table that repeats a tall heading row, the place to cut went backwards, and the layout sometimes did not finish
 - Half-width spaces at the start of a paragraph now stay as an indent (they used to disappear)
 - Half-width brackets and punctuation now follow the rules for the start and the end of a line too
 - **Breaking change**: `Options` is no longer `Copy`. `classify` moved to `Rules::classify`

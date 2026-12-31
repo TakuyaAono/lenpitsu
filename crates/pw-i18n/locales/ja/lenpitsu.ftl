@@ -663,6 +663,7 @@ export-package-unreadable = パッケージ文書を読めません: { $error }
 export-no-rendition = レンディションがありません
 export-file-unreadable = { $path } を読めません: { $error }
 export-no-font = この PC に使えるフォントが 1 つもありません
+export-layout-stuck = ページを組めませんでした（組版が終わらないので、途中でやめました）
 # Names of the two versions written in the EPUB (a reader may show them when choosing a version)
 rendition-layout = 筆者レイアウト
 rendition-reflow = リフロー
