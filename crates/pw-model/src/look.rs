@@ -158,6 +158,23 @@ impl Look {
         self.colors = colors;
         self
     }
+
+    /// The initial form of the current theme with the current colors. The standard form if the theme is
+    /// unknown.
+    pub fn as_themed(&self) -> Self {
+        let l = Self::themed(&self.theme).unwrap_or_default().with_colors(self.colors.clone());
+        Self { theme: self.theme.clone(), body_heading: self.body_heading, ..l }
+    }
+
+    /// What was changed by hand from the form of the theme (0 is the text, 1 to 3 are large, medium and small
+    /// headings).
+    pub fn restyled(&self, which: usize) -> bool {
+        let std = self.as_themed();
+        let Some(i) = which.checked_sub(1) else { return self.gap != std.gap };
+        let (a, b) = (self.heads[i], std.heads[i]);
+        // When it is only black, the look is the same whichever color is assigned
+        a != Head { color: if self.colors.is_black() { a.color } else { b.color }, ..b }
+    }
 }
 
 #[cfg(test)]

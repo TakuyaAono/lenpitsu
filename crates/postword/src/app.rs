@@ -28,6 +28,7 @@ mod font_panel;
 mod font_pick;
 mod font_use;
 pub mod fonts;
+mod look;
 mod math;
 mod recover;
 mod page_view;
@@ -134,6 +135,10 @@ pub struct App {
     font_picker: Option<font_list::FontList>,
     /// The "Fonts in use" list on the right (`None` when not shown).
     font_panel: Option<font_panel::FontPanel>,
+    /// The list of themes or colors under the ribbon.
+    look_list: Option<look::LookList>,
+    /// "Styles" on the right.
+    style_panel: Option<look::StylePanel>,
     /// The "Find" list on the right.
     find: find_panel::Find,
     /// The "Add fonts" window and downloads in progress.
@@ -313,6 +318,8 @@ impl App {
             paste_key: Default::default(),
             font_picker: None,
             font_panel: None,
+            look_list: None,
+            style_panel: None,
             find: Default::default(),
             font_get: Default::default(),
             font_embed: None,
@@ -519,7 +526,7 @@ impl App {
         {
             self.ai.asked = false;
         }
-        if arrived && self.ai.queue.wants_attention() && !self.fonts_shown() && !self.find_shown() && !self.history_shown() {
+        if arrived && self.ai.queue.wants_attention() && !self.fonts_shown() && !self.styles_shown() && !self.find_shown() && !self.history_shown() {
             self.show_proposals = true;
         }
         let rev = self.session.doc().rev();
@@ -613,7 +620,7 @@ impl App {
     /// Whether a small window (table size, font list) is open below the ribbon. While it is, the selection in
     /// the text stays visible.
     fn popup_open(&self) -> bool {
-        self.table_picker.is_some() || self.font_picker.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some() || self.proof.popup_open()
+        self.table_picker.is_some() || self.font_picker.is_some() || self.look_list.is_some() || self.ruby.is_some() || self.footnote.is_some() || self.picture_note.is_some() || self.proof.popup_open()
     }
 
     /// Shows or hides the list of AI proposals. Only one right panel is shown at a time.
@@ -630,9 +637,10 @@ impl App {
         self.notify(t!("ai-permission-changed", policy = policy.label()));
     }
 
-    /// Whether one of the right panels (AI proposals, fonts in use, find, version history) is shown.
+    /// Whether one of the lists on the right (AI proposals, fonts in use, styles, find, version history) is
+    /// shown.
     fn right_shown(&self) -> bool {
-        self.show_proposals || self.fonts_shown() || self.find_shown() || self.history_shown()
+        self.show_proposals || self.fonts_shown() || self.styles_shown() || self.find_shown() || self.history_shown()
     }
 
     /// Window that compares a rewrite side by side. Closing it returns to the text.
@@ -790,6 +798,8 @@ impl App {
                     self.find_panel_body(ui);
                 } else if self.fonts_shown() {
                     self.font_panel_body(ui);
+                } else if self.styles_shown() {
+                    self.style_panel_body(ui);
                 } else if self.history_shown() {
                     self.history_panel_body(ui);
                 } else {
@@ -880,6 +890,7 @@ impl App {
         self.picture_note_window(ui.ctx(), view);
         self.suggestion_card(ui.ctx(), view);
         self.font_picker_window(ui.ctx());
+        self.look_list_window(ui.ctx());
         self.compare_window(ui.ctx());
         self.history_compare_window(ui.ctx());
         self.math_window(ui.ctx());
@@ -1101,6 +1112,8 @@ impl App {
             ids::VIEW_OUTLINE => on(self.show_outline),
             ids::VIEW_PROPOSALS => on(self.show_proposals),
             ids::USED_FONTS => on(self.fonts_shown()),
+            ids::THEME | ids::COLORS => on(self.look_list_shown(c == ids::THEME)),
+            ids::EDIT_STYLES => on(self.styles_shown()),
             ids::HISTORY => on(self.history_shown()),
             ids::FIND => on(self.find_shown() && !self.find.replacing()),
             ids::REPLACE => on(self.find.replacing()),
@@ -1322,6 +1335,14 @@ impl App {
                 self.show_fonts(!self.fonts_shown());
                 return;
             }
+            ids::THEME | ids::COLORS => {
+                self.toggle_look_list(c == ids::THEME, ctx);
+                return;
+            }
+            ids::EDIT_STYLES => {
+                self.show_styles(!self.styles_shown());
+                return;
+            }
             ids::FIND | ids::REPLACE => {
                 self.open_find(c == ids::REPLACE);
                 return;
@@ -1535,7 +1556,7 @@ fn edits_text(c: CommandId) -> bool {
 }
 
 /// Commands that have a button but are not made yet. The button is gray, and says so on hover.
-const NOT_YET: [CommandId; 4] = [ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
+const NOT_YET: [CommandId; 1] = [ids::COLUMNS];
 
 /// State of Japanese input (shown in the bar at the bottom when it cannot be used. Kept as a kind rather than
 /// text, so that it can be shown again after the language changes).

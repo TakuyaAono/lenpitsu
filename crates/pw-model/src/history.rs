@@ -202,6 +202,14 @@ impl Session {
         }
     }
 
+    /// Undoes the last transaction as if it had not happened (it is not left for redo either). Used to gather
+    /// the changes tried in a row into one undo.
+    pub fn take_back(&mut self) -> Option<Restored> {
+        let r = self.undo()?;
+        self.redo.pop();
+        Some(r)
+    }
+
     /// Redoes an undone transaction.
     pub fn redo(&mut self) -> Option<Restored> {
         let mut e = self.redo.pop()?;

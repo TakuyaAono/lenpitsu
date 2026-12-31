@@ -814,7 +814,7 @@ fn meta_tab(ui: &mut egui::Ui, d: &mut Draft, file_name: &str) {
 
 /// Sample text. When the UI language uses different characters from the language of the document, it is in
 /// the language of the document.
-fn sample_texts(t: &Typeset) -> [String; 3] {
+pub(super) fn sample_texts(t: &Typeset) -> [String; 3] {
     let ui = pw_i18n::language();
     let same = Typeset::of(&ui).index() == t.index();
     thread_local! {
@@ -890,7 +890,7 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut Base
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("doc-fonts-sample")));
     ui.painter().rect_filled(rect, 8, theme::KINARI);
     let p = ui.painter().with_clip_rect(rect);
-    let heading = if as_body && f.heading.is_none() { book.body(t, f, 700) } else { book.heading(t, f) }.map(|x| x.0);
+    let heading = book.heading_for(t, f, as_body, 700).map(|x| x.0);
     let body = book.body(t, f, 400).map(|x| x.0);
     let texts = sample_texts(t);
     let lines = [

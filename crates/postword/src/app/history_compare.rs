@@ -417,6 +417,17 @@ fn settings(old: &Document, old_reflow: bool, new: &Document, now: &DocFormat) -
     let fonts = t!("doc-settings-fonts");
     add(format!("{fonts} {}", t!("doc-fonts-body")), font(&a.body), font(&b.body));
     add(format!("{fonts} {}", t!("doc-fonts-heading")), font(&a.heading), font(&b.heading));
+    let look = |d: &Document| d.look.clone().unwrap_or_default();
+    let (a, b) = (look(old), look(new));
+    add(t!("look-theme"), super::look::theme_name(&a), super::look::theme_name(&b));
+    add(t!("look-colors"), super::look::color_name(&a), super::look::color_name(&b));
+    for (i, name) in super::look::KINDS.iter().enumerate() {
+        // If only the theme was changed, the name of the theme tells it
+        if a.theme == b.theme || a.restyled(i) || b.restyled(i) {
+            add(format!("{} {}", t!("look-styles"), pw_i18n::tr(name)), super::look::shape_text(&a, i), super::look::shape_text(&b, i));
+        }
+    }
+    let (a, b) = (&old.fonts, &new.fonts);
     add(format!("{fonts} {}", t!("group-insert-math")), font(&a.math), font(&b.math));
     let names = |v: &[String]| or_none(&v.iter().map(|n| super::font_list::shown_name(n)).collect::<Vec<_>>().join(&t!("list-separator")));
     add(t!("history-embedded"), names(&old.embed_fonts), names(&new.embed_fonts));

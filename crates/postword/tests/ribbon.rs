@@ -151,7 +151,7 @@ fn picking_a_font_keeps_the_selection_and_typing() {
 /// The command search shows all of them, and says the same.
 #[test]
 fn commands_not_made_yet_say_so() {
-    let hidden = [ids::THEME, ids::COLORS, ids::EDIT_STYLES, ids::COLUMNS];
+    let hidden = [ids::COLUMNS];
     for lang in ["ja", "en", "zh-Hans"] {
         let mut h = harness(Document::new(), lang, 1280.0);
         let why = tr("not-yet");

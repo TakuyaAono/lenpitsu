@@ -316,6 +316,8 @@ impl App {
         self.page_view = None;
         self.told_same_look = false;
         self.font_panel = None;
+        self.look_list = None;
+        self.style_panel = None;
         self.find.next_document();
         self.forget_versions();
         self.session = Session::new(doc);

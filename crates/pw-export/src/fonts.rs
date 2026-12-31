@@ -234,10 +234,15 @@ impl FontBook {
     /// The heading font of the document. If the look is set to "Same as the text", the font of the text (the
     /// font chosen by name, if there is one).
     pub fn heading_of(&self, t: &'static Typeset, doc: &pw_model::Document, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
-        if doc.fonts.heading.is_none() && doc.look.as_ref().is_some_and(|l| l.body_heading) {
-            return self.body(t, &doc.fonts, weight);
+        self.heading_for(t, &doc.fonts, doc.look.as_ref().is_some_and(|l| l.body_heading), weight)
+    }
+
+    /// The same as [`FontBook::heading_of`]. `as_body` is "Same as the text".
+    pub fn heading_for(&self, t: &'static Typeset, f: &BaseFonts, as_body: bool, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {
+        if as_body && f.heading.is_none() {
+            return self.body(t, f, weight);
         }
-        self.base(t, doc.fonts.heading.as_deref(), sans(t), serif(t), weight)
+        self.base(t, f.heading.as_deref(), sans(t), serif(t), weight)
     }
 
     fn base(&self, t: &Typeset, name: Option<&str>, auto: Style, other: Style, weight: u16) -> Option<(Arc<Loaded>, Arc<Loaded>)> {

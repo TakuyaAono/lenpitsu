@@ -405,6 +405,7 @@ impl App {
         self.picture_note = None;
         self.table_picker = None;
         self.font_picker = None;
+        self.close_look_list();
         let doc = self.session.doc();
         let (jobs, drawn) = page_view::painter(ctx.clone());
         let book = self.page_view.as_ref().and_then(|v| v.finished(doc));

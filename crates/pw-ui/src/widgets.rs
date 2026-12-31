@@ -281,12 +281,18 @@ fn paint_check(p: &egui::Painter, rect: Rect, checked: bool, enabled: bool) {
 
 /// Check box. `clicked` becomes true when pressed (the caller changes the value).
 pub fn checkbox(ui: &mut Ui, checked: bool, text: &str) -> Response {
+    checkbox_enabled(ui, true, checked, text)
+}
+
+/// A [`checkbox`] that can be disabled.
+pub fn checkbox_enabled(ui: &mut Ui, enabled: bool, checked: bool, text: &str) -> Response {
     let w = 18.0 + 8.0 + text_width(ui, text, 14.0);
-    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), Sense::click());
-    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, true, checked, text));
+    let (rect, resp) = ui.allocate_exact_size(vec2(w, theme::CONTROL_HEIGHT), if enabled { Sense::click() } else { Sense::hover() });
+    resp.widget_info(|| WidgetInfo::selected(Role::CheckBox, enabled, checked, text));
     let p = ui.painter();
-    paint_check(p, rect, checked, true);
-    p.text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), theme::INK);
+    paint_check(p, rect, checked, enabled);
+    let ink = if enabled { theme::INK } else { theme::DISABLED };
+    p.text(pos2(rect.left() + 26.0, rect.center().y), Align2::LEFT_CENTER, text, egui::FontId::proportional(14.0), ink);
     if resp.has_focus() {
         focus_ring(ui, rect.shrink2(vec2(-2.0, 4.0)));
     }

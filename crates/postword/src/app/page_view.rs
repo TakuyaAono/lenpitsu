@@ -1123,6 +1123,7 @@ impl App {
         self.picture_note = None;
         self.table_picker = None;
         self.font_picker = None;
+        self.close_look_list();
         let at = self.canvas.place_in_view(self.session.doc());
         self.page_view = Some(PageView::new(ctx, self.page_prefs, at));
         if self.find_shown() {

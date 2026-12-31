@@ -350,6 +350,7 @@ impl App {
         self.picture_note = None;
         self.table_picker = None;
         self.font_picker = None;
+        self.close_look_list();
         self.pasted_table = None;
         self.typed = None;
         let caret = self.canvas.selection().focus.clone();

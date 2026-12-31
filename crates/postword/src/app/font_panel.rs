@@ -42,6 +42,7 @@ impl App {
 
     pub(super) fn show_fonts(&mut self, on: bool) {
         self.canvas.set_spots(Vec::new(), None);
+        let styles = self.style_panel.take().is_some();
         if on {
             self.close_find(false);
             self.show_history(false);
@@ -49,7 +50,7 @@ impl App {
             self.show_proposals = false;
             self.font_notice = None;
             self.font_panel = Some(FontPanel::default());
-        } else if self.font_panel.take().is_some() && self.ai.queue.wants_attention() {
+        } else if (self.font_panel.take().is_some() || styles) && self.ai.queue.wants_attention() {
             // So that proposals that arrive while it is open are not missed
             self.show_proposals = true;
         }
