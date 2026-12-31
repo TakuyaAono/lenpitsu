@@ -1236,3 +1236,23 @@ fn saves_after_waiting_for_a_busy_file() {
     assert_eq!(pw_export::load(&std::fs::read(&path).unwrap()).unwrap().doc.plain_text(), "新しい文");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+/// Pressing Down (Page Down) repeatedly on the last line stays at the end of the document. It does not go
+/// back into the middle of the line.
+#[test]
+fn down_on_the_last_line_stays_at_the_end() {
+    for k in [Key::ArrowDown, Key::PageDown] {
+        let mut h = harness();
+        text(&mut h, "上の短い行");
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        text(&mut h, "下の行はもっと長い");
+        key(&mut h, Key::Home, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowRight, Modifiers::NONE);
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        assert_eq!(h.state().canvas().selection().focus.offset, 1);
+        for _ in 0..4 {
+            key(&mut h, k, Modifiers::NONE);
+            assert_eq!(h.state().canvas().selection().focus.offset, 9, "{k:?}");
+        }
+    }
+}

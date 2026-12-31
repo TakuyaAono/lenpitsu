@@ -1666,12 +1666,12 @@ impl Canvas {
                 // If it hit the padding of a table or the space between paragraphs and the line did not
                 // change, go to the neighboring paragraph or cell
                 let stuck = self.caret_box(doc, &p).is_some_and(|b| (b.top() - cr.top()).abs() < 1.0);
-                let p = if stuck && matches!(key, K::ArrowUp | K::ArrowDown) {
-                    self.beyond(doc, &p, x, key == K::ArrowDown).unwrap_or(p)
-                } else {
-                    p
-                };
-                let p = if dy > 0.0 && p == self.sel.focus {
+                let next = if stuck && matches!(key, K::ArrowUp | K::ArrowDown) { self.beyond(doc, &p, x, key == K::ArrowDown) } else { None };
+                // If there is no line below, goes to the end of the document (not back into the middle of the
+                // line)
+                let last_line = dy > 0.0 && (stuck && next.is_none() || p == self.sel.focus);
+                let p = next.unwrap_or(p);
+                let p = if last_line {
                     let last = doc.blocks().last().expect("ブロック");
                     Position::new(last.id.clone(), last.len())
                 } else {
