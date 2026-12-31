@@ -30,6 +30,9 @@ use crate::flow::{self, ReadNotes};
 /// marks and so on). A file with a larger number is confirmed before it is overwritten.
 pub const FORMAT_VERSION: u32 = 1;
 const FLOW_OPF: &str = "flow/package.xml";
+/// The name used when there is only the reflowable version. Kindle can convert neither a zip with two `.opf`
+/// files nor one with none.
+const FLOW_ONLY_OPF: &str = "flow/package.opf";
 const LAYOUT_OPF: &str = "layout/package.opf";
 const MANIFEST: &str = "postword/manifest.json";
 
@@ -533,7 +536,6 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     w.add_file("flow/css/theme.css", css.as_bytes()).map_err(|e| e.to_string())?;
     let toc: Vec<(String, String)> = chapters.iter().map(|c| (c.label.clone(), c.href.clone())).collect();
     w.add_file("flow/nav.xhtml", nav_xhtml(&title, &lang, &toc).as_bytes()).map_err(|e| e.to_string())?;
-    w.add_file(FLOW_OPF, pkg.to_xml().as_bytes()).map_err(|e| e.to_string())?;
     // Put the mode and the title into the flow_hash too, so that a change in how it is laid out triggers a
     // new layout
     hash.update(format!("{:?}\n{title}", doc.mode).as_bytes());
@@ -601,6 +603,8 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         w.add_file(LAYOUT_OPF, built.package.to_xml().as_bytes()).map_err(|e| e.to_string())?;
         layout_rootfile = Some(self::layout_rootfile());
     }
+    let flow_opf = if layout_rootfile.is_some() { FLOW_OPF } else { FLOW_ONLY_OPF };
+    w.add_file(flow_opf, pkg.to_xml().as_bytes()).map_err(|e| e.to_string())?;
     let layout_engine = layout_rootfile
         .as_ref()
         .and(cache.built.as_ref())
@@ -650,7 +654,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     // Put the author's layout version first (so that readers without multiple-rendition support also open the
     // author's design)
     let mut rootfiles: Vec<Rootfile> = layout_rootfile.into_iter().collect();
-    rootfiles.push(Rootfile::new(FLOW_OPF).with_selection(Selection {
+    rootfiles.push(Rootfile::new(flow_opf).with_selection(Selection {
         layout: Some("reflowable".into()),
         label: Some(pw_i18n::tr("rendition-reflow")),
         ..Selection::default()
@@ -1096,7 +1100,7 @@ mod tests {
         assert!(load(&bytes).unwrap().notes.package.is_empty());
         let foreign = rewrite(&bytes, |n, s| match n {
             MANIFEST => None,
-            FLOW_OPF => Some(
+            FLOW_ONLY_OPF => Some(
                 s.replace("</metadata>", "<dc:publisher>出版社</dc:publisher></metadata>")
                     .replace("</manifest>", "<item id='c' href='c.jpg' media-type='image/jpeg'/><item id='s' href='s.svg' media-type='image/svg+xml'/></manifest>")
                     .replace("<spine>", "<spine page-progression-direction='rtl'><itemref idref='s'/>"),
@@ -1321,7 +1325,34 @@ mod tests {
         // Reflowable version only
         let bytes = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
         let r = EpubReader::new(Cursor::new(&bytes[..])).unwrap();
-        assert!(!r.file_names().iter().any(|n| n.ends_with(".opf") || n.starts_with("layout/")));
+        let names = r.file_names();
+        assert!(!names.iter().any(|n| n.starts_with("layout/")));
+        let opfs: Vec<_> = names.iter().filter(|n| n.contains("/package.")).collect();
+        assert_eq!(opfs, [FLOW_ONLY_OPF], "{names:?}");
+        // The name written by earlier versions (`flow/package.xml`) opens in the same way
+        let old = rename(&bytes, FLOW_ONLY_OPF, FLOW_OPF);
+        let (a, b) = (load(&bytes).unwrap(), load(&old).unwrap());
+        assert_eq!(a.doc.blocks(), b.doc.blocks());
+        assert_eq!((a.notes, a.has_fixed), (b.notes, b.has_fixed));
+    }
+
+    /// Renames a file inside (and where container.xml points).
+    fn rename(bytes: &[u8], from: &str, to: &str) -> Vec<u8> {
+        use std::io::{Read, Write};
+        let mut src = zip::ZipArchive::new(Cursor::new(bytes)).unwrap();
+        let mut out = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        for i in 0..src.len() {
+            let mut f = src.by_index(i).unwrap();
+            let name = if f.name().unwrap() == from { to.to_string() } else { f.name().unwrap().to_string() };
+            let mut data = Vec::new();
+            f.read_to_end(&mut data).unwrap();
+            if name == "META-INF/container.xml" {
+                data = String::from_utf8(data).unwrap().replace(from, to).into_bytes();
+            }
+            out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(f.compression())).unwrap();
+            out.write_all(&data).unwrap();
+        }
+        out.finish().unwrap().into_inner()
     }
 
     #[test]
