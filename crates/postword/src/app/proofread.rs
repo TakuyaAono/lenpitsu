@@ -8,8 +8,8 @@ use std::sync::Arc;
 use std::sync::mpsc::Receiver;
 
 use egui::{Color32, Id, Key, Modifiers, Rect, Stroke, Ui, vec2};
-use pw_ask::chatgpt::USAGE_URL;
-use pw_ask::{AskError, Asker, Model, SignIn};
+use ask_assistant::chatgpt::USAGE_URL;
+use ask_assistant::{AskError, Asker, Model, SignIn};
 use pw_core::AiPolicy;
 use pw_core::proofread::{Chapter, LARGE_CHARS, Part, Scope};
 use pw_i18n::t;

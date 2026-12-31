@@ -1774,33 +1774,33 @@ struct FakeAi(std::sync::Arc<std::sync::Mutex<FakeState>>);
 struct FakeState {
     account: Option<String>,
     /// When they run out, it keeps the caller waiting without an answer.
-    answers: std::collections::VecDeque<Result<String, pw_ask::AskError>>,
+    answers: std::collections::VecDeque<Result<String, ask_assistant::AskError>>,
 }
 
-impl pw_ask::Asker for FakeAi {
-    fn sends_to(&self) -> pw_ask::SendsTo {
-        pw_ask::SendsTo::Service("OpenAI")
+impl ask_assistant::Asker for FakeAi {
+    fn sends_to(&self) -> ask_assistant::SendsTo {
+        ask_assistant::SendsTo::Service("OpenAI")
     }
 
-    fn models(&self, _: &pw_ask::Cancel) -> Result<Vec<pw_ask::Model>, pw_ask::AskError> {
-        Ok(vec![pw_ask::Model { id: "one".into(), name: "GPT".into() }])
+    fn models(&self, _: &ask_assistant::Cancel) -> Result<Vec<ask_assistant::Model>, ask_assistant::AskError> {
+        Ok(vec![ask_assistant::Model { id: "one".into(), name: "GPT".into() }])
     }
 
-    fn ask(&self, _: &pw_ask::Question, _: Option<&str>, cancel: &pw_ask::Cancel) -> Result<String, pw_ask::AskError> {
+    fn ask(&self, _: &ask_assistant::Question, _: Option<&str>, cancel: &ask_assistant::Cancel) -> Result<String, ask_assistant::AskError> {
         let next = self.0.lock().unwrap().answers.pop_front();
         next.unwrap_or_else(|| {
             cancel.sleep(std::time::Duration::from_secs(600));
-            Err(pw_ask::AskError::Cancelled)
+            Err(ask_assistant::AskError::Cancelled)
         })
     }
 }
 
-impl pw_ask::SignIn for FakeAi {
+impl ask_assistant::SignIn for FakeAi {
     fn account(&self) -> Option<String> {
         self.0.lock().unwrap().account.clone()
     }
 
-    fn sign_in(&self) -> Result<Box<dyn pw_ask::Waiting>, pw_ask::AskError> {
+    fn sign_in(&self) -> Result<Box<dyn ask_assistant::Waiting>, ask_assistant::AskError> {
         Ok(Box::new(self.clone()))
     }
 
@@ -1809,21 +1809,21 @@ impl pw_ask::SignIn for FakeAi {
     }
 }
 
-impl pw_ask::Waiting for FakeAi {
+impl ask_assistant::Waiting for FakeAi {
     fn url(&self) -> &str {
         "https://example.test/"
     }
 
-    fn finish(self: Box<Self>, _: &pw_ask::Page, _: &mut dyn FnMut(&str), cancel: &pw_ask::Cancel) -> Result<(), pw_ask::AskError> {
+    fn finish(self: Box<Self>, _: &ask_assistant::Page, _: &mut dyn FnMut(&str), cancel: &ask_assistant::Cancel) -> Result<(), ask_assistant::AskError> {
         cancel.sleep(std::time::Duration::from_secs(600));
-        Err(pw_ask::AskError::Cancelled)
+        Err(ask_assistant::AskError::Cancelled)
     }
 }
 
 /// The scenes of ChatGPT in "Ask AI to proofread".
 fn chatgpt_shots(dir: &std::path::Path, lang: &str, scale: f32, suffix: &str) {
     use postword::clients::{Panel, Status, built_in};
-    use pw_ask::AskError;
+    use ask_assistant::AskError;
     use pw_core::ids;
     use pw_i18n::tr;
     let none = || Ok(r#"{"fixes":[]}"#.to_string());

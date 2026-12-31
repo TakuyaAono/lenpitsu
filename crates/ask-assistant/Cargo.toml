@@ -1,12 +1,10 @@
 [package]
-name = "pw-ask"
+name = "ask-assistant"
 version = "0.1.0"
 description = "Ask the AI the user already pays for from a desktop app: open Claude Desktop with a request, or use a ChatGPT plan through browser sign-in"
 readme = "README.md"
 keywords = ["ai", "llm", "claude", "chatgpt", "desktop"]
 categories = ["api-bindings"]
-# Not published until the name is decided
-publish = false
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true

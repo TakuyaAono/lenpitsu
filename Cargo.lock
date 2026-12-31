@@ -293,6 +293,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "ask-assistant"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "serde",
+ "serde_json",
+ "sha2",
+ "windows",
+]
+
+[[package]]
 name = "async-broadcast"
 version = "0.7.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3897,6 +3908,7 @@ name = "postword"
 version = "2026.1228.1"
 dependencies = [
  "arboard",
+ "ask-assistant",
  "eframe",
  "egui",
  "egui_kittest",
@@ -3904,7 +3916,6 @@ dependencies = [
  "jiff",
  "mcp-connect",
  "proptest",
- "pw-ask",
  "pw-canvas",
  "pw-core",
  "pw-dirs",
@@ -4017,17 +4028,6 @@ dependencies = [
  "rusty-fork",
  "tempfile",
  "unarray",
-]
-
-[[package]]
-name = "pw-ask"
-version = "0.1.0"
-dependencies = [
- "base64",
- "serde",
- "serde_json",
- "sha2",
- "windows",
 ]
 
 [[package]]

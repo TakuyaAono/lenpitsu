@@ -1,8 +1,8 @@
 //! Opens Claude Desktop with the request filled in.
 //!
-//! `cargo run -p pw-ask --example claude -- "Please proofread the open note"`
+//! `cargo run -p ask-assistant --example claude -- "Please proofread the open note"`
 
-use pw_ask::claude;
+use ask_assistant::claude;
 
 fn main() -> std::io::Result<()> {
     let prompt = std::env::args().skip(1).collect::<Vec<_>>().join(" ");

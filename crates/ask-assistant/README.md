@@ -1,4 +1,4 @@
-# pw-ask (provisional name)
+# ask-assistant
 
 Ask the AI your users already pay for from a desktop app, without making them get an API key.
 
@@ -10,13 +10,13 @@ Ask the AI your users already pay for from a desktop app, without making them ge
 **ChatGPT support is experimental.** It follows the public documentation (Sign in with ChatGPT) and is tested against a mock, but with the real ChatGPT only part of the sign-in has been confirmed. It does not work with the free plan.
 
 ```rust
-use pw_ask::{Asker, Cancel, Question, SignIn, claude};
+use ask_assistant::{Asker, Cancel, Question, SignIn, claude};
 
 // ask in Claude Desktop
 claude::open(&claude::new_chat("Please proofread the open note"))?;
 
 // ask ChatGPT (every call blocks, so stay off the UI thread)
-let ai = pw_ask::chatgpt::ChatGpt::new("Notes", Default::default(), &data_dir.join("chatgpt.bin"));
+let ai = ask_assistant::chatgpt::ChatGpt::new("Notes", Default::default(), &data_dir.join("chatgpt.bin"));
 if ai.account().is_none() {
     let waiting = ai.sign_in()?;
     claude::open_web(waiting.url())?;

@@ -11,8 +11,8 @@ use std::time::{Duration, Instant};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD as B64;
-use pw_ask::chatgpt::{ChatGpt, Servers};
-use pw_ask::{AskError, Asker, Cancel, Page, Question, SignIn};
+use ask_assistant::chatgpt::{ChatGpt, Servers};
+use ask_assistant::{AskError, Asker, Cancel, Page, Question, SignIn};
 use serde_json::{Value, json};
 use sha2::Digest as _;
 use windows::Win32::Security::Cryptography::*;
@@ -150,7 +150,7 @@ impl Mock {
                 }
             }
         });
-        let dir = std::env::temp_dir().join(format!("pw-ask-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("ask-assistant-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         Self { base, world, dir }
     }
@@ -443,9 +443,9 @@ fn each_failure_has_its_reason() {
     let busy = || (503, code("subscription_sharing_user_unavailable"));
     let waits = [Duration::from_millis(5); 3];
     m.world(|w| w.answers = vec![busy(), busy(), busy()]);
-    assert_eq!(pw_ask::ask_patiently(&ai, &question(), None, &Cancel::new(), &waits).as_deref(), Ok("答え"));
+    assert_eq!(ask_assistant::ask_patiently(&ai, &question(), None, &Cancel::new(), &waits).as_deref(), Ok("答え"));
     m.world(|w| w.answers = vec![busy(), busy(), busy(), busy()]);
-    assert_eq!(pw_ask::ask_patiently(&ai, &question(), None, &Cancel::new(), &waits), Err(AskError::Busy));
+    assert_eq!(ask_assistant::ask_patiently(&ai, &question(), None, &Cancel::new(), &waits), Err(AskError::Busy));
 }
 
 #[test]

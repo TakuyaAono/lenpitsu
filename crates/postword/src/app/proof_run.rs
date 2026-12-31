@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::sync::mpsc::{Receiver, TryRecvError, channel};
 
 use egui::vec2;
-use pw_ask::{AskError, Asker, Cancel, Page, Question, WAITS, ask_patiently};
+use ask_assistant::{AskError, Asker, Cancel, Page, Question, WAITS, ask_patiently};
 use pw_core::AiPolicy;
 use pw_core::proofread::{Asked, Part as Selected, Scope, Steps, Wish, parts, read_answer};
 use pw_i18n::t;
@@ -551,6 +551,6 @@ pub(super) fn bar(ui: &mut egui::Ui, done: usize, total: usize) {
 }
 
 /// The way to ask (for each `Helper`).
-pub(super) fn upcast(ai: &Arc<dyn pw_ask::SignIn>) -> Arc<dyn Asker> {
+pub(super) fn upcast(ai: &Arc<dyn ask_assistant::SignIn>) -> Arc<dyn Asker> {
     ai.clone()
 }

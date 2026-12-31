@@ -14,7 +14,7 @@ use egui_kittest::kittest::{NodeT, Queryable};
 use postword::clients::{Panel, Status, built_in};
 use postword::settings::{Helper, Settings};
 use postword::{App, SettingsTab};
-use pw_ask::{AskError, Asker, Cancel, Model, Page, Question, SignIn, Waiting};
+use ask_assistant::{AskError, Asker, Cancel, Model, Page, Question, SignIn, Waiting};
 use pw_core::{AiPolicy, CommandId, DeleteGuard, Edit, EditKind, ids};
 use pw_i18n::tr;
 use pw_model::{Block, BlockAttrs, BlockId, BlockKind, Document, IdGen, Transaction};
@@ -43,8 +43,8 @@ impl Fake {
 }
 
 impl Asker for Fake {
-    fn sends_to(&self) -> pw_ask::SendsTo {
-        pw_ask::SendsTo::Service("OpenAI")
+    fn sends_to(&self) -> ask_assistant::SendsTo {
+        ask_assistant::SendsTo::Service("OpenAI")
     }
 
     fn models(&self, _: &Cancel) -> Result<Vec<Model>, AskError> {
