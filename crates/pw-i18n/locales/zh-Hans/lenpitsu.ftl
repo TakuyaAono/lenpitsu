@@ -1115,6 +1115,7 @@ embed-why = 只嵌入用到的字符。在不使用文件内字体的电子书�
 embed-none-note = 如果读者的设备上没有相同的字体，字形会改变。保存时也不再提示。
 embed-reflow-note = 以读者选择的字体显示。
 embed-change = 在“保存形式与语言”中更改
+embed-save-check = 嵌入字体（固定版式时）
 embed-warn = 有字体未能嵌入
 embed-warn-body = “{ $title }”已保存，但以下字体未嵌入文件。在其他电脑或电子书阅读器上，字形可能会不同。
 embed-no = 不可再分发

@@ -10,7 +10,7 @@ use std::path::{Path, PathBuf};
 use pw_canvas::Canvas;
 use pw_core::AiPolicy;
 use pw_export::UNTITLED;
-use pw_model::{Document, Session};
+use pw_model::{Document, FontEmbedding, Session};
 use pw_ui::theme;
 
 use super::{App, font_embed, math, ruby};
@@ -478,10 +478,16 @@ impl App {
                     file_name: format!("{}.epub", file_stem_for(&self.title)),
                     dir: self.save_hint.as_ref().or(self.path.as_ref()).and_then(|h| h.parent()).map(Path::to_path_buf),
                     reflow_only: self.reflow_only,
+                    fonts: self.session.doc().embedding != FontEmbedding::Never,
                     parent: self.hwnd,
                 };
                 match crate::save_dialog::ask(&request) {
-                    Ok(Some(c)) => (c.path, c.reflow_only),
+                    Ok(Some(c)) => {
+                        if !c.reflow_only {
+                            self.embed_on_save(c.fonts);
+                        }
+                        (c.path, c.reflow_only)
+                    }
                     Ok(None) => return,
                     Err(e) => {
                         self.notify(t!("file-save-failed", error = e));
@@ -491,6 +497,17 @@ impl App {
             }
         };
         self.save_checked(path, reflow_only, then);
+    }
+
+    /// Puts the check box of "Save as" into the settings of the document. Cleared means "None"; checked in a
+    /// document set to "None" means "Redistributable fonts". Otherwise nothing changes.
+    pub fn embed_on_save(&mut self, on: bool) {
+        let doc = self.session.doc_for_ops();
+        match (on, doc.embedding) {
+            (false, _) => doc.embedding = FontEmbedding::Never,
+            (true, FontEmbedding::Never) => doc.embedding = FontEmbedding::Auto,
+            (true, _) => {}
+        }
     }
 
     /// Saves to the known destination. If that overwrites a file changed elsewhere after it was opened, or a

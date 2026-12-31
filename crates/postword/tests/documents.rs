@@ -297,3 +297,21 @@ fn a_file_changed_elsewhere_is_not_overwritten_silently() {
     save(&mut h);
     assert!(!asked(&h) && file.is_file());
 }
+
+/// The check box of "Save as" becomes the setting of the document and stays. What the user chose does not
+/// change if it is left checked.
+#[test]
+fn the_save_dialog_decides_whether_fonts_go_in() {
+    use pw_model::FontEmbedding::{Auto, Chosen, Never};
+    let mut a = App::new(pw_model::Document::new(), None);
+    a.set_autosave_root(None);
+    let to = std::env::temp_dir().join(format!("pw-save-check-{}.epub", std::process::id()));
+    for (was, on, now) in [(Auto, true, Auto), (Auto, false, Never), (Never, false, Never), (Never, true, Auto), (Chosen, true, Chosen), (Chosen, false, Never)] {
+        a.session_and_ai().0.doc_for_ops().embedding = was;
+        a.embed_on_save(on);
+        a.save_checked(to.clone(), false, None);
+        let doc = pw_export::load(&std::fs::read(&to).unwrap()).unwrap().doc;
+        assert_eq!(doc.embedding, now, "{was:?} {on}");
+    }
+    std::fs::remove_file(&to).unwrap();
+}

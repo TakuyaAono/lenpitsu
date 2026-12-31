@@ -1227,6 +1227,7 @@ embed-why = Only the characters you use are included. Letter shapes may still di
 embed-none-note = Letter shapes may change for readers who do not have the same fonts. You will not be told when you save.
 embed-reflow-note = Shown in the font each reader chooses.
 embed-change = Change in Saved form and language
+embed-save-check = Include fonts (fixed form)
 embed-warn = Some fonts were not included
 embed-warn-body = “{ $title }” is saved, but these fonts are not in the file. The letter shapes may look different on other PCs and e-readers.
 embed-no = Not redistributable
