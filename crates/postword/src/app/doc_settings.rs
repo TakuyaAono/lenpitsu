@@ -334,11 +334,13 @@ impl App {
 
     /// Opens the document settings window.
     pub(super) fn open_doc_settings(&mut self, tab: Tab) {
+        self.doc_auto_fonts = None;
         self.doc_settings = Some(self.draft(tab));
     }
 
     /// Opens "Layout" with manuscript paper chosen.
     pub(super) fn open_genko_settings(&mut self) {
+        self.doc_auto_fonts = None;
         self.doc_settings = Some(Draft { mode: Mode::Genko, ..self.draft(Tab::Layout) });
     }
 
@@ -474,7 +476,7 @@ pub(super) struct AutoFontsKey {
     rev: u64,
     fonts: BaseFonts,
     language: String,
-    replaced: usize,
+    replace: Vec<Replace>,
     book: std::sync::Arc<pw_export::fonts::FontBook>,
 }
 
@@ -485,11 +487,11 @@ impl App {
             rev: self.session.doc().rev(),
             fonts: d.fonts.clone(),
             language: d.language.clone(),
-            replaced: d.replace.len(),
+            replace: d.replace.clone(),
             book: pw_export::fonts::book(),
         };
         if let Some((k, a)) = &self.doc_auto_fonts
-            && (k.rev, &k.fonts, &k.language, k.replaced) == (key.rev, &key.fonts, &key.language, key.replaced)
+            && (k.rev, &k.fonts, &k.language, &k.replace) == (key.rev, &key.fonts, &key.language, &key.replace)
             && std::sync::Arc::ptr_eq(&k.book, &key.book)
         {
             return a.clone();

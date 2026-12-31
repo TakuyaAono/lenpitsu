@@ -205,10 +205,10 @@ fn fonts_are_offered_once_and_can_be_got() {
     let out = p.root.join("a.epub");
     save(&mut h, &out);
     assert!(!has(&h, "embed-leave"));
-    assert_eq!(h.state().message().as_deref(), Some(&*t!("font-first-saving", fonts = "例のゴシック")));
+    assert_eq!(h.state().message(), Some(&*t!("font-first-saving", fonts = "例のゴシック")));
     p.net.mode.store(0, Ordering::SeqCst);
     let done = t!("font-get-done", font = "例のゴシック");
-    wait(&mut h, "終わり", |h| h.state().message().as_deref() == Some(&*done));
+    wait(&mut h, "終わり", |h| h.state().message() == Some(&*done));
     assert!(!h.state().is_dirty(), "入手しただけで変更ありにしない");
     // The next save includes them. No warning appears
     save(&mut h, &out);

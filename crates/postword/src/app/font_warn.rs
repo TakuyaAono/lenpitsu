@@ -22,6 +22,7 @@ use super::font_get::{Batch, Fetch};
 use super::font_list;
 use super::font_use;
 use crate::font_catalog::{Entry, catalog};
+use crate::settings::EmbedPrefs;
 
 /// One font that could not be included.
 #[derive(Clone)]
@@ -132,19 +133,22 @@ impl App {
             meta.identifier = pw_export::new_uuid_urn();
         }
         let id = meta.identifier.clone();
-        if off {
-            self.embed_prefs.quiet.insert(id);
-        } else {
-            self.embed_prefs.quiet.remove(&id);
-            self.embed_prefs.told.retain(|t| t.0 != id);
-        }
-        self.save_embed_prefs();
+        self.change_embed_prefs(|p| {
+            if off {
+                p.quiet.insert(id.clone());
+            } else {
+                p.quiet.remove(&id);
+                p.told.retain(|t| t.0 != id);
+            }
+        });
     }
 
-    fn save_embed_prefs(&mut self) {
-        let prefs = self.embed_prefs.clone();
+    /// Changes what is remembered and keeps it. What is in the file is changed in the same way, so that a
+    /// choice made in another Lenpitsu window is not lost.
+    fn change_embed_prefs(&mut self, change: impl Fn(&mut EmbedPrefs)) {
+        change(&mut self.embed_prefs);
         if self.settings_path.is_some()
-            && let Err(e) = self.update_settings(|s| s.embed = prefs)
+            && let Err(e) = self.update_settings(|s| change(&mut s.embed))
         {
             self.notify(t!("embed-save-failed", error = e.to_string()));
         }
@@ -153,8 +157,8 @@ impl App {
     /// Remembers the fonts that were told.
     fn remember_told(&mut self, fonts: Vec<String>) {
         let id = self.session.doc().meta.identifier.clone();
-        if self.embed_prefs.tell(&id, fonts) {
-            self.save_embed_prefs();
+        if self.embed_prefs.told_of(&id) != fonts {
+            self.change_embed_prefs(|p| p.tell(&id, fonts.clone()));
         }
     }
 
@@ -205,8 +209,12 @@ impl App {
     }
 
     fn go_on(&mut self, next: Next) {
-        if let Some(p) = next.then {
-            self.do_pending(p);
+        match next.then {
+            // A change by the AI may have come in while the window was open. Confirm instead of dropping it
+            // silently
+            Some(p) if self.is_dirty() => self.pending = Some(p),
+            Some(p) => self.do_pending(p),
+            None => {}
         }
         if !self.dialog_open() {
             self.canvas.focus();

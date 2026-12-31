@@ -121,6 +121,7 @@ impl App {
 
     /// Keeps the chosen font categories.
     pub(super) fn save_font_classes(&mut self) {
+        self.doc_auto_fonts = None;
         let classes = self.font_classes.clone();
         if self.settings_path.is_some()
             && let Err(e) = self.update_settings(|s| s.font_classes = classes)

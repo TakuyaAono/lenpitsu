@@ -232,6 +232,12 @@ pub struct SaveOptions {
     pub free_fonts: std::collections::BTreeSet<String>,
 }
 
+/// The result of `f`. If it stops partway because a font cannot be read, continues with `other` (so that a
+/// font never keeps the text from being saved).
+fn or_else_panicking<T>(f: impl FnOnce() -> T, other: impl FnOnce() -> T) -> T {
+    std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)).unwrap_or_else(|_| other())
+}
+
 /// What a document without a name or title is called (window title, initial file name, `dc:title` of an EPUB
 /// without a title). The same whatever the UI or document language.
 pub const UNTITLED: &str = "NewDocument";
@@ -646,7 +652,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     let page_fonts_of = |b: &BuiltLayout| b.page_fonts.clone().unwrap_or_else(|| crate::embed::doc_chars(doc, &book));
     let fonts = match doc.embedding {
         FontEmbedding::Auto if with_layout => {
-            let auto = |page: &Chars| crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts);
+            let auto = |page: &Chars| or_else_panicking(|| crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts), || cache.carried.fonts.clone());
             let known = cache.built.as_ref().filter(same_engine).filter(|b| b.content_hash.is_empty() || b.content_hash == content_hash).and_then(|b| {
                 let fonts = auto(&page_fonts_of(b));
                 (flow_hash_of(&theme_css(doc, &fonts), &fonts) == b.flow_hash).then_some(fonts)
@@ -662,7 +668,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         // Drafts keep only what was in the opened file
         FontEmbedding::Auto if opts.draft && !opts.reflow_only => cache.carried.fonts.clone(),
         FontEmbedding::Auto => Vec::new(),
-        _ => crate::embed::build(doc, &book, &cache.carried.fonts),
+        _ => or_else_panicking(|| crate::embed::build(doc, &book, &cache.carried.fonts), || cache.carried.fonts.clone()),
     };
     let css = theme_css(doc, &fonts);
     let flow_hash = flow_hash_of(&css, &fonts);
@@ -692,7 +698,8 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         cache.left_out = match cache.built.as_mut() {
             Some(b) => {
                 b.content_hash = content_hash;
-                crate::embed::left_out(&page_fonts_of(b), &fonts, &book)
+                let page = page_fonts_of(b);
+                or_else_panicking(|| crate::embed::left_out(&page, &fonts, &book), || page.keys().cloned().collect())
             }
             None => Vec::new(),
         };

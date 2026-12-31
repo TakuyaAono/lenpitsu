@@ -49,17 +49,13 @@ impl EmbedPrefs {
         self.told.iter().find(|t| t.0 == id).map_or(&[], |t| &t.1)
     }
 
-    /// Remembers the fonts that were told again. True if it changed.
-    pub fn tell(&mut self, id: &str, fonts: Vec<String>) -> bool {
-        if self.told_of(id) == fonts {
-            return false;
-        }
+    /// Remembers the fonts that were told again.
+    pub fn tell(&mut self, id: &str, fonts: Vec<String>) {
         self.told.retain(|t| t.0 != id);
         if !fonts.is_empty() {
             self.told.insert(0, (id.to_string(), fonts));
             self.told.truncate(Self::MAX);
         }
-        true
     }
 }
 
