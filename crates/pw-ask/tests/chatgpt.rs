@@ -156,7 +156,7 @@ impl Mock {
     }
 
     fn ai(&self) -> ChatGpt {
-        ChatGpt::new(Servers { issuer: self.base.clone(), api: format!("{}/v1", self.base) }, &self.dir.join("chatgpt.bin"))
+        ChatGpt::new("Lenpitsu", Servers { issuer: self.base.clone(), api: format!("{}/v1", self.base) }, &self.dir.join("chatgpt.bin"))
     }
 
     fn world<T>(&self, f: impl FnOnce(&mut World) -> T) -> T {
@@ -386,8 +386,7 @@ fn tokens_are_renewed_once_and_kept_on_trouble() {
     m.world(|w| w.expires_in = 10);
     let ai = m.signed_in();
     m.world(|w| w.expires_in = 3600);
-    // Renewed because it is close to its expiry. Even if two Lenpitsu windows ask at the same time, it is
-    // renewed once
+    // Renewed because it is close to its expiry. Even if two windows ask at the same time, it is renewed once
     let all: Vec<_> = (0..4).map(|_| m.ai()).collect();
     std::thread::scope(|s| {
         for a in &all {

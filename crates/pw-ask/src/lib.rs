@@ -1,9 +1,18 @@
-//! The part that asks an AI from the side of Lenpitsu. It has no screens.
+//! Asks the AI that the user already pays for, from a desktop app. It has no screens.
 //!
-//! For now there is only ChatGPT ([`chatgpt`]). Every call waits until it ends, so use it on a thread other
-//! than that of the screen. To stop partway, call [`Cancel::stop`] (it also cuts the connection at once).
+//! - [`claude`] — opens Claude Desktop with the request filled in (the user presses Send; the login of Claude
+//!   is not touched)
+//! - [`chatgpt`] — asks from inside the app on the ChatGPT plan of the user (Windows only; experimental)
+//!
+//! [`Asker`] is the way to ask, and [`SignIn`] is for those that need a login. Other AIs can be added by
+//! implementing them. Every call waits until it ends, so use it on a thread other than the UI thread. To stop
+//! partway, call [`Cancel::stop`] (it also cuts the connection at once).
+//!
+//! Getting the consent of the user before sending documents and the like is the job of the app.
+//! [`Asker::sends_to`] tells where the text goes.
 
 pub mod chatgpt;
+pub mod claude;
 mod http;
 mod jwt;
 mod login;
@@ -65,8 +74,21 @@ pub enum AskError {
     Other(String),
 }
 
+/// Where the text of the request goes. Used for the consent before sending.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SendsTo {
+    /// Only inside this PC.
+    ThisPc,
+    /// A company on the internet (its name).
+    Service(&'static str),
+}
+
 /// The way to ask an AI.
 pub trait Asker: Send + Sync {
+    /// Where the text of the request is sent.
+    fn sends_to(&self) -> SendsTo;
+
+    /// A model that can be chosen.
     fn models(&self, cancel: &Cancel) -> Result<Vec<Model>, AskError>;
 
     /// Returns the text of the answer. If `model` is `None`, it is automatic.

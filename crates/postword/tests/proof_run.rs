@@ -43,6 +43,10 @@ impl Fake {
 }
 
 impl Asker for Fake {
+    fn sends_to(&self) -> pw_ask::SendsTo {
+        pw_ask::SendsTo::Service("OpenAI")
+    }
+
     fn models(&self, _: &Cancel) -> Result<Vec<Model>, AskError> {
         Ok(vec![Model { id: "one".into(), name: "ひとつめ".into() }])
     }

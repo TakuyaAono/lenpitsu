@@ -18,15 +18,13 @@ use sha2::Digest as _;
 
 use crate::http::{Cancel, HttpError, Request, fetch, send};
 use crate::login::{self, Page, Waiting};
-use crate::{AskError, Asker, Model, Question, SignIn, form, jwt, now, secret};
+use crate::{AskError, Asker, Model, Question, SendsTo, SignIn, form, jwt, now, secret};
 
 /// The page that shows the usage.
 pub const USAGE_URL: &str = "https://chatgpt.com/settings/usage";
 
 /// The name used only for the first registration.
 const NEW_CLIENT: &str = "dynamic_agent_client";
-/// The name of the app that asks, as shown on the ChatGPT screen.
-const APP_NAME: &str = "Lenpitsu";
 const SCOPE: &str = "openid profile email offline_access resource.invoke chatgpt.tokens.use.direct";
 /// Permission to use the plan.
 const PLAN_SCOPE: &str = "chatgpt.tokens.use.direct";
@@ -40,7 +38,9 @@ const MAX_REPLY: usize = 1024 * 1024;
 /// Where to connect. Tests replace it with a mock server on this PC.
 #[derive(Clone, Debug)]
 pub struct Servers {
+    /// Where to log in.
     pub issuer: String,
+    /// Where to ask.
     pub api: String,
 }
 
@@ -87,6 +87,8 @@ struct Issued {
 
 #[derive(Clone)]
 struct Inner {
+    /// The name of the app that asks.
+    app: String,
     servers: Servers,
     file: PathBuf,
 }
@@ -147,7 +149,7 @@ fn failed(status: u32, body: &[u8]) -> AskError {
 }
 
 impl Inner {
-    /// Uses the saved information without overlapping with other Lenpitsu windows.
+    /// Uses the saved information without overlapping with other windows of the same app.
     fn locked<T>(&self, work: impl FnOnce(&mut Saved) -> Result<T, AskError>) -> Result<T, AskError> {
         if let Some(d) = self.file.parent() {
             std::fs::create_dir_all(d).map_err(disk)?;
@@ -173,11 +175,11 @@ impl Inner {
 
     fn post(&self, url: &str, pairs: &[(&str, &str)], cancel: &Cancel) -> Result<(u32, Vec<u8>), AskError> {
         let headers = [("Content-Type", "application/x-www-form-urlencoded"), ("Accept", "application/json")];
-        fetch(&Request { method: "POST", url, headers: &headers, body: form(pairs).as_bytes() }, MAX_REPLY, cancel).map_err(net)
+        fetch(&Request { agent: &self.app, method: "POST", url, headers: &headers, body: form(pairs).as_bytes() }, MAX_REPLY, cancel).map_err(net)
     }
 
     fn get(&self, url: &str, cancel: &Cancel) -> Result<Value, AskError> {
-        let (status, body) = fetch(&Request { method: "GET", url, headers: &[("Accept", "application/json")], body: b"" }, MAX_REPLY, cancel).map_err(net)?;
+        let (status, body) = fetch(&Request { agent: &self.app, method: "GET", url, headers: &[("Accept", "application/json")], body: b"" }, MAX_REPLY, cancel).map_err(net)?;
         if status != 200 {
             return Err(failed(status, &body));
         }
@@ -254,7 +256,7 @@ impl Inner {
         let headers = [("Authorization", bearer.as_str()), ("Content-Type", "application/json"), ("Accept", "text/event-stream")];
         let url = format!("{}/responses", self.servers.api);
         let (mut events, mut refusal) = (Events::default(), Vec::new());
-        let status = send(&Request { method: "POST", url: &url, headers: &headers, body }, cancel, &mut |status, b| {
+        let status = send(&Request { agent: &self.app, method: "POST", url: &url, headers: &headers, body }, cancel, &mut |status, b| {
             if status == 200 {
                 events.feed(b);
                 events.end.is_none()
@@ -318,9 +320,10 @@ impl Events {
 }
 
 impl ChatGpt {
-    /// `file` is the file that holds the encrypted login information.
-    pub fn new(servers: Servers, file: &Path) -> Self {
-        Self { inner: Inner { servers, file: file.into() }, models: Mutex::default() }
+    /// `app` is the name of the app that asks, as shown on the permission screen of ChatGPT. `file` is the
+    /// file that holds the encrypted login information.
+    pub fn new(app: &str, servers: Servers, file: &Path) -> Self {
+        Self { inner: Inner { app: app.into(), servers, file: file.into() }, models: Mutex::default() }
     }
 
     fn list(&self, token: &str, who: &str, cancel: &Cancel) -> Result<Vec<Model>, AskError> {
@@ -332,7 +335,7 @@ impl ChatGpt {
         let bearer = format!("Bearer {token}");
         let headers = [("Authorization", bearer.as_str()), ("Accept", "application/json")];
         let url = format!("{}/models", self.inner.servers.api);
-        let (status, body) = fetch(&Request { method: "GET", url: &url, headers: &headers, body: b"" }, MAX_REPLY, cancel).map_err(net)?;
+        let (status, body) = fetch(&Request { agent: &self.inner.app, method: "GET", url: &url, headers: &headers, body: b"" }, MAX_REPLY, cancel).map_err(net)?;
         if status != 200 {
             return Err(failed(status, &body));
         }
@@ -351,6 +354,10 @@ impl ChatGpt {
 }
 
 impl Asker for ChatGpt {
+    fn sends_to(&self) -> SendsTo {
+        SendsTo::Service("OpenAI")
+    }
+
     fn models(&self, cancel: &Cancel) -> Result<Vec<Model>, AskError> {
         self.inner.with_token(cancel, |t, who| self.list(t, who, cancel))
     }
@@ -470,7 +477,7 @@ impl Pending {
         // id_token_hint is not used when logging in again (the address becomes long, and Windows sometimes
         // cannot open the browser)
         if self.client.is_none() {
-            pairs.push(("agent_name_hint", APP_NAME));
+            pairs.push(("agent_name_hint", &self.inner.app));
         }
         self.url = format!("{}/api/accounts/authorize?{}", self.inner.servers.issuer, form(&pairs));
         Ok(())
@@ -581,7 +588,7 @@ impl Waiting for Pending {
             Fail::Error(AskError::Other(why)) => AskError::SignIn(why),
             Fail::Error(e) => e,
         });
-        browser.show(page, out.as_ref().err());
+        browser.show(&self.inner.app, page, out.as_ref().err());
         out
     }
 }

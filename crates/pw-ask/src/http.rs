@@ -61,6 +61,8 @@ impl Cancel {
 }
 
 pub(crate) struct Request<'a> {
+    /// The name of the app that asks (`User-Agent`).
+    pub agent: &'a str,
     pub method: &'a str,
     pub url: &'a str,
     pub headers: &'a [(&'a str, &'a str)],
@@ -130,7 +132,7 @@ fn talk(r: &Request<'_>, to: &Target<'_>, cancel: &Cancel, sink: &mut dyn FnMut(
     use std::ffi::c_void;
 
     use windows::Win32::Networking::WinHttp::*;
-    use windows::core::{Error, PCWSTR, w};
+    use windows::core::{Error, PCWSTR};
 
     struct Handle(*mut c_void);
     impl Drop for Handle {
@@ -142,7 +144,7 @@ fn talk(r: &Request<'_>, to: &Target<'_>, cancel: &Cancel, sink: &mut dyn FnMut(
     let net = |e: Error| HttpError::Network(e.message());
     let handle = |h: *mut c_void| if h.is_null() { Err(net(Error::from_thread())) } else { Ok(Handle(h)) };
     let wide = |s: &str| -> Vec<u16> { s.encode_utf16().chain([0]).collect() };
-    let (host, path, method) = (wide(to.host), wide(to.path), wide(r.method));
+    let (agent, host, path, method) = (wide(r.agent), wide(to.host), wide(to.path), wide(r.method));
     let headers: Vec<u16> = r.headers.iter().flat_map(|(k, v)| format!("{k}: {v}\r\n").encode_utf16().collect::<Vec<_>>()).collect();
     let len = u32::try_from(r.body.len()).map_err(|_| HttpError::Network("the request is too long".into()))?;
     let proxy = if to.secure { WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY } else { WINHTTP_ACCESS_TYPE_NO_PROXY };
@@ -151,7 +153,7 @@ fn talk(r: &Request<'_>, to: &Target<'_>, cancel: &Cancel, sink: &mut dyn FnMut(
     // connect are closed here; the handle of the request is left with cancel, and either the end or stop
     // closes it, only once (when it is closed, a waiting call returns with a failure)
     unsafe {
-        let session = handle(WinHttpOpen(w!("Lenpitsu"), proxy, PCWSTR::null(), PCWSTR::null(), 0))?;
+        let session = handle(WinHttpOpen(PCWSTR(agent.as_ptr()), proxy, PCWSTR::null(), PCWSTR::null(), 0))?;
         // Nothing may arrive while the AI is thinking, so wait 5 minutes for a reply
         WinHttpSetTimeouts(session.0, 15_000, 15_000, 60_000, 300_000).map_err(net)?;
         let connect = handle(WinHttpConnect(session.0, PCWSTR(host.as_ptr()), to.port, 0))?;
@@ -229,7 +231,7 @@ mod tests {
             drop(held);
         });
         let start = Instant::now();
-        let r = send(&Request { method: "GET", url: &url, headers: &[], body: b"" }, &c, &mut |_, _| true);
+        let r = send(&Request { agent: "test", method: "GET", url: &url, headers: &[], body: b"" }, &c, &mut |_, _| true);
         assert_eq!(r, Err(HttpError::Cancelled));
         assert!(start.elapsed() < Duration::from_secs(2), "すぐ戻らない: {:?}", start.elapsed());
         t.join().unwrap();

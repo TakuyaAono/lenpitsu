@@ -1778,6 +1778,10 @@ struct FakeState {
 }
 
 impl pw_ask::Asker for FakeAi {
+    fn sends_to(&self) -> pw_ask::SendsTo {
+        pw_ask::SendsTo::Service("OpenAI")
+    }
+
     fn models(&self, _: &pw_ask::Cancel) -> Result<Vec<pw_ask::Model>, pw_ask::AskError> {
         Ok(vec![pw_ask::Model { id: "one".into(), name: "GPT".into() }])
     }
