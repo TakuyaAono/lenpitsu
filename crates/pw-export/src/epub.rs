@@ -906,6 +906,11 @@ body > .pw-break:first-child, body > :first-child > li.pw-break:first-child { br
     if let Some(m) = book.math(&doc.fonts).filter(|m| fonts.iter().any(|f| f.family == m.font.family)) {
         s.push_str(&format!("math {{ font-family: {}, math; }}\n", flow::css_family(&m.font.family)));
     }
+    // Keeps half-width spaces used for indents and alignment from being collapsed in other readers too (such
+    // as program examples)
+    if doc.blocks().iter().any(|b| b.text().starts_with(' ') || b.text().contains("  ")) {
+        s.push_str("p, td, th { white-space: pre-wrap; }\n");
+    }
     if doc.mode == Mode::Genko {
         s.push_str("html { writing-mode: vertical-rl; -epub-writing-mode: vertical-rl; }\n");
         s.push_str(".tcy { -webkit-text-combine: horizontal; -epub-text-combine: horizontal; text-combine-upright: all; }\n");
@@ -1491,5 +1496,32 @@ mod tests {
             let made = to.finish().unwrap().into_inner();
             assert!(load(&made).is_err(), "{broken:?}");
         }
+    }
+
+    /// Half-width spaces used for indents stay after opening again, and apply on the pages and in the CSS for
+    /// other readers too.
+    #[cfg(windows)]
+    #[test]
+    fn leading_spaces_are_kept_everywhere() {
+        let make = |t: &str| {
+            let mut m = Document::with_id_gen(pw_model::IdGen::fixed(1));
+            let b = m.new_block(pw_model::BlockAttrs::new(pw_model::BlockKind::Paragraph), t);
+            Document::from_blocks(vec![b], pw_model::IdGen::fixed(2)).unwrap()
+        };
+        let css = |d: &mut Document| {
+            let bytes = save(d, &SaveOptions::default()).unwrap();
+            assert_eq!(load(&bytes).unwrap().doc.blocks()[0].text(), d.blocks()[0].text());
+            EpubReader::new(Cursor::new(&bytes[..])).unwrap().read_string("flow/css/theme.css").unwrap()
+        };
+        assert!(css(&mut make("    let x = 1;")).contains("pre-wrap"));
+        assert!(!css(&mut make("let x = 1;")).contains("pre-wrap"));
+        let left = |t: &str| {
+            let p = crate::layout::layout(&make(t), "T").unwrap();
+            p.pages[0].items.iter().find_map(|i| match i {
+                pw_page::Item::Glyphs(r) => r.glyphs.iter().find(|g| g.text == "l").map(|g| g.x),
+                _ => None,
+            })
+        };
+        assert!(left("    let x = 1;").unwrap() > left("let x = 1;").unwrap() + 5.0);
     }
 }

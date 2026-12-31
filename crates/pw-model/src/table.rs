@@ -128,17 +128,18 @@ impl Grid {
     }
 
     /// Whether the column contains only numbers (shown right-aligned). Headings and empty cells are not
-    /// looked at.
+    /// looked at. If a table of one column has a single number, there is nothing to align it with, so it
+    /// stays at the left (a table used as a box).
     pub fn numeric_cols(&self, blocks: &[Block]) -> Vec<bool> {
-        let mut out = vec![(false, true); usize::from(self.cols)];
+        let mut out = vec![(0, true); usize::from(self.cols)];
         for c in self.cells.iter().filter(|c| !c.cell.header) {
             let mut texts = blocks[c.blocks.clone()].iter().map(|b| b.text().trim()).filter(|t| !t.is_empty());
             let Some(first) = texts.next() else { continue };
             let o = &mut out[usize::from(c.cell.col)];
-            o.0 = true;
+            o.0 += 1;
             o.1 &= texts.next().is_none() && is_number(first);
         }
-        out.into_iter().map(|(any, all)| any && all).collect()
+        out.into_iter().map(|(n, all)| all && n > usize::from(self.cols == 1)).collect()
     }
 }
 
@@ -181,6 +182,12 @@ mod tests {
         assert_eq!(g.at(1, 0).unwrap().blocks, 2..4);
         assert!(g.has_header());
         assert_eq!(g.numeric_cols(&blocks[1..6]), [false, true]);
+        for (rows, right) in [(vec!["出力", "10"], false), (vec!["数", "10", "9"], true)] {
+            let mut m = Document::new();
+            let rows: Vec<Vec<String>> = rows.into_iter().map(|t| vec![t.to_string()]).collect();
+            let b = table_blocks(&mut m, 1, &rows, 1, true);
+            assert_eq!(Grid::of(&b).numeric_cols(&b), [right]);
+        }
     }
 
     #[test]

@@ -640,8 +640,8 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 aki_before: 0.0,
                 aki_after: 0.0,
                 lead: 0.0,
-                no_start: false,
-                no_end: false,
+                no_start: starts_with_closing(word),
+                no_end: word.ends_with(OPENING),
                 ruby: None,
                 base: Vec::new(),
                 split: false,
@@ -816,11 +816,14 @@ fn spread_base(base: &mut [(f32, Unit)], extra: f32) {
     }
 }
 
-/// Splits a run of Latin text that does not fit on one line (URLs and so on): after `/`, `.`, `-` and the
-/// like, or per character if still too long.
-fn split_long(fonts: &FontSet, text: &str, units: Vec<Unit>, measure: f32, language: &str) -> Vec<Unit> {
+/// Divides a run of Western text that does not fit on one line (such as a URL): after `/`, `.`, `-` and the
+/// like, and if it is still too long, at each character. `head` is the width of the indent at the start of
+/// the paragraph; the first word has that much less room.
+fn split_long(fonts: &FontSet, text: &str, units: Vec<Unit>, measure: f32, head: f32, language: &str) -> Vec<Unit> {
     let mut out = Vec::with_capacity(units.len());
-    for u in units {
+    let first = indent(&units);
+    for (k, u) in units.into_iter().enumerate() {
+        let measure = if k == first { measure - head } else { measure };
         if u.first != Class::Latin || u.ruby.is_some() || u.width <= measure + 0.01 {
             out.push(u);
             continue;
@@ -968,9 +971,11 @@ fn glue_between(a: &Unit, b: &Unit, rules: &Rules) -> Glue {
     g
 }
 
-fn space_glue(u: &Unit) -> (f32, f32, f32) {
-    // Space between Latin words: natural width, shrinking, stretching
-    (u.width, u.width * 0.25, u.width * 0.5)
+fn space_glue(units: &[Unit], k: usize) -> (f32, f32, f32) {
+    // A space between Western words: natural width, shrink, stretch. A space at the start of a paragraph is
+    // an indent, so its width does not change
+    let w = units[k].width;
+    if k < indent(units) { (w, 0.0, 0.0) } else { (w, w * 0.25, w * 0.5) }
 }
 
 // ---------------------------------------------------------------------------
@@ -993,7 +998,7 @@ fn measure_range(units: &[Unit], glues: &[Glue], s: usize, e: usize) -> (f32, f3
     for k in s..e {
         let u = &units[k];
         if u.first == Class::Space {
-            let (n, sh, _) = space_glue(u);
+            let (n, sh, _) = space_glue(units, k);
             w += n;
             shrink += sh;
         } else {
@@ -1011,14 +1016,36 @@ fn measure_range(units: &[Unit], glues: &[Glue], s: usize, e: usize) -> (f32, f3
     (w, shrink)
 }
 
+/// Removes the spaces at the start and the end of a line. A space at the start of the paragraph is an indent,
+/// so it stays.
 fn trim_spaces(units: &[Unit], mut s: usize, mut e: usize) -> (usize, usize) {
-    while s < e && units[s].first == Class::Space {
+    while s > 0 && s < e && units[s].first == Class::Space {
         s += 1;
     }
     while e > s && units[e - 1].first == Class::Space {
         e -= 1;
     }
     (s, e)
+}
+
+/// The number of spaces at the start of the paragraph. They are an indent, so they are not removed, nor
+/// stretched when the lines are justified.
+fn indent(units: &[Unit]) -> usize {
+    units.iter().take_while(|u| u.first == Class::Space).count()
+}
+
+/// Half-width opening brackets. When a Western word ends with one, it is not put at the end of a line.
+const OPENING: [char; 3] = ['(', '[', '{'];
+
+/// Whether a Western word begins with a half-width sign that is not put at the start of a line. A period
+/// followed by letters, as in `.NET`, does not count as such a sign.
+fn starts_with_closing(word: &str) -> bool {
+    let mut c = word.chars();
+    match c.next() {
+        Some(')' | ']' | '}') => true,
+        Some(',' | '.' | '!' | '?' | ':' | ';') => !c.next().is_some_and(char::is_alphanumeric),
+        _ => false,
+    }
 }
 
 /// Whether the line may be broken at position e (between units e-1 and e).
@@ -1045,10 +1072,11 @@ fn can_break(units: &[Unit], e: usize, strict: bool) -> bool {
 
 fn break_lines(units: &[Unit], glues: &[Glue], measure: f32, strict: bool) -> Vec<LineSpan> {
     let n = units.len();
+    let head = indent(units);
     let mut lines = Vec::new();
     let mut s = 0;
     while s < n {
-        while s < n && units[s].first == Class::Space {
+        while s > 0 && s < n && units[s].first == Class::Space {
             s += 1;
         }
         if s >= n {
@@ -1068,7 +1096,7 @@ fn break_lines(units: &[Unit], glues: &[Glue], measure: f32, strict: bool) -> Ve
             break;
         }
         // If a break is allowed where the natural width fits, break there
-        let mut chosen = (fit > s && can_break(units, fit, strict)).then_some(fit);
+        let mut chosen = (fit > s.max(head) && can_break(units, fit, strict)).then_some(fit);
         // Squeezing in: does it fit when shrunk up to the first allowed break after fit
         if chosen.is_none()
             && let Some(e) = (fit + 1..=n).find(|&e| can_break(units, e, strict)) {
@@ -1077,9 +1105,10 @@ fn break_lines(units: &[Unit], glues: &[Glue], measure: f32, strict: bool) -> Ve
                 chosen = Some(e);
             }
         }
-        // Pushing out: the last allowed break at or before fit
+        // Pushing out: the last place at or before fit where it can be divided (does not make a line of only
+        // the indent)
         if chosen.is_none() {
-            chosen = (s + 1..=fit).rev().find(|&e| can_break(units, e, strict));
+            chosen = (s.max(head) + 1..=fit).rev().find(|&e| can_break(units, e, strict));
         }
         match chosen {
             Some(e) => {
@@ -1088,7 +1117,7 @@ fn break_lines(units: &[Unit], glues: &[Glue], measure: f32, strict: bool) -> Ve
             }
             None => {
                 // Kinsoku cannot be kept (long Latin text and so on). Break where it fits
-                let e = fit.max(s + 1);
+                let e = fit.max(s.max(head) + 1).min(n);
                 lines.push(LineSpan { start: s, end: e, forced: true });
                 s = e;
             }
@@ -1137,7 +1166,7 @@ fn set_line(
     // The actual amount of each space
     let mut gaps: Vec<f32> = (s..e.saturating_sub(1)).map(|k| glues[k].natural).collect();
     let mut spaces: Vec<(usize, f32)> =
-        (s..e).filter(|&k| units[k].first == Class::Space).map(|k| (k, space_glue(&units[k]).0)).collect();
+        (s..e).filter(|&k| units[k].first == Class::Space).map(|k| (k, space_glue(units, k).0)).collect();
     if excess < 0.0 {
         let mut need = -excess;
         // 1. Spaces of punctuation
@@ -1152,36 +1181,37 @@ fn set_line(
         // 2. Between Japanese and Latin text, and between Latin words
         if need > 0.001 {
             let cap: f32 = (s..e - 1).map(|k| glues[k].shrink_space).sum::<f32>()
-                + spaces.iter().map(|&(k, _)| space_glue(&units[k]).1).sum::<f32>();
+                + spaces.iter().map(|&(k, _)| space_glue(units, k).1).sum::<f32>();
             if cap > 0.0 {
                 let r = (need / cap).min(1.0);
                 for (i, k) in (s..e - 1).enumerate() {
                     gaps[i] -= glues[k].shrink_space * r;
                 }
                 for sp in &mut spaces {
-                    sp.1 -= space_glue(&units[sp.0]).1 * r;
+                    sp.1 -= space_glue(units, sp.0).1 * r;
                 }
             }
         }
     } else if excess > 0.0 {
         let mut left = excess;
+        let head = indent(units);
         // 1. Between Japanese and Latin text, and between Latin words
         let cap: f32 = (s..e - 1).map(|k| glues[k].stretch_space).sum::<f32>()
-            + spaces.iter().map(|&(k, _)| space_glue(&units[k]).2).sum::<f32>();
+            + spaces.iter().map(|&(k, _)| space_glue(units, k).2).sum::<f32>();
         if cap > 0.0 {
             let r = (left / cap).min(1.0);
             for (i, k) in (s..e - 1).enumerate() {
                 gaps[i] += glues[k].stretch_space * r;
             }
             for sp in &mut spaces {
-                sp.1 += space_glue(&units[sp.0]).2 * r;
+                sp.1 += space_glue(units, sp.0).2 * r;
             }
             left -= cap * r;
         }
         // 2. Character spacing (even distribution)
         if left > 0.001 {
             let indent = if rules.keep_indent { units[s..e].iter().take_while(|u| &para_text[u.bytes.clone()] == "\u{3000}").count() } else { 0 };
-            let open = |k: usize| glues[k].inter_char && k >= s + indent;
+            let open = |k: usize| glues[k].inter_char && k >= (s + indent).max(head);
             let n = (s..e - 1).filter(|&k| open(k)).count();
             if n > 0 {
                 let d = left / n as f32;
@@ -1190,15 +1220,15 @@ fn set_line(
                         gaps[i] += d;
                     }
                 }
-            } else if !spaces.is_empty() {
-                let d = left / spaces.len() as f32;
-                for sp in &mut spaces {
+            } else if spaces.iter().any(|sp| sp.0 >= head) {
+                let d = left / spaces.iter().filter(|sp| sp.0 >= head).count() as f32;
+                for sp in spaces.iter_mut().filter(|sp| sp.0 >= head) {
                     sp.1 += d;
                 }
             } else {
                 // Character spacing cannot be stretched (a line with only Latin text and punctuation, for
                 // example). Divide equally among all spaces except where a word was split
-                let open = |k: &usize| !glues[*k].joined;
+                let open = |k: &usize| !glues[*k].joined && *k >= head;
                 let d = left / (s..e - 1).filter(open).count().max(1) as f32;
                 for k in (s..e - 1).filter(open) {
                     gaps[k - s] += d;
@@ -1207,7 +1237,7 @@ fn set_line(
         }
     }
     line.adjustment = gaps.iter().zip(s..).map(|(g, k)| g - glues[k].natural).sum::<f32>()
-        + spaces.iter().map(|&(k, w)| w - space_glue(&units[k]).0).sum::<f32>();
+        + spaces.iter().map(|&(k, w)| w - space_glue(units, k).0).sum::<f32>();
 
     // Placement
     let mut x = units[s].lead;
@@ -1306,7 +1336,13 @@ pub fn layout_paragraph(fonts: &FontSet, para: &Paragraph, measure: f32, opts: &
     if let Some(p) = split_ruby(para, &units, measure) {
         return layout_paragraph(fonts, &p, measure, opts);
     }
-    let units = split_long(fonts, &para.text, units, measure, &opts.rules.language);
+    // The indent takes at most half of the line, so that a narrow place does not get a line of only the
+    // indent
+    let mut room = measure / 2.0;
+    let head = units.iter().take_while(|u| u.first == Class::Space && { room -= u.width; room >= 0.0 }).count();
+    units.drain(head..indent(&units));
+    let head: f32 = units[..head].iter().map(|u| u.width).sum();
+    let units = split_long(fonts, &para.text, units, measure, head, &opts.rules.language);
     if units.is_empty() {
         return vec![Line {
             text: String::new(),
@@ -1613,7 +1649,9 @@ mod tests {
                 }
                 let end = g.get(j).map(|x| x.0).unwrap_or(text.len());
                 let w = (j - i) as f32 * EM * 0.5;
-                out.push(simple_unit(start..end, kinds[i], &text[start..end], 0, w, EM, Vec::new(), rules));
+                let word = &text[start..end];
+                let glyphs = Vec::new();
+                out.push(Unit { no_start: starts_with_closing(word), no_end: word.ends_with(OPENING), ..simple_unit(start..end, kinds[i], word, 0, w, EM, glyphs, rules) });
                 i = j;
                 continue;
             }
@@ -1656,6 +1694,34 @@ mod tests {
     fn objects_do_not_join_marks() {
         let got: Vec<_> = letters("か\u{3099}\u{fffc}\u{3099}い\u{fffc}").collect();
         assert_eq!(got, [(0, "か\u{3099}"), (6, "\u{fffc}"), (9, "\u{3099}"), (12, "い"), (15, "\u{fffc}")]);
+    }
+
+    /// Half-width spaces at the start of a paragraph stay as an indent (such as program examples). Their
+    /// width does not change when the lines are justified.
+    #[test]
+    fn leading_spaces_are_an_indent() {
+        let l = lines("    let x = 1;", 20.0);
+        assert_eq!(l[0].text, "    let x = 1;");
+        assert_eq!(l[0].stops[4].x, EM, "空白 4 つ分");
+        // A space at the start of a wrapped line disappears as before
+        let l = lines("  あいう えおかき", 4.0);
+        assert_eq!(l.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["  あいう", "えおかき"]);
+        let l = lines("  ab cd ef gh", 4.2);
+        assert_eq!((l[0].text.as_str(), l[0].stops[2].x), ("  ab cd ef", EM * 0.5));
+        assert!((l[0].width - 42.0).abs() < 0.01, "{}", l[0].width);
+        // Does not make a line of only the indent
+        assert_eq!(lines("  abcdefgh ij", 4.2)[0].text, "  abcdefgh");
+        assert_eq!(lines("    ", 4.0)[0].text, "");
+    }
+
+    /// Half-width brackets and punctuation follow the rules for the start and the end of a line too.
+    #[test]
+    fn half_width_punctuation_keeps_the_rules() {
+        assert!(starts_with_closing(")") && starts_with_closing("),") && starts_with_closing(".") && starts_with_closing("?)"));
+        assert!(!starts_with_closing(".NET") && !starts_with_closing("a)") && !starts_with_closing("(a)"));
+        assert_eq!(lines("ヘッダとの比較)と", 7.0)[0].text, "ヘッダとの比");
+        assert_eq!(lines("クレート(使い方)", 4.8)[0].text, "クレート");
+        assert_eq!(lines("あいうえ.NETの", 4.2)[0].text, "あいうえ");
     }
 
     #[test]
