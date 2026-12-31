@@ -638,7 +638,12 @@ impl App {
     }
 
     /// Whether one of the lists on the right (AI proposals, fonts in use, styles, find, version history) is
-    /// shown.
+    /// shown. The narrowest width of the list on the right. "Adjust styles" needs a width where the name, the
+    /// field and the unit fit on one row.
+    fn right_min(&self) -> f32 {
+        if self.styles_shown() { look::PANEL_MIN } else { 200.0 }
+    }
+
     fn right_shown(&self) -> bool {
         self.show_proposals || self.fonts_shown() || self.styles_shown() || self.find_shown() || self.history_shown()
     }
@@ -725,7 +730,7 @@ impl App {
                 auto: self.outline_width(ui),
                 min: 110.0,
                 // If the right panel is open too, leave room for it
-                reserve: BODY_RESERVE + if self.right_shown() { 200.0 } else { 0.0 },
+                reserve: BODY_RESERVE + if self.right_shown() { self.right_min() } else { 0.0 },
             };
             let mut width = self.panels.outline;
             let resized = panel.show(ui, &mut width, |ui| {
@@ -789,7 +794,7 @@ impl App {
                 side: Side::Right,
                 edge_name: &edge,
                 auto: 320.0,
-                min: 200.0,
+                min: self.right_min(),
                 reserve: BODY_RESERVE,
             };
             let mut width = self.panels.right;

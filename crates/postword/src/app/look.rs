@@ -25,6 +25,8 @@ const TILE_GAP: egui::Vec2 = vec2(28.0, 16.0);
 const SAMPLE: f32 = 11.0;
 /// The width of the item names in "Styles".
 const NAME_W: f32 = 84.0;
+/// The narrowest width of the "Adjust styles" panel.
+pub(super) const PANEL_MIN: f32 = 320.0;
 
 /// What decides the look.
 #[derive(Clone, PartialEq)]

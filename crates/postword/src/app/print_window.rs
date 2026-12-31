@@ -196,7 +196,7 @@ impl Print {
             let r = Rect::from_min_size(paper.min + vec2(at.x, at.y) * k, vec2(p.width, p.height) * at.scale * k);
             // Align image pixels with screen pixels
             let r = Rect::from_min_max(pos2(snap(r.left()), snap(r.top())), pos2(snap(r.right()), snap(r.bottom())));
-            let key = PicKey { page: at.page, turn: b.turn, dpi: at.scale * k * ppp * 72.0 };
+            let key = b.key(at.page, at.scale * k * ppp * 72.0);
             let have = self.pictures.get(&at.page);
             if let Some((t, _)) = have {
                 paint.image(t.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);

@@ -45,6 +45,8 @@ pub(super) struct Book {
     pub(super) vertical: bool,
     /// How many times layout had been run.
     pub(super) turn: u64,
+    /// The pages replaced after the numbers were put into the table of contents.
+    numbered: Vec<usize>,
     /// Number of pictures that cannot be shown, and the first page with one.
     holes: (usize, usize),
     /// All pages are ready.
@@ -100,12 +102,14 @@ pub(super) struct Job {
     pub(super) key: PicKey,
 }
 
-/// Which image (page, layout run, resolution).
+/// Which image it is (the page, the layout run, the resolution, and whether the numbers of the table of
+/// contents are in it).
 #[derive(Clone, Copy, PartialEq)]
 pub(super) struct PicKey {
     pub(super) page: usize,
     pub(super) turn: u64,
     pub(super) dpi: f32,
+    pub(super) numbered: bool,
 }
 
 /// The rendered image (`None` if it cannot be made).
@@ -243,6 +247,11 @@ fn row_start(i: usize, spread: bool) -> usize {
 }
 
 impl Book {
+    /// The mark for making an image of this page at this resolution.
+    pub(super) fn key(&self, page: usize, dpi: f32) -> PicKey {
+        PicKey { page, turn: self.turn, dpi, numbered: self.numbered.contains(&page) }
+    }
+
     /// The page with the character at that position of paragraph `at`.
     pub(super) fn page_of(&self, at: &Position) -> Option<usize> {
         let mut found = None;
@@ -314,7 +323,7 @@ impl Making {
         loop {
             match self.rx.try_recv() {
                 Ok(Msg::Start(d)) => {
-                    self.book = Some(Book { head: Arc::new(d), pages: Vec::new(), vertical, turn, holes: (0, 0), done: false });
+                    self.book = Some(Book { head: Arc::new(d), pages: Vec::new(), vertical, turn, numbered: Vec::new(), holes: (0, 0), done: false });
                 }
                 Ok(Msg::Page(p, part)) => {
                     self.progress = part;
@@ -329,8 +338,9 @@ impl Making {
                     }
                 }
                 Ok(Msg::Numbered(i, p)) => {
-                    if let Some(at) = self.book.as_mut().and_then(|b| b.pages.get_mut(i)) {
-                        *at = Arc::new(p);
+                    if let Some(b) = self.book.as_mut().filter(|b| i < b.pages.len()) {
+                        b.pages[i] = Arc::new(p);
+                        b.numbered.push(i);
                     }
                 }
                 Ok(Msg::Done) => {
@@ -873,7 +883,8 @@ impl PageView {
         }
         let Some(book) = self.shown().filter(|b| !b.pages.is_empty()) else { return };
         let (n, turn, done, vertical) = (book.pages.len(), book.turn, book.done, book.vertical);
-        let (head, pages) = (book.head.clone(), book.pages.clone());
+        let book = book.clone();
+        let pages = &book.pages;
         let spread = self.prefs.spread;
         // The zoom at which the widest group and the tallest page fit
         let widest = pages.iter().map(|p| p.width).fold(1.0, f32::max) * if spread { 2.0 } else { 1.0 };
@@ -888,7 +899,7 @@ impl PageView {
         }
         .max(0.05);
         let k = self.scale * POINT;
-        let rects = arrange(&pages, spread, vertical, k);
+        let rects = arrange(pages, spread, vertical, k);
         let bottom = rects.iter().map(|r| r.bottom()).fold(0.0, f32::max);
         let content = vec2((widest * k + FOLD + 48.0).max(view.width() - bar), bottom + MARGIN * 2.0);
         // Place of a page in content coordinates
@@ -979,7 +990,7 @@ impl PageView {
                 ui.painter().add(shadow.as_shape(r, 0));
                 ui.painter().rect_filled(r, 0, Color32::WHITE);
                 if let Some((tex, key)) = self.pictures.get(&i) {
-                    let fresh = key.turn == turn && key.dpi == dpi;
+                    let fresh = *key == book.key(i, dpi);
                     let to = if fresh { Rect::from_min_size(min, tex.resolution_vec2() / ppp * (72.0 * k * ppp / dpi)) } else { r };
                     let uv = Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0));
                     ui.painter().image(tex.id(), to, uv, Color32::WHITE);
@@ -1039,24 +1050,24 @@ impl PageView {
         }
         let r = place(mid);
         self.anchor = (mid, (centre - r.min) / r.size());
-        self.draw_missing(&head, &pages, &visible, turn, dpi);
+        self.draw_missing(&book, &visible, dpi);
     }
 
     /// Requests one missing image (visible pages first, then those around them). Drops the images of distant
     /// pages.
-    fn draw_missing(&mut self, head: &Arc<pw_page::Document>, pages: &[Arc<pw_page::Page>], visible: &[usize], turn: u64, dpi: f32) {
+    fn draw_missing(&mut self, book: &Book, visible: &[usize], dpi: f32) {
         let (Some(&a), Some(&z)) = (visible.first(), visible.last()) else { return };
         let around = if self.prefs.spread { 2 } else { 1 };
-        let near = a.saturating_sub(around)..(z + around + 1).min(pages.len());
+        let near = a.saturating_sub(around)..(z + around + 1).min(book.pages.len());
         self.pictures.retain(|i, _| near.contains(i));
         if self.drawing.is_some() {
             return;
         }
-        let have = |i: usize| self.pictures.get(&i).is_some_and(|p| p.1.turn == turn && p.1.dpi == dpi);
+        let have = |i: usize| self.pictures.get(&i).is_some_and(|p| p.1 == book.key(i, dpi));
         let next = (a..=z).chain(z + 1..near.end).chain(near.start..a).find(|i| !have(*i));
         if let Some(page) = next {
-            let key = PicKey { page, turn, dpi };
-            if self.jobs.send(Job { head: head.clone(), page: pages[page].clone(), key }).is_ok() {
+            let key = book.key(page, dpi);
+            if self.jobs.send(Job { head: book.head.clone(), page: book.pages[page].clone(), key }).is_ok() {
                 self.drawing = Some(key);
             }
         }
@@ -1215,6 +1226,25 @@ mod tests {
         assert!(r[0].right() < 0.0 && r[1].left() > 0.0 && r[2].right() < 0.0);
         let r = arrange(&sheets(2), false, true, 1.0);
         assert_eq!((r[0].left(), r[1].top()), (-50.0, 220.0));
+    }
+
+    /// A page with the numbers put into the table of contents is drawn again even if the image without the
+    /// numbers is done (even at the same size).
+    #[test]
+    fn numbered_pages_are_drawn_again() {
+        let (tx, rx) = channel();
+        let mut m = Making { rx, book: None, since: Instant::now(), progress: 0.0 };
+        tx.send(Msg::Start(pw_page::Document::default())).unwrap();
+        for _ in 0..3 {
+            tx.send(Msg::Page(pw_page::Page::default(), 0.5)).unwrap();
+        }
+        assert!(m.receive(false, 1).is_none());
+        let before: Vec<PicKey> = (0..3).map(|i| m.book.as_ref().unwrap().key(i, 96.0)).collect();
+        tx.send(Msg::Numbered(1, pw_page::Page::default())).unwrap();
+        tx.send(Msg::Done).unwrap();
+        assert!(m.receive(false, 1).is_some());
+        let same: Vec<bool> = (0..3).map(|i| m.book.as_ref().unwrap().key(i, 96.0) == before[i]).collect();
+        assert_eq!(same, [true, false, true]);
     }
 
     #[test]

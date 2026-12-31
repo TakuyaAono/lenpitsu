@@ -271,3 +271,76 @@ fn large_print_shows_while_writing() {
     run(&mut h, ids::UNDO);
     assert_eq!(high(&h), first);
 }
+
+/// In a long document, both choosing "Large print" and going back stay at the place in view (the line of the
+/// cursor if it is visible, otherwise the paragraph at the upper edge).
+#[test]
+fn the_place_is_kept_when_the_size_changes() {
+    let long = || {
+        let mut m = Document::with_id_gen(IdGen::fixed(1));
+        let blocks = (0..600)
+            .map(|i| if i % 20 == 0 { m.new_block(BlockAttrs::new(BlockKind::Heading(1)), &format!("見出し{i}")) } else { m.new_block(BlockAttrs::new(BlockKind::Paragraph), &"長い文です。".repeat(i % 40)) })
+            .collect();
+        Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+    };
+    for caret_seen in [true, false] {
+        let mut h = harness(long(), "ja", (1280.0, 800.0));
+        let d = now(&h).clone();
+        let id = d.blocks()[400].id.clone();
+        let c = h.state_mut().canvas_mut();
+        if caret_seen {
+            c.set_selection(&d, Selection::caret(Position::new(id.clone(), 0)));
+            c.reveal(pw_canvas::Reveal::Caret);
+        } else {
+            c.reveal(pw_canvas::Reveal::Top(Position::new(id.clone(), 0)));
+        }
+        h.run_steps(8);
+        let y = |h: &Harness<'_, App>| h.state().canvas().range_rect(now(h), &id, 0..1).unwrap().top();
+        let first = y(&h);
+        run(&mut h, ids::THEME);
+        pick(&mut h, "look-theme-large");
+        h.run_steps(8);
+        assert!((y(&h) - first).abs() < 30.0, "{caret_seen} {first} {}", y(&h));
+        esc(&mut h);
+        run(&mut h, ids::UNDO);
+        h.run_steps(8);
+        if caret_seen {
+            assert!((y(&h) - first).abs() < 30.0, "{first} {}", y(&h));
+        }
+    }
+}
+
+/// Even if the list on the right was made narrow, the contents of the "Adjust styles" panel are not cut.
+/// Going back to another list keeps the narrow width.
+#[test]
+fn the_style_panel_is_wide_enough() {
+    let dir = std::env::temp_dir().join(format!("pw-style-width-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("settings.toml");
+    for lang in ["ja", "en", "zh-Hans"] {
+        std::fs::write(&file, "[panels]\nright = 200.0\n").unwrap();
+        std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer(lang)));
+        let mut app = App::new(doc(), None);
+        app.set_autosave_root(None);
+        app.set_settings_path(Some(file.clone()));
+        std::mem::forget(pw_i18n::override_for_thread(pw_i18n::Catalog::embedded().localizer(lang)));
+        let mut h = common::show(app, (1280.0, 800.0), 1.0 / 60.0, 4);
+        let edge = |h: &Harness<'_, App>| h.get_by_role_and_label(Role::Splitter, &tr("right-panel-edge")).rect().center().x;
+        run(&mut h, ids::EDIT_STYLES);
+        let left = edge(&h);
+        let tabs = h.query_all_by_role(Role::Tab).filter(|n| n.rect().left() > left).count();
+        assert!(tabs >= 4, "{lang} {tabs}");
+        for k in ["cmd-home-style_body", "cmd-home-heading1", "cmd-home-heading2", "cmd-home-heading3"].map(tr) {
+            h.query_all_by_role_and_label(Role::Tab, &k).find(|n| n.rect().left() > left).expect("種類の札").click_accesskit();
+            h.run_steps(5);
+            for role in [Role::SpinButton, Role::RadioButton, Role::CheckBox, Role::Button, Role::ComboBox, Role::Label] {
+                for n in h.query_all_by_role(role).filter(|n| n.rect().right() > left + 8.0 && n.rect().top() > 180.0 && n.rect().bottom() < 770.0) {
+                    let r = n.rect();
+                    assert!(r.left() >= left - 1.0 && r.right() <= 1272.0, "{lang} {k} {role:?} {:?} {r:?} 境目 {left}", n.accesskit_node().label());
+                }
+            }
+        }
+        run(&mut h, ids::EDIT_STYLES);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

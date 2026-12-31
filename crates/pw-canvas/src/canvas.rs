@@ -275,6 +275,14 @@ pub enum Reveal {
     Near(Position),
 }
 
+/// The landmark that keeps the place from being lost in a new layout ([`Canvas::landmark`]).
+enum Landmark {
+    /// The distance of the line of the cursor from the upper edge of the window.
+    Caret(f32),
+    /// A paragraph, and where in its height the upper edge of the window is (0 to 1).
+    Block(BlockId, f32),
+}
+
 /// The canvas.
 pub struct Canvas {
     fcx: FontContext,
@@ -706,7 +714,8 @@ impl Canvas {
         let side = ((avail.x - column_w) / 2.0).max(0.0);
 
         // Layout (only changed blocks are laid out again)
-        self.follow_language(session.doc());
+        let seen = self.landmark(was);
+        let restyled = self.follow_language(session.doc());
         let genko = self.begin_genko(session.doc());
         let mut grown = 0.0;
         let size = if genko {
@@ -723,6 +732,13 @@ impl Canvas {
             self.build_ghosts(ui, text_w);
             let y = self.place(session.doc(), text_w, side, pad);
             grown = self.toc_growth(session.doc(), text_w);
+            // Stays at the place in view even if the size of the text or the form of the headings changes
+            if self.scroll_y > 0.0
+                && let Some(y) = seen.filter(|_| restyled).and_then(|m| self.landmark_scroll(session.doc(), &m))
+            {
+                self.keep = Some((y.max(0.0), 3));
+                grown = 0.0;
+            }
             vec2(avail.x, (y + pad).max(avail.y))
         };
         // Even a short document can be scrolled by the height of the notices
@@ -1097,14 +1113,38 @@ impl Canvas {
     }
 
     /// If the language or the look of the document changed, lays it out again.
-    fn follow_language(&mut self, doc: &Document) {
+    /// True if changed.
+    fn follow_language(&mut self, doc: &Document) -> bool {
         let t = Typeset::of_doc(doc);
-        if t.index() != self.typeset.index() || doc.look != self.look || doc.horizontal_text() != self.body_text {
+        let changed = t.index() != self.typeset.index() || doc.look != self.look || doc.horizontal_text() != self.body_text;
+        if changed {
             self.typeset = t;
             self.look = doc.look.clone();
             self.body_text = doc.horizontal_text();
             self.cache.clear();
             self.toc.forget();
+        }
+        changed
+    }
+
+    /// The landmark of the place in view. The line of the cursor if it is visible, otherwise the paragraph at
+    /// the upper edge of the window (how much of it has gone by).
+    fn landmark(&self, was: Rect) -> Option<Landmark> {
+        if let Some(r) = self.caret_rect.filter(|r| was.contains(r.center())) {
+            return Some(Landmark::Caret(r.top() - was.top()));
+        }
+        let g = self.geom.iter().find(|g| g.top + g.height > self.scroll_y)?;
+        Some(Landmark::Block(g.id.clone(), (self.scroll_y - g.top) / g.height.max(1.0)))
+    }
+
+    /// The scroll offset at which the landmark appears at the same place after a new layout.
+    fn landmark_scroll(&self, doc: &Document, m: &Landmark) -> Option<f32> {
+        match m {
+            Landmark::Caret(y) => Some(self.caret_box(doc, &self.sel.focus)?.top() - y),
+            Landmark::Block(id, part) => {
+                let g = self.geom_of(id)?;
+                Some(g.top + g.height.max(1.0) * part)
+            }
         }
     }
 
