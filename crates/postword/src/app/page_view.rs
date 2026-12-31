@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 
 use egui::{Color32, CornerRadius, Key, Modifiers, Pos2, Rect, Sense, Stroke, Ui, Vec2, pos2, vec2};
 use pw_i18n::t;
-use pw_model::{BaseFonts, BlockId, BlockKind, BodyText, Document, GridSetup, Mode, PageSetup, Position, Selection};
+use pw_model::{BaseFonts, BlockId, BlockKind, BodyText, Document, GridSetup, Look, Mode, PageSetup, Position, Selection};
 use pw_ui::widgets::{self, Icon};
 use pw_ui::theme;
 
@@ -60,17 +60,18 @@ struct Source {
     grid: Option<GridSetup>,
     text: Option<BodyText>,
     fonts: BaseFonts,
+    look: Option<Look>,
     language: String,
     book: Arc<pw_export::fonts::FontBook>,
 }
 
 impl Source {
     fn of(doc: &Document) -> Self {
-        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, grid: doc.grid, text: doc.body_text, fonts: doc.fonts.clone(), language: doc.meta.language.clone(), book: pw_export::fonts::book() }
+        Self { rev: doc.rev(), mode: doc.mode, page: doc.page, grid: doc.grid, text: doc.body_text, fonts: doc.fonts.clone(), look: doc.look.clone(), language: doc.meta.language.clone(), book: pw_export::fonts::book() }
     }
 
     fn same(&self, o: &Self) -> bool {
-        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.grid == o.grid && self.text == o.text && self.fonts == o.fonts && self.language == o.language && Arc::ptr_eq(&self.book, &o.book)
+        self.rev == o.rev && self.mode == o.mode && self.page == o.page && self.grid == o.grid && self.text == o.text && self.fonts == o.fonts && self.look == o.look && self.language == o.language && Arc::ptr_eq(&self.book, &o.book)
     }
 }
 

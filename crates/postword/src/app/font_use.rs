@@ -93,7 +93,7 @@ pub(super) fn used(doc: &Document, book: &FontBook) -> Vec<Used> {
     let (base, t) = (&doc.fonts, Typeset::of_doc(doc));
     let auto = |f: Option<(std::sync::Arc<pw_export::fonts::Loaded>, _)>| f.map(|f| f.0.font.family.clone());
     let body = base.body.clone().or_else(|| auto(book.body(t, base, 400))).unwrap_or_default();
-    let heading = base.heading.clone().or_else(|| auto(book.heading(t, base))).unwrap_or_default();
+    let heading = base.heading.clone().or_else(|| auto(book.heading_of(t, doc, 700))).unwrap_or_default();
     let math = base.math.clone().or_else(|| book.math(base).map(|m| m.font.family.clone())).unwrap_or_default();
     let mut adds = vec![(at(&body, false), Add::Body)];
     for b in doc.blocks() {
@@ -144,7 +144,9 @@ pub(super) fn auto_name(u: &Used, doc: &Document, book: &FontBook) -> Option<Str
     } else if u.body {
         book.body(t, &auto, 400).map(|f| f.0.font.family.clone())
     } else if u.heading {
-        book.heading(t, &auto).map(|f| f.0.font.family.clone())
+        // If the look makes them follow the text, the font of the text
+        let as_body = doc.look.as_ref().is_some_and(|l| l.body_heading);
+        if as_body { book.body(t, &doc.fonts, 700) } else { book.heading(t, &auto) }.map(|f| f.0.font.family.clone())
     } else {
         book.body(t, &doc.fonts, 400).map(|f| f.0.font.family.clone())
     }

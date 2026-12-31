@@ -92,7 +92,7 @@ impl Canvas {
         let lines = doc.toc_lines(t.depth);
         let mut want: Vec<(Option<BlockId>, BlockKind, String)> = Vec::new();
         if t.title {
-            want.push((None, BlockKind::Heading(2), doc.toc_title().to_string()));
+            want.push((None, BlockKind::Toc(Toc { depth: 0, title: true }), doc.toc_title().to_string()));
         }
         if lines.is_empty() {
             want.push((None, BlockKind::Paragraph, pw_i18n::tr("outline-none")));
@@ -113,7 +113,7 @@ impl Canvas {
                     Cached::new(key, made)
                 }
             };
-            let st = super::block_style(made.key.kind);
+            let st = self.style(made.key.kind);
             let at = pos2(left + st.indent * z, y);
             y += made.layout.height() + st.space_after * z;
             rows.push(Row { to, text: made.key.text.clone(), made, at });

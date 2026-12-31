@@ -5,38 +5,41 @@ use std::sync::Arc;
 use pw_canvas::CanvasFonts;
 use pw_export::fonts::{self, FontBook, Loaded};
 use pw_export::typeset::Typeset;
-use pw_model::BaseFonts;
+use pw_model::{BaseFonts, Document};
 
 use super::App;
 
 /// What the fonts last passed to the canvas were based on.
-pub(super) type Used = (Arc<FontBook>, BaseFonts, usize);
+pub(super) type Used = (Arc<FontBook>, BaseFonts, bool, usize);
 
 impl App {
     /// When the base fonts or the language of the document or the available fonts change, passes them to the
     /// canvas again.
     pub(super) fn update_canvas_fonts(&mut self) {
         let book = fonts::book();
-        let base = &self.session.doc().fonts;
-        let t = Typeset::of_doc(self.session.doc());
-        if self.canvas_fonts.as_ref().is_some_and(|(b, f, i)| Arc::ptr_eq(b, &book) && f == base && *i == t.index()) {
+        let doc = self.session.doc();
+        let base = &doc.fonts;
+        let as_body = doc.look.as_ref().is_some_and(|l| l.body_heading);
+        let t = Typeset::of_doc(doc);
+        if self.canvas_fonts.as_ref().is_some_and(|(b, f, h, i)| Arc::ptr_eq(b, &book) && f == base && *h == as_body && *i == t.index()) {
             return;
         }
         // Only for Japanese and Chinese documents (English documents can be typeset on any PC)
         self.no_mincho = !t.fonts.coverage.is_ascii() && !book.has_serif(t, base);
-        let f = canvas_fonts(&book, t, base);
-        self.canvas_fonts = Some((book, base.clone(), t.index()));
+        let f = canvas_fonts(&book, t, doc);
+        self.canvas_fonts = Some((book, base.clone(), as_body, t.index()));
         self.math_view.set_fonts(&f);
         self.canvas.set_fonts(f);
     }
 }
 
 /// The same set of fonts as the layout uses.
-pub(crate) fn canvas_fonts(book: &FontBook, t: &'static Typeset, base: &BaseFonts) -> CanvasFonts {
+pub(crate) fn canvas_fonts(book: &FontBook, t: &'static Typeset, doc: &Document) -> CanvasFonts {
+    let base = &doc.fonts;
     let data = |l: Arc<Loaded>| (l.data.clone(), l.font.index);
     CanvasFonts {
         body: book.body(t, base, 400).map(|f| f.0.font.family.clone()),
-        heading: book.heading(t, base).map(|f| f.0.font.family.clone()),
+        heading: book.heading_of(t, doc, 700).map(|f| f.0.font.family.clone()),
         math: book.math(base).map(data),
         math_text: book.math_text(t, base).map(data),
         added: book.added_files(),

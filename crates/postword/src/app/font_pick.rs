@@ -72,7 +72,7 @@ impl App {
     pub(super) fn base_font_name(&self, heading: bool) -> String {
         let book = pw_export::fonts::book();
         let (base, t) = (&self.session.doc().fonts, Typeset::of_doc(self.session.doc()));
-        let f = if heading { book.heading(t, base) } else { book.body(t, base, 400) };
+        let f = if heading { book.heading_of(t, self.session.doc(), 700) } else { book.body(t, base, 400) };
         f.map(|f| font_list::shown_name(&f.0.font.family)).unwrap_or_default()
     }
 

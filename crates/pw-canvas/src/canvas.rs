@@ -11,9 +11,7 @@ use parley::{
     LineHeight, PositionedLayoutItem, StyleProperty, VerticalAlign,
 };
 use pw_export::typeset::Typeset;
-use pw_model::{Block, 
-    BlockId, BlockKind, Document, Grid, Mark, MarkKind, Position, Selection, Session, table_range, text,
-};
+use pw_model::{Block, BlockId, BlockKind, Colors, Document, Grid, Look, Mark, MarkKind, Position, Selection, Session, table_range, text};
 
 mod a11y;
 mod genko;
@@ -55,6 +53,9 @@ struct BlockStyle {
     space_before: f32,
     space_after: f32,
     indent: f32,
+    /// The color of the text.
+    ink: Color32,
+    center: bool,
 }
 
 fn block_style(kind: BlockKind) -> BlockStyle {
@@ -65,6 +66,8 @@ fn block_style(kind: BlockKind) -> BlockStyle {
         space_before: 0.0,
         space_after: 8.0,
         indent: 0.0,
+        ink: INK,
+        center: false,
     };
     match kind {
         BlockKind::Paragraph => body,
@@ -81,7 +84,7 @@ fn block_style(kind: BlockKind) -> BlockStyle {
                 line_height: 1.5,
                 space_before: size * 0.9,
                 space_after: size * 0.4,
-                indent: 0.0,
+                ..body
             }
         }
         BlockKind::ListItem { depth, .. } => BlockStyle {
@@ -91,6 +94,7 @@ fn block_style(kind: BlockKind) -> BlockStyle {
         },
         BlockKind::Picture => BlockStyle { space_before: 8.0, space_after: 16.0, ..body },
         // One line of the table of contents (`depth` is the level of its heading)
+        BlockKind::Toc(t) if t.title => block_style(BlockKind::Heading(2)),
         BlockKind::Toc(t) => BlockStyle { weight: if t.depth == 1 { 700.0 } else { 400.0 }, space_after: 0.0, indent: 16.0 * 1.2 * f32::from(t.depth.saturating_sub(1)), ..body },
         // The table layout decides the space before and after
         BlockKind::Cell(c) => BlockStyle {
@@ -99,6 +103,45 @@ fn block_style(kind: BlockKind) -> BlockStyle {
             space_after: 0.0,
             ..body
         },
+    }
+}
+
+/// The form with the look applied. The sizes and spaces of this view differ a little from the ratios on
+/// paper, so they are multiplied by the change from standard (so that the size does not jump when a value
+/// close to standard is chosen).
+fn styled(kind: BlockKind, look: Option<&Look>) -> BlockStyle {
+    let mut st = block_style(kind);
+    let Some(l) = look else { return st };
+    let std = Look::default();
+    let times = |now: u16, was: u16| f32::from(now) / f32::from(was);
+    // The title of the table of contents has the form of a medium heading. It gets no color, and is not
+    // centered
+    let level = match kind {
+        BlockKind::Heading(n) => Some(n),
+        BlockKind::Toc(t) if t.title => Some(2),
+        _ => None,
+    };
+    if let Some(n) = level {
+        let (h, was) = (l.head(n), std.head(n));
+        st.size *= times(h.size, was.size);
+        st.space_before *= times(h.before, was.before);
+        st.space_after *= times(h.after, was.after);
+        st.weight = if h.bold { 700.0 } else { 400.0 };
+        if kind.toc().is_none() {
+            st.center = h.center;
+            st.ink = heading_ink(l, n);
+        }
+    } else if kind == BlockKind::Paragraph {
+        st.space_after *= times(l.gap, std.gap);
+    }
+    st
+}
+
+/// The color of the text of a heading. Black is the color of the text in this view.
+fn heading_ink(l: &Look, level: u8) -> Color32 {
+    match l.color(level) {
+        [0, 0, 0] => INK,
+        [r, g, b] => Color32::from_rgb(r, g, b),
     }
 }
 
@@ -271,6 +314,8 @@ pub struct Canvas {
     /// Proposal frames (laid out in this frame).
     ghosts: Vec<suggest::Ghost>,
     fonts: CanvasFonts,
+    /// The look of the document.
+    look: Option<Look>,
     /// Typesetting definition for the language of the document.
     typeset: &'static Typeset,
     math: Option<inline::MathFonts>,
@@ -398,6 +443,7 @@ impl Canvas {
             suggestions: Vec::new(),
             ghosts: Vec::new(),
             fonts: CanvasFonts::default(),
+            look: doc.look.clone(),
             typeset: Typeset::of_doc(doc),
             math: None,
             open: None,
@@ -586,7 +632,7 @@ impl Canvas {
         }
         // Surrounds the size of the character, not the height of the line. Characters without width (tabs and
         // so on) are made visible too
-        let size = block_style(doc.block(&self.sel.focus.block)?.kind()).size * self.zoom * 1.2;
+        let size = self.style(doc.block(&self.sel.focus.block)?.kind()).size * self.zoom * 1.2;
         let h = size.min(r.height());
         Some((Rect::from_min_size(pos2(r.left(), r.center().y - h / 2.0), vec2(r.width().max(4.0), h)), 1.5))
     }
@@ -867,7 +913,7 @@ impl Canvas {
                 y = self.place_ghosts(y, side + pad, text_w, |s| s.page_break.is_none() && doc.blocks()[r.clone()].iter().any(|b| s.block == b.id));
                 continue;
             }
-            let st = block_style(shown_kind(b));
+            let st = self.style(shown_kind(b));
             let h = self.cache.get(&b.id).map(|c| c.layout.height()).unwrap_or(0.0);
             y += st.space_before * z;
             let mut geom = Geom { id: b.id.clone(), x: side + pad + st.indent * z, top: y, height: h };
@@ -917,7 +963,7 @@ impl Canvas {
         let numeric = grid.numeric_cols(blocks);
         let col_w = width / f32::from(grid.cols.max(1));
         let height = |i: usize| {
-            let min = block_style(blocks[i].kind());
+            let min = self.style(blocks[i].kind());
             let h = self.cache.get(&blocks[i].id).map_or(0.0, |c| c.layout.height());
             h.max(min.size * min.line_height * z)
         };
@@ -988,7 +1034,7 @@ impl Canvas {
                 None => width,
             };
             let kind = shown_kind(b);
-            let (quant_w, zoom) = (quant(width - block_style(kind).indent * z), quant(z));
+            let (quant_w, zoom) = (quant(width - self.style(kind).indent * z), quant(z));
             let key = |text: String, marks| LayoutKey { text, marks, kind, width: quant_w, zoom };
             let now = self.cache.get(&b.id).map(|c| &c.key);
             let first = notes;
@@ -1021,11 +1067,16 @@ impl Canvas {
         }
     }
 
-    /// When the language of the document changes, lays it out again with the definition for that language.
+    fn style(&self, kind: BlockKind) -> BlockStyle {
+        styled(kind, self.look.as_ref())
+    }
+
+    /// If the language or the look of the document changed, lays it out again.
     fn follow_language(&mut self, doc: &Document) {
         let t = Typeset::of_doc(doc);
-        if t.index() != self.typeset.index() {
+        if t.index() != self.typeset.index() || doc.look != self.look {
             self.typeset = t;
+            self.look = doc.look.clone();
             self.cache.clear();
             self.toc.forget();
         }
@@ -1033,7 +1084,7 @@ impl Canvas {
 
     fn build_layout(&mut self, key: &LayoutKey, width: f32) -> Built {
         let z = self.zoom;
-        let st = block_style(key.kind);
+        let st = self.style(key.kind);
         let text = &key.text;
         let width = (width - st.indent * z).max(if key.kind.cell().is_some() { 8.0 } else { 40.0 });
         let family = self.family(key.kind);
@@ -1056,7 +1107,7 @@ impl Canvas {
         b.push_default(StyleProperty::LineHeight(LineHeight::FontSizeRelative(
             st.line_height,
         )));
-        b.push_default(StyleProperty::Brush(INK));
+        b.push_default(StyleProperty::Brush(st.ink));
         for m in &key.marks {
             let Some(r) = text::byte_range(text, m.range.clone()) else {
                 continue;
@@ -1096,7 +1147,7 @@ impl Canvas {
         }
         let mut layout = b.build(inline::shown(text));
         // Display math is centered horizontally
-        if text.chars().eq([pw_model::OBJECT]) && key.marks.iter().any(|m| matches!(m.kind, MarkKind::Math { display: true, .. })) {
+        if st.center || text.chars().eq([pw_model::OBJECT]) && key.marks.iter().any(|m| matches!(m.kind, MarkKind::Math { display: true, .. })) {
             layout.set_alignment(parley::Alignment::Center, Default::default());
         }
         layout.break_all_lines(Some(width));
@@ -1131,7 +1182,7 @@ impl Canvas {
         let byte = text::byte_offset(txt, p.offset).unwrap_or(txt.len());
         let bb = Cursor::from_byte_index(&c.layout, byte, Affinity::Downstream)
             .geometry(&c.layout, 1.5 * self.zoom.max(1.0));
-        let st = block_style(c.key.kind);
+        let st = self.style(c.key.kind);
         // An empty paragraph can have height 0, so fall back to the character size
         let h = (bb.y1 - bb.y0).max((st.size * self.zoom * st.line_height) as f64);
         Some(Rect::from_min_size(
@@ -1731,6 +1782,13 @@ impl Canvas {
             mesh.texture_id = t;
         }
         // Background and rules of tables
+        let (rule, ground) = match &self.look {
+            Some(l) if (l.colors.line, l.colors.ground) != (Colors::default().line, Colors::default().ground) => {
+                let c = |[r, g, b]: [u8; 3]| Color32::from_rgb(r, g, b);
+                (c(l.colors.line), c(l.colors.ground))
+            }
+            _ => (TABLE_RULE, TABLE_HEAD),
+        };
         for t in &self.tables {
             if t.rect.bottom() < vp.top() || t.rect.top() > vp.bottom() {
                 continue;
@@ -1738,9 +1796,9 @@ impl Canvas {
             for (r, header, _) in &t.cells {
                 let r = r.translate(o);
                 if *header {
-                    painter.rect_filled(r, 0.0, TABLE_HEAD);
+                    painter.rect_filled(r, 0.0, ground);
                 }
-                painter.rect_stroke(r, 0.0, Stroke::new(1.0, TABLE_RULE), egui::StrokeKind::Middle);
+                painter.rect_stroke(r, 0.0, Stroke::new(1.0, rule), egui::StrokeKind::Middle);
             }
         }
         if !self.sel.is_caret() {
@@ -1806,7 +1864,7 @@ impl Canvas {
             }
             // List bullets and numbers
             if let Some(label) = label {
-                let st = block_style(block.kind());
+                let st = self.style(block.kind());
                 let first_line_h = c
                     .layout
                     .lines()
@@ -1833,7 +1891,7 @@ impl Canvas {
                         PositionedLayoutItem::GlyphRun(run) => run,
                         PositionedLayoutItem::InlineBox(b) => {
                             let at = base.to_pos2() + vec2(b.x, b.y + b.baseline.unwrap_or(b.height));
-                            pen.object(&c.objects[b.id as usize], self.math.as_ref(), at, INK);
+                            pen.object(&c.objects[b.id as usize], self.math.as_ref(), at, self.style(c.key.kind).ink);
                             continue;
                         }
                     };
@@ -2122,5 +2180,38 @@ fn word_at(doc: &Document, p: &Position) -> Selection {
     Selection {
         anchor: Position::new(p.block.clone(), s),
         focus: Position::new(p.block.clone(), e),
+    }
+}
+
+/// For looking at the laid out paragraphs in tests of the look.
+#[cfg(test)]
+pub(crate) mod testing {
+    use super::*;
+
+    /// The size and weight of the text for each paragraph.
+    pub fn styles(doc: &Document) -> Vec<(f32, f32)> {
+        let mut c = Canvas::new(doc);
+        c.follow_language(doc);
+        doc.blocks().iter().map(|b| c.style(b.kind())).map(|s| (s.size, s.weight)).collect()
+    }
+
+    /// For each paragraph with text, the color of the text and of the ruby (the color of the text if there is
+    /// no ruby).
+    pub fn inks(doc: &Document) -> Vec<[Color32; 2]> {
+        let mut c = Canvas::new(doc);
+        c.follow_language(doc);
+        c.relayout(doc, 500.0);
+        let first = |l: &Layout<Color32>| {
+            l.lines().flat_map(|l| l.items().collect::<Vec<_>>()).find_map(|i| if let PositionedLayoutItem::GlyphRun(r) = i { Some(r.style().brush) } else { None })
+        };
+        doc.blocks()
+            .iter()
+            .filter(|b| !b.is_empty())
+            .map(|b| {
+                let made = &c.cache[&b.id];
+                let ink = first(&made.layout).expect("字");
+                [ink, made.readings.first().map_or(ink, |r| first(r.layout()).expect("読み"))]
+            })
+            .collect()
     }
 }

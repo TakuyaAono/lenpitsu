@@ -9,7 +9,7 @@ use egui::{Color32, Rect, Stroke, StrokeKind, UiBuilder, pos2, vec2};
 use pw_i18n::t;
 use pw_export::genko;
 use pw_export::typeset::Typeset;
-use pw_model::{BaseFonts, BodyText, Document, GridSetup, MarkKind, Mode, PAPERS, PageSetup, Position};
+use pw_model::{BaseFonts, BodyText, Document, GridSetup, Look, MarkKind, Mode, PAPERS, PageSetup, Position};
 use pw_ui::dialog::{Dialog, FooterButton, Header, show};
 use pw_ui::theme;
 use pw_ui::widgets::{self, ButtonKind, Icon};
@@ -41,6 +41,8 @@ pub struct DocFormat {
     pub author: String,
     /// Base fonts.
     pub fonts: BaseFonts,
+    /// The look. `None` is standard.
+    pub look: Option<Look>,
     /// A font to put in the EPUB.
     pub embed_fonts: Vec<String>,
     /// Permissions of the AI.
@@ -208,6 +210,7 @@ impl App {
             title: (!doc.meta.title_from_file).then(|| doc.meta.title.clone()),
             author: doc.meta.author.clone(),
             fonts: doc.fonts.clone(),
+            look: doc.look.clone(),
             embed_fonts: doc.embed_fonts.clone(),
             policy: self.ai.policy,
         }
@@ -402,6 +405,7 @@ impl App {
         let hint = self.title.clone();
         let mut fonts_act = None;
         let mut lists = std::mem::take(&mut self.doc_font_lists);
+        let as_body = self.session.doc().look.as_ref().is_some_and(|l| l.body_heading);
         let out = show(ctx, &d, |ui, _| {
             let names = [t!("doc-settings-layout"), t!("doc-settings-page"), t!("doc-settings-form"), t!("doc-settings-meta"), t!("doc-settings-fonts")];
             let names: Vec<&str> = names.iter().map(String::as_str).collect();
@@ -412,7 +416,7 @@ impl App {
                 Tab::Form => widgets::padded(ui, "pw-doc-form", |ui| form_tab(ui, &mut draft)),
                 Tab::Meta => widgets::padded(ui, "pw-doc-meta", |ui| meta_tab(ui, &mut draft, &hint)),
                 Tab::Fonts => widgets::padded(ui, "pw-doc-fonts", |ui| {
-                    fonts_act = fonts_tab(ui, Typeset::of(&draft.language), &mut draft.fonts, &draft.embed_fonts, &mut lists);
+                    fonts_act = fonts_tab(ui, Typeset::of(&draft.language), as_body, &mut draft.fonts, &draft.embed_fonts, &mut lists);
                 }),
             });
             if let Some(i) = picked {
@@ -828,9 +832,10 @@ fn sample_texts(t: &Typeset) -> [String; 3] {
     })
 }
 
-/// Base fonts. `t` is the typesetting definition for the language of the document. `lists` are the open lists
-/// (body text, headings).
-fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
+/// The base fonts. `as_body` is whether the look makes headings set to "Automatic" follow the text. `t` is
+/// the definition of the typesetting for the language of the document (`docs/screens/dialogs/Fonts.dc.html`).
+/// `lists` are the open lists (text, headings).
+fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, as_body: bool, f: &mut BaseFonts, embedded: &[String], lists: &mut [Option<FontList>; 2]) -> Option<FontsAct> {
     let book = pw_export::fonts::book();
     let mut act = None;
     ui.horizontal(|ui| {
@@ -848,7 +853,7 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded
     ui.add_space(12.0);
     let col = (ui.available_width() - 12.0) / 2.0;
     let auto = BaseFonts::default();
-    let autos = [book.body(t, &auto, 400), book.heading(t, &auto)].map(|x| x.map(|x| font_list::shown_name(&x.0.font.family)).unwrap_or_default());
+    let autos = [book.body(t, &auto, 400), if as_body { book.body(t, f, 400) } else { book.heading(t, &auto) }].map(|x| x.map(|x| font_list::shown_name(&x.0.font.family)).unwrap_or_default());
     let names = [t!("doc-fonts-body"), t!("doc-fonts-heading")];
     ui.horizontal(|ui| {
         ui.spacing_mut().item_spacing.x = 12.0;
@@ -885,7 +890,7 @@ fn fonts_tab(ui: &mut egui::Ui, t: &'static Typeset, f: &mut BaseFonts, embedded
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, t!("doc-fonts-sample")));
     ui.painter().rect_filled(rect, 8, theme::KINARI);
     let p = ui.painter().with_clip_rect(rect);
-    let heading = book.heading(t, f).map(|x| x.0);
+    let heading = if as_body && f.heading.is_none() { book.body(t, f, 700) } else { book.heading(t, f) }.map(|x| x.0);
     let body = book.body(t, f, 400).map(|x| x.0);
     let texts = sample_texts(t);
     let lines = [

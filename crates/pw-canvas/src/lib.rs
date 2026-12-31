@@ -21,6 +21,8 @@ mod ime_system;
 mod page_break_tests;
 #[cfg(test)]
 mod toc_tests;
+#[cfg(test)]
+mod look_tests;
 pub mod picture;
 pub mod table;
 pub mod toc;

@@ -20,7 +20,7 @@ use pw_export::typeset::Typeset;
 use pw_model::{BaseFonts, Block, BlockAttrs, BlockId, BlockKind, Document, GridSetup, Mode, PageSetup, Position, Selection, text};
 
 use super::suggest::{AI_BLUE, DELETE_RED, INSERT_GREEN};
-use super::{COMPOSING, Canvas, INK, OpenObject, PAPER, SELECTION, SPOT, SPOT_EDGE, inline, shift_marks, step};
+use super::{COMPOSING, Canvas, INK, OpenObject, PAPER, SELECTION, SPOT, SPOT_EDGE, inline, heading_ink, shift_marks, step};
 use crate::atlas::Synth;
 use crate::edit;
 
@@ -79,6 +79,8 @@ impl Para {
 
 struct Fonts {
     base: BaseFonts,
+    /// Makes headings follow the font of the text.
+    body_heading: bool,
     /// Number of the typesetting definition.
     typeset: usize,
     grid: GridFonts,
@@ -298,10 +300,11 @@ impl Canvas {
     }
 
     fn genko_fonts(&mut self, doc: &Document) -> bool {
-        if self.sheets.fonts.as_ref().is_some_and(|f| f.base == doc.fonts && f.typeset == self.typeset.index() && f.grid.is_current()) {
+        let body_heading = doc.look.as_ref().is_some_and(|l| l.body_heading);
+        if self.sheets.fonts.as_ref().is_some_and(|f| f.base == doc.fonts && f.body_heading == body_heading && f.typeset == self.typeset.index() && f.grid.is_current()) {
             return true;
         }
-        self.sheets.fonts = GridFonts::new(doc).ok().map(|grid| Fonts { base: doc.fonts.clone(), typeset: self.typeset.index(), grid, data: Vec::new() });
+        self.sheets.fonts = GridFonts::new(doc).ok().map(|grid| Fonts { base: doc.fonts.clone(), body_heading, typeset: self.typeset.index(), grid, data: Vec::new() });
         for p in self.sheets.paras.values_mut() {
             p.fonts = None;
         }
@@ -1047,11 +1050,15 @@ impl Canvas {
             doc.index_of(id).is_some_and(|i| (ends.0, from.offset) <= (i, at) && (i, at) < (ends.1, to.offset))
         };
         let mut tags = Vec::new();
-        let mut links: Vec<[f32; 4]> = Vec::new();
+        let mut links: Vec<([f32; 4], Color32)> = Vec::new();
         let mut table = blocks.start.checked_sub(1).and_then(|i| doc.blocks()[i].kind().cell()).map(|c| c.table);
         for i in blocks {
             let b = &doc.blocks()[i];
             let first = self.sheets.rows[i];
+            let ink = match (&doc.look, b.kind()) {
+                (Some(l), BlockKind::Heading(n)) => heading_ink(l, n),
+                _ => INK,
+            };
             // The font for a character is decided when it is first drawn
             let mut para = self.sheets.paras.remove(&b.id).expect("組んだ段落");
             let picked = para.fonts.get_or_insert_with(|| para.grid.cells.iter().map(|c| fonts.grid.pick(&para.grid, c)).collect());
@@ -1061,15 +1068,15 @@ impl Canvas {
             for (c, font) in para.grid.cells.iter().zip(picked.iter()) {
                 let r = s.cell_rect(first, c);
                 if rows.contains(&(first + c.line)) && r.bottom() > vp.top() - 20.0 && r.top() < vp.bottom() + 20.0 {
-                    let made = put(&mut fonts, *font, r.translate(o), size, para.grid.char(c), c.tcy, INK);
-                    links.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)));
+                    let made = put(&mut fonts, *font, r.translate(o), size, para.grid.char(c), c.tcy, ink);
+                    links.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)).map(|r| (r, ink)));
                     last = Some(made);
                 }
             }
             for r in para.grid.ruby(first, &s.geo).into_iter().filter(|r| rows.contains(&r.line)) {
                 let at = s.sheet(r.line / s.per_sheet()).min + vec2(r.x as f32, r.y as f32) * s.scale;
                 let side = r.size as f32 * s.scale;
-                put(&mut fonts, body, Rect::from_min_size(at, Vec2::splat(side)).translate(o), side, r.text, false, INK);
+                put(&mut fonts, body, Rect::from_min_size(at, Vec2::splat(side)).translate(o), side, r.text, false, ink);
             }
             let numbers = para.grid.note_numbers(first, &s.geo);
             let before = if numbers.is_empty() { 0 } else { doc.footnotes_before(i) };
@@ -1108,7 +1115,6 @@ impl Canvas {
         }
         // The text of footnotes. It cannot be typed in here, so it is shown in light ink
         let mut notes = std::mem::take(&mut self.sheets.notes);
-        let mut pale: Vec<[f32; 4]> = Vec::new();
         for (first, g, picked) in &mut notes {
             if *first >= rows.end || *first + g.lines <= rows.start {
                 continue;
@@ -1120,17 +1126,15 @@ impl Canvas {
                 let r = s.cell_rect(*first, c);
                 if r.bottom() > vp.top() - 20.0 && r.top() < vp.bottom() + 20.0 {
                     let made = put(&mut fonts, *font, r.translate(o), s.cell() * 0.8, g.char(c), c.tcy, NOTE_INK);
-                    pale.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)));
+                    links.extend(last.and_then(|l| fonts.grid.dash_link(&l, &made)).map(|r| (r, NOTE_INK)));
                     last = Some(made);
                 }
             }
         }
         self.sheets.notes = notes;
         painter.add(egui::Shape::mesh(mesh));
-        for (links, color) in [(links, INK), (pale, NOTE_INK)] {
-            for [x, y, w, h] in links {
-                painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
-            }
+        for ([x, y, w, h], color) in links {
+            painter.rect_filled(Rect::from_min_size(pos2(x, y), vec2(w, h)), 0.0, color);
         }
         for (at, t) in tags {
             let g = self.tag_text(ui, t, TAG, 0.0);

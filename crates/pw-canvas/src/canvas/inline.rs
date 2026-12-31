@@ -11,7 +11,7 @@ use parley::{Affinity, Cursor, FontData, FontFamily, InlineBox, Layout, LineHeig
 use pw_model::{MarkKind, OBJECT, text};
 use suushiki::{MathBox, MathItem};
 
-use super::{Canvas, INK, LayoutKey, block_style};
+use super::{Canvas, INK, LayoutKey};
 use crate::atlas::{GlyphAtlas, Synth};
 
 /// Font data, and its number in the collection.
@@ -117,6 +117,13 @@ pub(super) struct Reading {
     x: f32,
 }
 
+#[cfg(test)]
+impl Reading {
+    pub fn layout(&self) -> &Layout<Color32> {
+        &self.layout
+    }
+}
+
 /// Size of furigana (relative to the base characters).
 const RUBY: f32 = 0.5;
 
@@ -147,7 +154,7 @@ impl Canvas {
     /// Family list of a paragraph (in CSS notation).
     pub(super) fn family(&self, kind: pw_model::BlockKind) -> String {
         // Table headings use the heading font too, as in the layout
-        let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.toc().is_some_and(|t| t.depth == 1) || kind.cell().is_some_and(|c| c.header);
+        let heading = matches!(kind, pw_model::BlockKind::Heading(_)) || kind.toc().is_some_and(|t| t.title || t.depth == 1) || kind.cell().is_some_and(|c| c.header);
         let out = &self.typeset.output;
         let (base, rest) = if heading { (&self.fonts.heading, &out.editor_sans) } else { (&self.fonts.body, &out.editor_serif) };
         let mut names: Vec<_> = base.iter().map(|f| quote(f)).collect();
@@ -177,7 +184,7 @@ impl Canvas {
         if !key.text.contains(OBJECT) {
             return Vec::new();
         }
-        let size = block_style(key.kind).size * self.zoom;
+        let size = self.style(key.kind).size * self.zoom;
         let mut out = Vec::new();
         for (i, g) in text::graphemes(&key.text).iter().enumerate() {
             if !g.starts_with(OBJECT) {
@@ -237,7 +244,7 @@ impl Canvas {
     /// position). Half of the missing width goes after the preceding character, so that the base characters
     /// are centered under the reading.
     pub(super) fn ruby_spacing(&mut self, key: &LayoutKey) -> BTreeMap<usize, f32> {
-        let size = block_style(key.kind).size * self.zoom;
+        let size = self.style(key.kind).size * self.zoom;
         let family = self.family(key.kind);
         let mut out = BTreeMap::new();
         for m in &key.marks {
@@ -266,7 +273,7 @@ impl Canvas {
         if !key.text.contains(['—', '―', '’']) {
             return;
         }
-        let size = block_style(key.kind).size * self.zoom;
+        let size = self.style(key.kind).size * self.zoom;
         let base = self.family(key.kind);
         let all = text::graphemes(&key.text);
         let in_words = pw_export::typeset::apostrophes(all.iter().copied());
@@ -291,7 +298,7 @@ impl Canvas {
     /// Places furigana above a laid-out paragraph. When the base characters span lines, the reading is
     /// divided in proportion to the number of base characters.
     pub(super) fn readings(&mut self, key: &LayoutKey, layout: &Layout<Color32>, spacing: &BTreeMap<usize, f32>) -> Vec<Reading> {
-        let size = block_style(key.kind).size * self.zoom;
+        let size = self.style(key.kind).size * self.zoom;
         let family = self.family(key.kind);
         let mut out = Vec::new();
         for m in &key.marks {
@@ -327,7 +334,7 @@ impl Canvas {
                 // excluded at the start of a paragraph)
                 let tail = if m.range.start > 0 { spacing.get(&(r.end - 1)).copied().unwrap_or(0.0) } else { 0.0 };
                 let (x0, w) = (bb.x0 as f32, (bb.x1 - bb.x0) as f32 - tail);
-                let l = self.small_layout(&part, &family, size * RUBY, INK);
+                let l = self.small_layout(&part, &family, size * RUBY, self.style(key.kind).ink);
                 // If the reading is shorter, spread it with a ratio of 2 between characters and 1 at both
                 // ends
                 let gap = (w - l.width()).max(0.0) / n as f32;
