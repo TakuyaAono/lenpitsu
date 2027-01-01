@@ -208,6 +208,9 @@ impl FontBook {
         map.entry(key)
             .or_insert_with(|| {
                 let mut font = self.sys.find_weight(&[family], weight)?;
+                // "メイリオ" is treated as "Meiryo" (if the names differed, it would not be known to be the same
+                // as the chosen font)
+                font.family = self.sys.first_name(family).unwrap_or(font.family);
                 let face = font.index;
                 let mut data = font.read().ok()?;
                 // Variable fonts are fixed to this weight (the default weight can be the thinnest)

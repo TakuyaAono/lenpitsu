@@ -10,6 +10,7 @@
 - 3 or more dashes in a row are joined into one line too. Up to 8 are not split at the end of a line
 - Footnotes can be laid out (`layout_notes_each`, `Notes`, `Span::note`, `Page::note_rule`)
 - Fixed: with a long footnote in a table that repeats a tall heading row, the place to cut went backwards, and the layout sometimes did not finish
+- A repeated heading row is no longer cut in the middle (the same lines also appeared on the next page). A heading row that does not fit on one page is also cut within the page and continues (it ran into the bottom margin)
 - Returns, for each line on a page, the range of glyph runs, the paragraph number, the baseline and the left edges of inline objects (`Page::lines`)
 - Half-width spaces at the start of a paragraph now stay as an indent (they used to disappear)
 - Half-width brackets and punctuation now follow the rules for the start and the end of a line too

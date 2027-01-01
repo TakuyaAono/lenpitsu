@@ -23,6 +23,8 @@
 
 use std::fmt::Write as _;
 
+use unicode_segmentation::UnicodeSegmentation as _;
+
 /// One page. All coordinates and sizes are CSS px (1pt = 4/3 px). The origin is the top left.
 #[derive(Debug, Clone, PartialEq, Default)]
 pub struct Page {
@@ -444,11 +446,13 @@ fn segments<'a>(run: &[&'a Text]) -> Vec<Seg<'a>> {
     let mut segs: Vec<Seg> = Vec::new();
     for (k, t) in run.iter().enumerate() {
         let gap = run.get(k + 1).map(|n| n.x - (t.x + t.width)).unwrap_or(0.0);
-        let n = t.text.chars().count();
-        for (ci, c) in t.text.chars().enumerate() {
-            let one = Seg { t, spacing: t.letter_spacing + if ci + 1 == n { gap } else { 0.0 }, text: c.to_string() };
+        // Voiced marks, accents and variation selectors are not separated from the character they belong to
+        // (letter spacing applies to them together as one character)
+        let mut chars = t.text.graphemes(true).peekable();
+        while let Some(c) = chars.next() {
+            let one = Seg { t, spacing: t.letter_spacing + if chars.peek().is_none() { gap } else { 0.0 }, text: c.to_string() };
             match segs.last_mut() {
-                Some(l) if l.like(&one) => l.text.push(c),
+                Some(l) if l.like(&one) => l.text.push_str(c),
                 _ => segs.push(one),
             }
         }

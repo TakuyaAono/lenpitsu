@@ -191,3 +191,17 @@ fn a_line_with_mostly_raised_letters_keeps_its_baseline() {
         assert!(x.contains(&format!("{b}2<span style=\"{style}\">100</span>")), "{x}");
     }
 }
+
+/// Voiced marks, accents and variation selectors go into the same element as the character they belong to,
+/// even if the spacing is adjusted after them.
+#[test]
+fn marks_stay_with_their_letter() {
+    for (a, n) in [("あか\u{3099}", "か\u{3099}"), ("ae\u{301}", "e\u{301}"), ("あ葛\u{e0100}", "葛\u{e0100}")] {
+        let t = |x, s: &str, width| Item::Text(Text { x, baseline: 100.0, size: 10.0, font: font(), color: "#000000".into(), text: s.into(), letter_spacing: 0.0, width, line: Some(Line { para: 0, index: 0, baseline: 100.0, part: 0 }) });
+        let x = page_xhtml(
+            &Page { width: 200.0, height: 300.0, items: vec![t(20.0, a, 20.0), t(42.5, "うえお", 30.0)], src_ids: vec![] },
+            &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() },
+        );
+        assert!(x.contains(&format!("<span style=\"letter-spacing:2.5px\">{n}</span>")), "{x}");
+    }
+}

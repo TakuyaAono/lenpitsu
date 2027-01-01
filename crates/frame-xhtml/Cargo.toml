@@ -10,3 +10,4 @@ license.workspace = true
 rust-version.workspace = true
 
 [dependencies]
+unicode-segmentation.workspace = true

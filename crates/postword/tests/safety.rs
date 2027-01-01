@@ -260,6 +260,61 @@ fn the_check_is_undone_when_not_saved() {
     assert_eq!(h.state().session().doc().embedding, was);
 }
 
+/// Even if the close button is pressed while the window confirming an overwrite is shown, the setting changed
+/// with the check box of the save dialog goes back.
+#[test]
+fn the_check_is_undone_when_closing_instead() {
+    let (_, p, mut h) = saved_and_changed("check-close");
+    let was = h.state().session().doc().embedding;
+    h.state_mut().take_font_check(false, was == pw_model::FontEmbedding::Never);
+    assert_ne!(h.state().session().doc().embedding, was);
+    std::fs::write(&p, b"other").unwrap();
+    h.state_mut().save_checked(p.clone(), false, None);
+    h.run_steps(3);
+    assert!(shows(&h, "overwrite-changed-title"));
+    assert!(close(&mut h).contains(&ViewportCommand::CancelClose));
+    click(&mut h, "confirm-cancel");
+    assert_eq!(h.state().session().doc().embedding, was);
+    assert!(!shows(&h, "overwrite-changed-title"));
+}
+
+/// Pressing the close button while the "Add fonts" window is open leaves only the confirmation window.
+#[test]
+fn closing_puts_away_the_font_window() {
+    let (r, _, mut h) = saved_and_changed("font-window");
+    h.state_mut().set_font_dir(Some(r.join("fonts")));
+    h.state_mut().open_font_get();
+    h.run_steps(3);
+    assert!(shows(&h, "font-get-title"));
+    close(&mut h);
+    assert!(shows(&h, "confirm-save-close"));
+    click(&mut h, "confirm-cancel");
+    assert!(!shows(&h, "font-get-title"));
+}
+
+/// If a setting was changed, autosaved and changed back before closing, no autosaved file stays. If it is
+/// still changed, the file stays, also while asking.
+#[test]
+fn autosave_goes_when_closing_an_unchanged_document() {
+    let r = root("undone");
+    let p = r.join("a.epub");
+    let mut a = app(&r);
+    assert!(a.save_as(&p, false));
+    let mut h = show(a);
+    let own = r.join("autosave").join(std::process::id().to_string());
+    let was = h.state().session().doc().page_setup();
+    h.state_mut().set_page_setup(was.rotated());
+    let file = h.state_mut().autosave_now().unwrap();
+    assert!(close(&mut h).contains(&ViewportCommand::CancelClose));
+    assert!(file.is_file(), "まだ保存していない");
+    click(&mut h, "confirm-cancel");
+    assert!(file.is_file());
+    h.state_mut().set_page_setup(was);
+    assert!(!h.state().is_dirty());
+    assert!(!close(&mut h).contains(&ViewportCommand::CancelClose));
+    assert!(!own.exists());
+}
+
 /// Makes an autosave left by a Lenpitsu that crashed earlier. `n` is the number of a process that is no
 /// longer running.
 fn left(root: &Path, n: u32, c: &str, saved: Option<&Path>) -> PathBuf {

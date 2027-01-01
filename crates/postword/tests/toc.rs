@@ -77,6 +77,23 @@ fn insert_and_change() {
     }
 }
 
+/// Even with a table of contents taller than the window, PageDown goes to the next paragraph and PageUp to
+/// the table of contents. They do not jump to the end or the start of the document.
+#[test]
+fn pages_past_a_tall_toc() {
+    let many: Vec<(u8, &str)> = [(0, "頭"), (0, "前")].into_iter().chain(std::iter::repeat_n((1, "章"), 80)).collect();
+    let mut h = harness(doc(&many), "ja", 1280.0);
+    caret(&mut h, 2, 0);
+    run(&mut h, ids::INSERT_TOC);
+    let toc = at(&h).0;
+    for (from, k, want) in [(toc, Key::PageDown, toc + 1), (toc + 1, Key::PageUp, toc)] {
+        caret(&mut h, from, 0);
+        h.key_press_modifiers(Modifiers::NONE, k);
+        h.run_steps(3);
+        assert_eq!(at(&h).0, want, "{k:?}");
+    }
+}
+
 /// A second one is not made; it moves to the one that is there.
 #[test]
 fn a_second_one_moves_to_the_first() {

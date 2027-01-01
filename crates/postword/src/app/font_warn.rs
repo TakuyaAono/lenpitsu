@@ -174,6 +174,7 @@ impl App {
         let coming: Vec<Left> = left.extract_if(.., |l| l.entry.is_some_and(|e| self.waiting_for(e))).collect();
         if left.is_empty() && !coming.is_empty() && !self.font_warnings_off() {
             let mut names: Vec<&str> = coming.iter().filter_map(|l| l.entry).map(Entry::name).collect();
+            names.sort_unstable();
             names.dedup();
             self.notify(t!("font-first-saving", fonts = names.join(&t!("list-separator"))));
         }
@@ -265,15 +266,24 @@ impl App {
                     pages: self.layout_cache.pages(),
                     failed,
                 };
+                // In a document set to "Choose", a font goes in only if it is added to the fonts to include
+                let doc = self.session.doc_for_ops();
+                if doc.embedding == FontEmbedding::Chosen {
+                    for l in w.left.iter().filter(|l| l.entry.is_some_and(|e| g.got.iter().any(|x| x.id == e.id))) {
+                        if !doc.embed_fonts.contains(&l.family) {
+                            doc.embed_fonts.push(l.family.clone());
+                        }
+                    }
+                }
                 let n = self.close_font_warn(w);
                 self.save_with_got(n.path, n.then, got);
                 return;
             }
         }
         let entries: Vec<&'static Entry> = {
-            let mut v: Vec<&'static Entry> = w.left.iter().filter_map(|l| l.entry).collect();
-            v.dedup_by_key(|e| &e.id);
-            v
+            // One download can add two fonts (with other fonts between them in the list)
+            let mut seen = std::collections::BTreeSet::new();
+            w.left.iter().filter_map(|l| l.entry).filter(|e| seen.insert(&e.id)).collect()
         };
         let busy = w.getting.is_some();
         let (title, note) = (t!("embed-warn"), if busy { t!("font-get-note") } else { t!("embed-warn-once") });

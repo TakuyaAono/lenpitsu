@@ -1692,6 +1692,9 @@ dependencies = [
 [[package]]
 name = "frame-xhtml"
 version = "0.1.0"
+dependencies = [
+ "unicode-segmentation",
+]
 
 [[package]]
 name = "futures"

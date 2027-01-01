@@ -502,9 +502,7 @@ impl App {
                 };
                 match crate::save_dialog::ask(&request) {
                     Ok(Some(c)) => {
-                        if !c.reflow_only {
-                            self.choose_embedding(c.fonts);
-                        }
+                        self.take_font_check(c.reflow_only, c.fonts);
                         (c.path, c.reflow_only)
                     }
                     Ok(None) => return,
@@ -516,6 +514,15 @@ impl App {
             }
         };
         self.save_checked(path, reflow_only, then);
+    }
+
+    /// Takes the format and the check box chosen in "Save as". With only the reflowable version, a check box
+    /// left checked changes nothing (it is checked by default, so it does not count as a request to include
+    /// fonts). If it is cleared, no fonts are included in either format.
+    pub fn take_font_check(&mut self, reflow_only: bool, on: bool) {
+        if !reflow_only || !on {
+            self.choose_embedding(on);
+        }
     }
 
     /// Puts the check box of "Save as" into the settings of the document. It goes back if the document is not
@@ -1072,7 +1079,12 @@ impl App {
         self.font_embed = None;
         self.settings = None;
         self.about = None;
-        self.overwrite = None;
+        // The document is not saved, so what was changed in the save dialog goes back too
+        if self.overwrite.take().is_some() {
+            self.restore_embedding();
+        }
+        // Close it so that it does not overlap the message after saving (the download goes on)
+        self.font_get.open = false;
         if self.font_first.take().is_some() {
             self.mark_fonts_offered();
         }
@@ -1081,6 +1093,10 @@ impl App {
         if self.needs_confirm() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
             self.pending = Some(Pending::Close);
+        } else {
+            // A document that was changed and then changed back. It closes as it is, so the autosaved file
+            // written on the way is no longer needed
+            self.discard_autosave();
         }
     }
 

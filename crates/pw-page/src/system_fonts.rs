@@ -126,6 +126,12 @@ impl SystemFonts {
         })
     }
 
+    /// The first name of the font with this name (the English name, the same as in the list).
+    pub fn first_name(&self, family: &str) -> Option<String> {
+        let id = self.db.query(&fontdb::Query { families: &[fontdb::Family::Name(family)], ..Default::default() })?;
+        self.db.face(id)?.families.first().map(|f| f.0.clone())
+    }
+
     /// The default math font: tries [`MATH_FONT_CANDIDATES`] in order, and otherwise looks for a face with an
     /// OpenType MATH table.
     pub fn math_font(&self) -> Option<SystemFont> {

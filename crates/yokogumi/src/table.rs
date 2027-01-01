@@ -140,16 +140,17 @@ impl Sheet<'_> {
         self.cuts.iter().copied().rfind(|c| *c > min + 0.01 && *c <= from + room + 0.01)
     }
 
-    /// A cut between lines of text.
-    fn line_cut(&self, from: f32, room: f32) -> f32 {
+    /// The cuts between lines of text. `head` is the height of the heading repeated on the following pages
+    /// (no cuts in the middle of it).
+    fn line_cut(&self, from: f32, room: f32, head: f32) -> f32 {
         let limit = from + room;
         let mut cut = limit;
         while let Some(l) = self.lines.iter().find(|l| l.top < cut - 0.01 && l.bottom > cut + 0.01) {
             cut = l.top;
         }
         // If not even one line fits, go on even if it sticks out
-        let start = from.max(self.head) - 0.01;
-        if cut <= from + 0.01 || cut < limit && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
+        let start = from.max(head) - 0.01;
+        if cut <= from + 0.01 || (cut < limit || cut < head - 0.01) && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
             let next = self.lines.iter().filter(|l| l.top >= start).map(|l| l.bottom);
             return next.fold(f32::INFINITY, f32::min).max(limit).min(self.height);
         }
@@ -196,11 +197,11 @@ impl Sheet<'_> {
                 }
                 None => {
                     let inner = room - self.pad;
-                    let cut = self.line_cut(from, inner).min(self.height);
+                    let cut = self.line_cut(from, inner, head).min(self.height);
                     // If the footnotes do not fit, splits that much earlier (the place for footnotes is up to
                     // two thirds of the page)
                     let need = foot.grown(&self.notes(from, cut)).min(foot.limit());
-                    if need > 0.0 && cut - from > inner - need { self.line_cut(from, inner - need).min(self.height) } else { cut }
+                    if need > 0.0 && cut - from > inner - need { self.line_cut(from, inner - need, head).min(self.height) } else { cut }
                 }
             };
             // The place to cut always moves forward (even if the calculation is wrong, the rest is placed on
@@ -361,13 +362,26 @@ mod tests {
         let s = sheet(&[154.0], 0, &all, para);
         assert_eq!(s.row_cut(0.0, 100.0), None);
         // Go back to where the line (92 to 102) is not crossed
-        assert_eq!(s.line_cut(0.0, 98.0), 92.0);
+        assert_eq!(s.line_cut(0.0, 98.0, 0.0), 92.0);
         assert_eq!(s.row_cut(92.0, 98.0), Some(154.0));
         // Even at a height where not even one line fits, advance by one line
-        assert_eq!(s.line_cut(0.0, 5.0), 12.0);
+        assert_eq!(s.line_cut(0.0, 5.0, 0.0), 12.0);
         // Does not go back even if there is no height left (when there is a tall heading row and a long
         // footnote)
-        assert_eq!(s.line_cut(12.0, 0.0), 22.0);
-        assert_eq!(s.line_cut(12.0, -30.0), 22.0);
+        assert_eq!(s.line_cut(12.0, 0.0, 0.0), 22.0);
+        assert_eq!(s.line_cut(12.0, -30.0, 0.0), 22.0);
+    }
+
+    /// Do not cut in the middle of a heading repeated on the following pages (the same lines appeared once
+    /// more on the next page).
+    #[test]
+    fn a_repeated_header_is_not_cut() {
+        // The heading (height 40, lines at 2 to 12 and 12 to 22, padding below), and the lines of a body row
+        // (42 to 52, 52 to 62)
+        let s = sheet(&[40.0, 70.0], 1, &[(2.0, 12.0), (12.0, 22.0), (42.0, 52.0), (52.0, 62.0)], para());
+        for room in [5.0, 22.0, 30.0, 39.0, 45.0] {
+            assert_eq!(s.line_cut(0.0, room, 40.0), 52.0, "{room}");
+        }
+        assert_eq!(s.line_cut(0.0, 55.0, 40.0), 52.0);
     }
 }

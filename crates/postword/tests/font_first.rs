@@ -241,6 +241,35 @@ fn fonts_are_offered_once_and_can_be_got() {
     assert!(!h.state().is_dirty());
     drop(h);
 
+    // In a document set to "Choose" too, the downloaded fonts go in. When one download adds two fonts, the
+    // name appears only once
+    let pair = format!("{head}{}{}", entry("t-mincho", "例の明朝", "BIZ UDMincho\", \"BIZ UDPMincho", "m.ttc", &p.mincho), entry("t-gothic", "例のゴシック", "BIZ UDGothic\", \"BIZ UDPGothic", "g.ttc", &p.gothic));
+    let c = Catalog::read(Some(&pair), None);
+    assert!(c.problems.is_empty(), "{:?}", c.problems);
+    set_catalog(c);
+    let mut h = p.start("a.toml", "f5", false);
+    let doc = h.state_mut().session_and_ai().0.doc_for_ops();
+    doc.fonts = pw_model::BaseFonts { body: Some("BIZ UDMincho".into()), heading: None, math: None };
+    doc.embedding = pw_model::FontEmbedding::Chosen;
+    let id = doc.blocks()[0].id.clone();
+    for (r, f) in [(0..1, "BIZ UDGothic"), (1..2, "BIZ UDPMincho")] {
+        let op = doc.set_mark_op(&id, r, pw_model::MarkKind::Font(f.into()), true).unwrap();
+        doc.apply_op(&op).unwrap();
+    }
+    let out = p.root.join("c.epub");
+    save(&mut h, &out);
+    assert!(has(&h, "embed-leave"));
+    press(&mut h, &tr("embed-get"));
+    wait(&mut h, "入れて保存", |h| !has(h, "embed-warn"));
+    let m = h.state().message().unwrap().to_string();
+    assert_eq!((m.matches("例の明朝").count(), m.matches("例のゴシック").count()), (1, 1), "{m}");
+    let l = pw_export::load(&std::fs::read(&out).unwrap()).unwrap();
+    let names: Vec<String> = l.manifest.unwrap().embedded_fonts.into_iter().filter(|f| !f.files.is_empty()).map(|f| f.family).collect();
+    assert!(["BIZ UDGothic", "BIZ UDMincho", "BIZ UDPMincho"].iter().all(|f| names.iter().any(|n| n == f)), "{names:?}");
+    assert!(!h.state().is_dirty());
+    drop(h);
+    set_catalog(Catalog::read(Some(&list), None));
+
     // "Select all" for each source. The first window
     let get = |n: usize, size: usize| t!("font-first-get", count = n, size = mb(size));
     let (all, none) = (tr("font-pick-all"), tr("font-pick-none"));

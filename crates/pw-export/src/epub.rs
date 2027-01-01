@@ -536,11 +536,12 @@ pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &mut Layou
     let (title, lang) = title_and_language(doc, opts);
     let book = crate::fonts::book();
     let pages = crate::layout::layout(doc, &title)?;
+    let page = crate::embed::page_chars(&pages);
     let mut fonts = match doc.embedding {
-        FontEmbedding::Auto => crate::embed::build_auto(doc, &book, &crate::embed::page_chars(&pages), &cache.carried, &opts.free_fonts),
-        _ => crate::embed::build(doc, &book, &cache.carried.fonts),
+        FontEmbedding::Auto => crate::embed::build_auto(doc, &book, &page, &cache.carried, &opts.free_fonts),
+        _ => crate::embed::build(doc, &book, &page, &cache.carried.fonts),
     };
-    cache.left_out = crate::embed::left_out(&crate::embed::page_chars(&pages), &fonts, &book);
+    cache.left_out = crate::embed::left_out(&page, &fonts, &book);
     let mut built = build_layout(doc, &pages, &title, &lang, "", &fonts);
     built.package.modified = utc_now();
     fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
@@ -664,24 +665,34 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
     // For old files without a record, what the settings of the document tell
     let page_fonts_of = |b: &BuiltLayout| b.page_fonts.clone().unwrap_or_else(|| crate::embed::doc_chars(doc, &book));
     let fonts = match doc.embedding {
-        FontEmbedding::Auto if with_layout => {
-            let auto = |page: &Chars| or_else_panicking(|| crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts), || cache.carried.fonts.clone());
+        FontEmbedding::Auto | FontEmbedding::Chosen if with_layout => {
+            let auto = doc.embedding == FontEmbedding::Auto;
+            let pick = |page: &Chars| {
+                let make = || if auto { crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts) } else { crate::embed::build(doc, &book, page, &cache.carried.fonts) };
+                or_else_panicking(make, || cache.carried.fonts.clone())
+            };
             let known = cache.built.as_ref().filter(same_engine).filter(|b| b.content_hash.is_empty() || b.content_hash == content_hash).and_then(|b| {
-                let fonts = auto(&page_fonts_of(b));
-                (flow_hash_of(&theme_css(doc, &fonts), &fonts) == b.flow_hash).then_some(fonts)
+                let page = page_fonts_of(b);
+                let fonts = pick(&page);
+                let same = flow_hash_of(&theme_css(doc, &fonts), &fonts) == b.flow_hash;
+                (same && !crate::embed::needs_pages(doc, &book, &page, &fonts, &opts.free_fonts)).then_some(fonts)
             });
             match known {
                 Some(f) => f,
                 None => {
                     pages = lay(cache);
-                    pages.as_ref().map_or_else(|| cache.carried.fonts.clone(), |p| auto(&crate::embed::page_chars(p)))
+                    match &pages {
+                        Some(p) => pick(&crate::embed::page_chars(p)),
+                        None if auto => cache.carried.fonts.clone(),
+                        None => pick(&Chars::new()),
+                    }
                 }
             }
         }
         // Drafts keep only what was in the opened file
         FontEmbedding::Auto if opts.draft && !opts.reflow_only => cache.carried.fonts.clone(),
         FontEmbedding::Auto => Vec::new(),
-        _ => or_else_panicking(|| crate::embed::build(doc, &book, &cache.carried.fonts), || cache.carried.fonts.clone()),
+        _ => or_else_panicking(|| crate::embed::build(doc, &book, &Chars::new(), &cache.carried.fonts), || cache.carried.fonts.clone()),
     };
     let css = theme_css(doc, &fonts);
     let flow_hash = flow_hash_of(&css, &fonts);
@@ -1067,11 +1078,11 @@ fn font_records(doc: &Document, fonts: &[EmbeddedFont]) -> Vec<EmbeddedRecord> {
 fn read_fonts<R: std::io::Read + std::io::Seek>(r: &mut EpubReader<R>, records: &[EmbeddedRecord]) -> Vec<EmbeddedFont> {
     let mut out = Vec::new();
     for rec in records {
-        let license = rec.license.as_ref().and_then(|p| Some((p.clone(), r.read_file(p).ok()?)));
+        let short = |p: &str| p.rsplit('/').next().unwrap_or(p).to_string();
+        let license = rec.license.as_ref().and_then(|p| Some((short(p), r.read_file(p).ok()?)));
         for (weight, path) in &rec.files {
             if let Ok(data) = r.read_file(path) {
-                let name = path.rsplit('/').next().unwrap_or(path).to_string();
-                out.push(EmbeddedFont { family: rec.family.clone(), weight: *weight, name, data, license: license.clone() });
+                out.push(EmbeddedFont { family: rec.family.clone(), weight: *weight, name: short(path), data, license: license.clone() });
             }
         }
     }
@@ -1079,16 +1090,19 @@ fn read_fonts<R: std::io::Read + std::io::Seek>(r: &mut EpubReader<R>, records: 
 }
 
 fn theme_css(doc: &Document, fonts: &[EmbeddedFont]) -> String {
+    let book = crate::fonts::book();
     let mut faces = String::new();
     for f in fonts {
-        let (name, dir) = (flow::css_family(&f.family), crate::embed::DIR);
-        faces.push_str(&format!(
-            "@font-face {{ font-family: {name}; src: url(\"../../{dir}{}\"); font-weight: {}; font-style: normal; }}\n",
-            f.name, f.weight
-        ));
+        let dir = crate::embed::DIR;
+        // The text carries the name written in the document. That name also points to the included font
+        for name in std::iter::once(f.family.clone()).chain(crate::embed::aliases(doc, &book, &f.family)) {
+            faces.push_str(&format!(
+                "@font-face {{ font-family: {}; src: url(\"../../{dir}{}\"); font-weight: {}; font-style: normal; }}\n",
+                flow::css_family(&name), f.name, f.weight
+            ));
+        }
     }
     // When the "Automatic" font is embedded, write its name first
-    let book = crate::fonts::book();
     let t = crate::typeset::Typeset::of_doc(doc);
     let inside = |f: Option<(std::sync::Arc<crate::fonts::Loaded>, _)>| {
         f.map(|f| f.0.font.family.clone()).filter(|n| fonts.iter().any(|x| x.family == *n))
@@ -1444,12 +1458,131 @@ mod tests {
             let b = pw_model::Block::new(pw_model::BlockId::new(format!("toc{i}")).unwrap(), pw_model::BlockAttrs::new(k), t);
             d.apply_op(&pw_model::Op::InsertBlock { after: d.blocks().last().map(|b| b.id.clone()), block: b }).unwrap();
         }
-        let fonts = crate::embed::build(&d, &book, &[]);
+        let fonts = crate::embed::build(&d, &book, &Chars::new(), &[]);
         assert!(fonts.len() >= 2);
         for f in &fonts {
             let face = pw_page::Face::new(&f.data, 0).unwrap();
             let missing: String = "目次鰯鯖".chars().filter(|c| !face.has_char(*c)).collect();
             assert_eq!(missing, "", "{} {}", f.family, f.weight);
+        }
+    }
+
+    /// The LaTeX of formulas that cannot be typeset and the descriptions of pictures on manuscript paper are
+    /// also in the included fonts.
+    #[cfg(windows)]
+    #[test]
+    fn embedded_fonts_have_the_letters_of_formulas_and_descriptions() {
+        let free = SaveOptions { free_fonts: ["Yu Mincho".to_string(), "Yu Gothic".to_string()].into(), ..SaveOptions::default() };
+        let (bad, alt) = ("\\begin{鱈}", "鰤の絵");
+        for (embedding, mode) in [(FontEmbedding::Auto, Mode::Genko), (FontEmbedding::Chosen, Mode::Genko), (FontEmbedding::Auto, Mode::Yokogaki), (FontEmbedding::Chosen, Mode::Yokogaki)] {
+            let mut d = doc();
+            d.mode = mode;
+            d.fonts = BaseFonts { body: Some("Yu Mincho".into()), heading: Some("Yu Gothic".into()), math: None };
+            d.embedding = embedding;
+            d.embed_fonts = vec!["Yu Mincho".into(), "Yu Gothic".into()];
+            let id = d.blocks().iter().find(|b| matches!(b.kind(), BlockKind::Paragraph)).unwrap().id.clone();
+            let math = pw_model::Mark::new(pw_model::MarkKind::Math { latex: bad.into(), display: false }, 0..1);
+            d.apply_op(&pw_model::Op::InsertText { block: id, at: 0, text: pw_model::OBJECT.to_string(), marks: [math].into_iter().collect() }).unwrap();
+            let mut p = pw_model::Picture::new(images::image_data("a.png", None, Vec::new()), 50);
+            p.alt = alt.into();
+            let b = pw_model::Block::new(pw_model::BlockId::new("pic").unwrap(), pw_model::BlockAttrs::picture(p), "");
+            d.apply_op(&pw_model::Op::InsertBlock { after: d.blocks().last().map(|b| b.id.clone()), block: b }).unwrap();
+            let bytes = save(&mut d, &free).unwrap();
+            // Open again, add characters, and once more
+            let mut l = load(&bytes).unwrap();
+            // Nothing is missing even when it is replaced with the one on this PC (even if the included one
+            // lacks characters)
+            l.layout.carried.fonts.iter_mut().for_each(|f| f.data = vec![0, 1, 0, 0]);
+            let again = save_with(&mut l.doc, &free, &mut l.layout).unwrap();
+            for b in [&bytes, &again] {
+                let fonts = load(b).unwrap().layout.carried.fonts;
+                let f = fonts.iter().find(|f| f.family == "Yu Mincho" && f.weight == 400).unwrap();
+                let face = pw_page::Face::new(&f.data, 0).unwrap();
+                let want = if mode == Mode::Genko { "鱈鰤" } else { "鱈" };
+                assert!(want.chars().all(|c| face.has_char(c)), "{embedding:?} {mode:?}");
+            }
+        }
+    }
+
+    /// If a font used as a substitute can be included later, it goes in even when saving without changing the
+    /// text.
+    #[cfg(windows)]
+    #[test]
+    fn substitutes_go_in_once_they_may() {
+        let book = crate::fonts::book();
+        let mut d = doc();
+        let last = d.blocks().last().map(|b| b.id.clone());
+        let b = pw_model::Block::new(pw_model::BlockId::new("ko").unwrap(), pw_model::BlockAttrs::new(BlockKind::Paragraph), "한글");
+        d.apply_op(&pw_model::Op::InsertBlock { after: last, block: b }).unwrap();
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let t = crate::typeset::Typeset::of_doc(&d);
+        let Some(korean) = book.fallback(t, '한').filter(|n| book.get(n, 400).is_some_and(|l| crate::embed::may_embed(&l).epub)) else { return };
+        let inside = |b: &[u8]| load(b).unwrap().layout.carried.fonts.iter().any(|f| f.family == korean && pw_page::Face::new(&f.data, 0).unwrap().has_char('한'));
+        assert!(!inside(&bytes));
+        let opts = SaveOptions { free_fonts: [korean.clone()].into(), ..SaveOptions::default() };
+        let mut l = load(&bytes).unwrap();
+        assert!(inside(&save_with(&mut l.doc, &opts, &mut l.layout).unwrap()));
+        // With "Choose", too, a font used as a substitute goes in if it is chosen
+        let mut l = load(&bytes).unwrap();
+        l.doc.embedding = FontEmbedding::Chosen;
+        l.doc.embed_fonts = vec![korean.clone()];
+        let chosen = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert!(inside(&chosen));
+        // It remains after opening again
+        let mut l = load(&chosen).unwrap();
+        assert!(inside(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap()));
+    }
+
+    /// Even when written with a Japanese name such as "游明朝", it goes in as the same font, and both versions
+    /// point to it.
+    #[cfg(windows)]
+    #[test]
+    fn fonts_named_in_japanese_go_in() {
+        let book = crate::fonts::book();
+        if book.get("游明朝", 400).is_none() {
+            return;
+        }
+        let css = |b: &[u8], f: &str| String::from_utf8(EpubReader::new(Cursor::new(b)).unwrap().read_file(f).unwrap()).unwrap();
+        for embedding in [FontEmbedding::Chosen, FontEmbedding::Auto] {
+            let mut d = doc();
+            d.fonts.body = Some("游明朝".into());
+            d.embedding = embedding;
+            d.embed_fonts = vec!["Yu Mincho".into()];
+            let opts = SaveOptions { free_fonts: ["Yu Mincho".to_string()].into(), ..SaveOptions::default() };
+            let mut cache = LayoutCache::default();
+            let bytes = save_with(&mut d, &opts, &mut cache).unwrap();
+            let l = load(&bytes).unwrap();
+            assert!(l.layout.carried.fonts.iter().any(|f| f.family == "Yu Mincho"), "{embedding:?}");
+            assert!(!cache.left_out().iter().any(|n| n == "Yu Mincho" || n == "游明朝"));
+            assert_eq!(l.doc.fonts.body.as_deref(), Some("游明朝"), "文書の名前は変えない");
+            assert!(css(&bytes, "flow/css/theme.css").contains("@font-face { font-family: '游明朝'; src: url(\"../../shared/fonts/"), "{}", css(&bytes, "flow/css/theme.css"));
+            assert!(css(&bytes, "layout/css/page.css").contains("url('../../shared/fonts/"));
+            // What an earlier version included under the Japanese name also remains (even if it is not marked
+            // as redistributable on this PC)
+            let mut l = load(&bytes).unwrap();
+            l.layout.carried.fonts.iter_mut().for_each(|f| f.family = "游明朝".into());
+            let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+            assert!(load(&again).unwrap().layout.carried.fonts.iter().any(|f| f.family == "Yu Mincho"), "{embedding:?}");
+        }
+    }
+
+    /// The location of the license text is also right in autosaved drafts.
+    #[test]
+    fn licenses_stay_in_place_in_drafts() {
+        let family = "Lenpitsu No Such Font";
+        let mut d = doc();
+        d.fonts.body = Some(family.into());
+        d.embedding = FontEmbedding::Chosen;
+        d.embed_fonts = vec![family.into()];
+        let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: Some(("old.txt".into(), b"OFL".to_vec())) };
+        let mut cache = LayoutCache { carried: Carried { fonts: vec![font], auto: false }, ..LayoutCache::default() };
+        let bytes = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
+        for embedding in [FontEmbedding::Chosen, FontEmbedding::Auto] {
+            let mut l = load(&bytes).unwrap();
+            l.doc.embedding = embedding;
+            let draft = save_with(&mut l.doc, &SaveOptions { draft: true, ..SaveOptions::default() }, &mut l.layout.for_draft()).unwrap();
+            let names = EpubReader::new(Cursor::new(draft)).unwrap().file_names();
+            assert!(names.iter().any(|n| n.ends_with(".txt")) && !names.iter().any(|n| n.contains("fonts/shared")), "{names:?}");
         }
     }
 

@@ -298,6 +298,20 @@ fn a_file_changed_elsewhere_is_not_overwritten_silently() {
     assert!(!asked(&h) && file.is_file());
 }
 
+/// When saving with only the reflowable version, clearing the check box includes no fonts. If it is left
+/// checked, nothing changes.
+#[test]
+fn the_check_also_counts_for_reflow_only() {
+    use pw_model::FontEmbedding::{Auto, Chosen, Never};
+    let mut a = App::new(pw_model::Document::new(), None);
+    a.set_autosave_root(None);
+    for (was, on, now) in [(Chosen, false, Never), (Chosen, true, Chosen), (Auto, false, Never), (Auto, true, Auto), (Never, false, Never), (Never, true, Never)] {
+        a.session_and_ai().0.doc_for_ops().embedding = was;
+        a.take_font_check(true, on);
+        assert_eq!(a.session().doc().embedding, now, "{was:?} {on}");
+    }
+}
+
 /// The check box of "Save as" becomes the setting of the document and stays. What the user chose does not
 /// change if it is left checked.
 #[test]

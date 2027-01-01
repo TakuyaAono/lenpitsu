@@ -1336,6 +1336,27 @@ mod tests {
     }
 
     #[cfg(windows)]
+    /// A heading row taller than the page is also cut where it fits on the page, and continues.
+    #[test]
+    fn tall_headers_run_over_pages() {
+        for n in [150, 400, 1500] {
+            let mut m = Document::with_id_gen(IdGen::fixed(1));
+            let rows = vec![vec!["長い見出し。".repeat(n), "数".into()], vec!["本文。".into(), "7".into()], vec!["終わり。".into(), "8".into()]];
+            let blocks = pw_model::table_blocks(&mut m, 1, &rows, 2, true);
+            let d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+            let p = layout(&d, "T").unwrap();
+            let bottom = p.pages[0].height - page_spec(d.page_setup(), BodyText::default()).margin_bottom;
+            let mut all = String::new();
+            for r in p.pages.iter().flat_map(|p| &p.items).filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None }) {
+                let text: String = r.glyphs.iter().map(|g| g.text.as_str()).collect();
+                // Nothing but the page number appears in the bottom margin
+                assert!(r.baseline < bottom + 0.1 || text.trim().parse::<u32>().is_ok(), "{n}: {text} {} > {bottom}", r.baseline);
+                all.push_str(&text);
+            }
+            assert!(all.matches("長い見出し。").count() >= n && all.contains("本文。") && all.contains("終わり。"), "{n}");
+        }
+    }
+
     #[test]
     fn tables_run_over_pages() {
         let mut m = Document::with_id_gen(IdGen::fixed(1));

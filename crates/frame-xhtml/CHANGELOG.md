@@ -7,6 +7,7 @@ Tags are `frame-xhtml-v<version>`.
 
 ### Added
 - `Text::line`: the line within a paragraph. When known, a paragraph becomes one element and the text inside each line flows continuously
+- Combining characters (voiced marks, accents, variation selectors) go into the same element as the character they belong to
 - `FontRef::synthetic_bold`: lets the viewer embolden a font that has no bold face. Synthetic italics are also allowed, only for the text that asks for them
 - `Item::Link`: lays the area of a link over the text
 - Writes a page of positioned text, shapes and images as fixed-layout XHTML (text stays text)

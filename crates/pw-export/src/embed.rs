@@ -86,6 +86,10 @@ fn used_chars(doc: &Document, book: &FontBook) -> Chars {
     add(&base, &mut doc.toc_title().chars());
     for b in doc.blocks() {
         add(&base, &mut b.text().chars());
+        // On manuscript paper, the description is written in place of a picture
+        if let Some(p) = b.picture() {
+            add(&base, &mut p.alt.chars());
+        }
         for m in b.marks().iter() {
             match &m.kind {
                 MarkKind::Font(f) => {
@@ -93,6 +97,9 @@ fn used_chars(doc: &Document, book: &FontBook) -> Chars {
                     add(&[canonical(book, f)], &mut text.chars());
                 }
                 MarkKind::Ruby { text, .. } | MarkKind::Footnote(text) => add(&base, &mut text.chars()),
+                // Formulas on manuscript paper, and formulas that cannot be typeset, appear as the characters
+                // that were written
+                MarkKind::Math { latex, .. } => add(&base, &mut latex.chars()),
                 _ => {}
             }
         }
@@ -110,6 +117,31 @@ pub(crate) fn missing(doc: &Document, book: &FontBook) -> Vec<String> {
 
 fn canonical(book: &FontBook, name: &str) -> String {
     book.get(name, 400).map_or_else(|| name.to_string(), |l| l.font.family.clone())
+}
+
+/// Other names that the document uses for `family` (such as "メイリオ" for "Meiryo").
+pub(crate) fn aliases(doc: &Document, book: &FontBook, family: &str) -> Vec<String> {
+    let base = [&doc.fonts.body, &doc.fonts.heading, &doc.fonts.math].into_iter().flatten();
+    let marks = doc.blocks().iter().flat_map(|b| b.marks().iter()).filter_map(|m| if let MarkKind::Font(f) = &m.kind { Some(f) } else { None });
+    let names: BTreeSet<&String> = base.chain(marks).collect();
+    names.into_iter().filter(|n| *n != family && canonical(book, n) == family).cloned().collect()
+}
+
+/// Brings the fonts in the opened file in line with how they are named now (earlier versions included them
+/// under the Japanese names written in the document).
+fn renamed(carried: &[EmbeddedFont], book: &FontBook) -> Vec<EmbeddedFont> {
+    carried.iter().map(|f| EmbeddedFont { family: canonical(book, &f.family), ..f.clone() }).collect()
+}
+
+/// Whether there are fonts that appear on the pages but whose characters are not known (the record in an
+/// opened file has only names), and that could be included but are not.
+pub(crate) fn needs_pages(doc: &Document, book: &FontBook, page: &Chars, fonts: &[EmbeddedFont], free: &BTreeSet<String>) -> bool {
+    let wanted = |n: &String| match doc.embedding {
+        FontEmbedding::Auto => may_share(book, n, free),
+        FontEmbedding::Chosen => doc.embed_fonts.iter().any(|x| canonical(book, x) == *n) && book.get(n, 400).is_some_and(|l| may_embed(&l).epub),
+        FontEmbedding::Never => false,
+    };
+    page.iter().any(|(n, c)| c.is_empty() && !fonts.iter().any(|f| f.family == *n) && wanted(n))
 }
 
 /// The characters for each font.
@@ -164,6 +196,7 @@ fn may_share(book: &FontBook, family: &str, free: &BTreeSet<String>) -> bool {
 
 /// What "Redistributable fonts" includes. `page` holds the fonts and characters that appear on the pages.
 pub(crate) fn build_auto(doc: &Document, book: &FontBook, page: &Chars, carried: &Carried, free: &BTreeSet<String>) -> Vec<EmbeddedFont> {
+    let carried = &Carried { fonts: renamed(&carried.fonts, book), auto: carried.auto };
     let mut used = used_chars(doc, book);
     let mut names: BTreeSet<String> = page.keys().filter(|n| may_share(book, n, free)).cloned().collect();
     // What was in the opened file stays even if the font on this PC cannot be included
@@ -206,13 +239,19 @@ pub(crate) fn doc_chars(doc: &Document, book: &FontBook) -> Chars {
     out
 }
 
-/// Makes the files of the fonts chosen in the document. For those not on this PC, uses what was in the opened
-/// file (`carried`) as it is. Fonts that must not be embedded are left out even if chosen.
-pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -> Vec<EmbeddedFont> {
+/// Makes the files of the fonts chosen in the document. For those not on this PC, what was in the opened file
+/// (`carried`) is used as it is. Fonts that must not be included are left out even if they are chosen. `page`
+/// holds the fonts and characters that appear on the pages (the characters of substitute fonts are known only
+/// from here).
+pub(crate) fn build(doc: &Document, book: &FontBook, page: &Chars, carried: &[EmbeddedFont]) -> Vec<EmbeddedFont> {
     if doc.embedding != FontEmbedding::Chosen || doc.embed_fonts.is_empty() {
         return Vec::new();
     }
-    let used = used_chars(doc, book);
+    let carried = &renamed(carried, book);
+    let mut used = used_chars(doc, book);
+    for (n, chars) in page {
+        used.entry(n.clone()).or_default().extend(chars);
+    }
     let mut names: BTreeSet<String> = doc.embed_fonts.iter().map(|n| canonical(book, n)).collect();
     // The alphanumeric font paired with "Automatic" is not listed, but embedded together
     let t = Typeset::of_doc(doc);

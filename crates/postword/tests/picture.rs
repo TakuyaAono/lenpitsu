@@ -113,6 +113,24 @@ fn several_files_go_in_name_order_and_undo_at_once() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// Even with a picture taller than one step of paging, PageDown goes to the next paragraph and PageUp to the
+/// picture. They do not jump to the end or the start of the document.
+#[test]
+fn pages_past_a_tall_picture() {
+    let (dir, paths) = files("tall", &[("a.png", png(400, 1600))]);
+    let mut h = harness(doc(&["頭", "前", "後", "中", "終わり"]));
+    caret(&mut h, 1, 1);
+    insert(&mut h, &paths);
+    let at = |h: &Harness<'_, App>| h.state().session().doc().index_of(&h.state().canvas().selection().focus.block).unwrap();
+    for (from, k, want) in [(2, Key::PageDown, 3), (3, Key::PageUp, 2)] {
+        caret(&mut h, from, 0);
+        assert!(rect(&h, 2).height() > 600.0, "{:?}", rect(&h, 2));
+        key(&mut h, k);
+        assert_eq!(at(&h), want, "{k:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn keys_around_a_picture() {
     let (dir, paths) = files("keys", &[("a.png", png(400, 200))]);
