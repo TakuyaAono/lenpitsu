@@ -296,9 +296,7 @@ impl LayoutCache {
         if new.fonts.is_empty() {
             return;
         }
-        let old = std::mem::take(&mut self.carried.fonts);
-        let more: Vec<_> = old.into_iter().filter(|f| !new.fonts.iter().any(|n| n.family == f.family)).collect();
-        new.fonts.extend(more);
+        new.add_missing(std::mem::take(&mut self.carried), &crate::fonts::book());
         self.carried = new;
     }
 
@@ -676,13 +674,13 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             && !b.missing.iter().any(|n| book.get(n, 400).is_some())
     };
     // For old files without a record, what the settings of the document tell
-    let page_fonts_of = |b: &BuiltLayout| b.page_fonts.clone().unwrap_or_else(|| crate::embed::doc_chars(doc, &book));
+    let page_fonts_of = |b: &BuiltLayout| b.page_fonts.as_ref().map_or_else(|| crate::embed::doc_chars(doc, &book), |p| crate::embed::renamed_chars(p, &book));
     let fonts = match doc.embedding {
         FontEmbedding::Auto | FontEmbedding::Chosen if with_layout => {
             let auto = doc.embedding == FontEmbedding::Auto;
             let pick = |page: &Chars| {
                 let make = || if auto { crate::embed::build_auto(doc, &book, page, &cache.carried, &opts.free_fonts) } else { crate::embed::build(doc, &book, page, &cache.carried.fonts) };
-                or_else_panicking(make, || cache.carried.fonts.clone())
+                or_else_panicking(make, || if auto { cache.carried.kept(&book) } else { cache.carried.fonts.clone() })
             };
             let known = cache.built.as_ref().filter(same_engine).filter(|b| b.content_hash.is_empty() || b.content_hash == content_hash).and_then(|b| {
                 let page = page_fonts_of(b);
@@ -696,14 +694,14 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
                     pages = lay(cache);
                     match &pages {
                         Some(p) => pick(&crate::embed::page_chars(p)),
-                        None if auto => cache.carried.fonts.clone(),
+                        None if auto => cache.carried.kept(&book),
                         None => pick(&Chars::new()),
                     }
                 }
             }
         }
         // Drafts keep only what was in the opened file
-        FontEmbedding::Auto if opts.draft && !opts.reflow_only => cache.carried.fonts.clone(),
+        FontEmbedding::Auto if opts.draft && !opts.reflow_only => cache.carried.kept(&book),
         FontEmbedding::Auto => Vec::new(),
         _ => or_else_panicking(|| crate::embed::build(doc, &book, &Chars::new(), &cache.carried.fonts), || cache.carried.fonts.clone()),
     };
@@ -926,7 +924,8 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         _ if fonts.is_empty() => FontEmbedding::Auto,
         _ => FontEmbedding::Chosen,
     };
-    layout.carried = Carried { fonts: read_fonts(&mut r, &fonts), auto: embedding == FontEmbedding::Auto };
+    let auto = if embedding == FontEmbedding::Auto { fonts.iter().map(|f| f.family.clone()).collect() } else { Default::default() };
+    layout.carried = Carried { fonts: read_fonts(&mut r, &fonts), auto };
     let mut doc = Document::from_blocks(blocks, ids).map_err(|e| e.to_string())?;
     doc.meta.title = pkg.title.clone();
     if manifest.is_none() && toc_changes(&mut r, &root.full_path, &pkg, &doc) {
@@ -1559,6 +1558,128 @@ mod tests {
         // It remains after opening again
         let mut l = load(&chosen).unwrap();
         assert!(inside(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap()));
+        // Also included when saving without laying out pages (only the reflowable version, or autosave),
+        // whether or not it was included before
+        for from in [&bytes, &chosen] {
+            for (draft, reflow_only) in [(true, false), (false, true)] {
+                let mut l = load(from).unwrap();
+                l.doc.embedding = FontEmbedding::Chosen;
+                l.doc.embed_fonts = vec![korean.clone()];
+                let opts = SaveOptions { draft, reflow_only, ..SaveOptions::default() };
+                assert!(inside(&save_with(&mut l.doc, &opts, &mut l.layout).unwrap()), "{draft} {reflow_only}");
+            }
+        }
+    }
+
+    /// When going back to a version, fonts the user chose to include do not go in as "redistributable". The
+    /// same font is not kept under two names.
+    #[cfg(windows)]
+    #[test]
+    fn fonts_of_a_version_keep_how_they_came_in() {
+        let book = crate::fonts::book();
+        if book.get("游明朝", 400).is_none() {
+            return;
+        }
+        let font = |family: &str, w: u16| {
+            let l = book.get("游明朝", w).unwrap();
+            EmbeddedFont { family: family.into(), weight: l.font.weight, name: format!("old-{w}.ttf"), data: l.data.to_vec(), license: None }
+        };
+        let other = "Lenpitsu No Such Font";
+        let carried = |names: &[&str], auto: bool| LayoutCache {
+            carried: Carried { fonts: names.iter().flat_map(|n| [font(n, 400), font(n, 700)]).collect(), auto: names.iter().filter(|_| auto).map(|n| n.to_string()).collect() },
+            ..LayoutCache::default()
+        };
+        let families = |b: &[u8]| -> Vec<String> { load(b).unwrap().layout.carried_fonts() };
+        for (now, version, kept) in [(false, true, false), (true, false, true), (true, true, true)] {
+            for draft in [false, true] {
+                let mut d = doc();
+                d.fonts.body = Some("游明朝".into());
+                d.embedding = FontEmbedding::Auto;
+                let mut c = carried(&["Yu Mincho"], now);
+                c.take_fonts(carried(&[other], version));
+                let b = save_with(&mut d, &SaveOptions { draft, ..SaveOptions::default() }, &mut c).unwrap();
+                assert_eq!(families(&b).contains(&"Yu Mincho".to_string()), kept, "{now} {version} {draft}");
+            }
+        }
+        for names in [["游明朝", "Yu Mincho"], ["Yu Mincho", "游明朝"]] {
+            let mut d = doc();
+            d.fonts.body = Some("游明朝".into());
+            d.embedding = FontEmbedding::Chosen;
+            d.embed_fonts = vec!["游明朝".into()];
+            let mut c = carried(&names[..1], false);
+            c.take_fonts(carried(&names[1..], false));
+            assert_eq!(c.carried_fonts(), [names[1], names[1]]);
+            // A document in which an earlier version included both
+            for mut c in [c, carried(&names, false)] {
+                let b = save_with(&mut d, &SaveOptions::default(), &mut c).unwrap();
+                let fonts: Vec<(String, u16)> = load(&b).unwrap().layout.carried.fonts.into_iter().map(|f| (f.family, f.weight)).collect();
+                let mut once = fonts.clone();
+                once.dedup();
+                assert!(once == fonts && fonts.iter().any(|f| f.0 == "Yu Mincho"), "{fonts:?}");
+                for p in ["flow/package.xml", "layout/package.opf"] {
+                    let mut r = EpubReader::new(Cursor::new(&b)).unwrap();
+                    let Ok(x) = r.read_file(p) else { continue };
+                    let x = String::from_utf8(x).unwrap();
+                    let mut hrefs: Vec<&str> = x.split("href=\"").skip(1).map(|s| s.split('"').next().unwrap()).filter(|h| h.contains("shared/fonts/")).collect();
+                    let n = hrefs.len();
+                    hrefs.sort_unstable();
+                    hrefs.dedup();
+                    assert_eq!(hrefs.len(), n, "{x}");
+                }
+            }
+        }
+    }
+
+    /// Fonts that an earlier version recorded under Japanese names also go in once they can be included.
+    #[cfg(windows)]
+    #[test]
+    fn old_records_in_japanese_are_the_same_font() {
+        if crate::fonts::book().get("游明朝", 400).is_none() {
+            return;
+        }
+        let mut d = doc();
+        d.fonts.body = Some("游明朝".into());
+        d.embedding = FontEmbedding::Auto;
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        assert!(!load(&bytes).unwrap().layout.carried_fonts().contains(&"Yu Mincho".into()));
+        let old = rewrite(&bytes, |n, s| {
+            Some(if n == MANIFEST {
+                let mut v: serde_json::Value = serde_json::from_str(&s).unwrap();
+                let names: Vec<String> = v["page_fonts"].as_array().unwrap().iter().map(|f| f.as_str().unwrap().replace("Yu Mincho", "游明朝")).collect();
+                assert!(names.iter().any(|n| n == "游明朝"));
+                v["page_fonts"] = serde_json::json!(names);
+                v.to_string()
+            } else {
+                s
+            })
+        });
+        let opts = SaveOptions { free_fonts: ["Yu Mincho".to_string()].into(), ..SaveOptions::default() };
+        for from in [bytes, old] {
+            let mut l = load(&from).unwrap();
+            let b = save_with(&mut l.doc, &opts, &mut l.layout).unwrap();
+            assert!(load(&b).unwrap().layout.carried_fonts().contains(&"Yu Mincho".into()));
+        }
+    }
+
+    /// A broken variable font whose smallest weight is larger than its largest does not cause a crash.
+    #[cfg(windows)]
+    #[test]
+    fn upside_down_weights_are_refused() {
+        let book = crate::fonts::book();
+        let Some(l) = ["Noto Serif JP", "Bahnschrift"].iter().find_map(|n| book.get(n, 400)) else { return };
+        let mut data = std::fs::read(&l.font.path).unwrap();
+        if !data.starts_with(&[0, 1, 0, 0]) || !pw_page::variable::is_variable(&data, 0) {
+            return;
+        }
+        let u32_at = |d: &[u8], i: usize| u32::from_be_bytes(d[i..i + 4].try_into().unwrap()) as usize;
+        let entry = (0..).map(|i| 12 + 16 * i).find(|i| &data[*i..*i + 4] == b"fvar").unwrap();
+        let axis = u32_at(&data, entry + 8) + 16;
+        assert_eq!(&data[axis..axis + 4], b"wght");
+        assert!(pw_page::variable::instance(&data, 0, 400).is_some());
+        let (min, max) = (data[axis + 4..axis + 8].to_vec(), data[axis + 12..axis + 16].to_vec());
+        data[axis + 4..axis + 8].copy_from_slice(&max);
+        data[axis + 12..axis + 16].copy_from_slice(&min);
+        assert!(pw_page::variable::instance(&data, 0, 400).is_none());
     }
 
     /// Even when written with a Japanese name such as "游明朝", it goes in as the same font, and both versions
@@ -1603,7 +1724,7 @@ mod tests {
         d.embedding = FontEmbedding::Chosen;
         d.embed_fonts = vec![family.into()];
         let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: Some(("old.txt".into(), b"OFL".to_vec())) };
-        let mut cache = LayoutCache { carried: Carried { fonts: vec![font], auto: false }, ..LayoutCache::default() };
+        let mut cache = LayoutCache { carried: Carried { fonts: vec![font], ..Carried::default() }, ..LayoutCache::default() };
         let bytes = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
         for embedding in [FontEmbedding::Chosen, FontEmbedding::Auto] {
             let mut l = load(&bytes).unwrap();
@@ -1625,7 +1746,7 @@ mod tests {
         d.embedding = FontEmbedding::Chosen;
         d.embed_fonts = vec![family.into()];
         let font = EmbeddedFont { family: family.into(), weight: 400, name: "old-400.ttf".into(), data: vec![0, 1, 0, 0, 7, 7], license: Some(("old.txt".into(), b"OFL".to_vec())) };
-        let mut cache = LayoutCache { carried: Carried { fonts: vec![font.clone()], auto: false }, ..LayoutCache::default() };
+        let mut cache = LayoutCache { carried: Carried { fonts: vec![font.clone()], ..Carried::default() }, ..LayoutCache::default() };
         let both = save_with(&mut d, &SaveOptions::default(), &mut cache).unwrap();
         // License texts were put in by Lenpitsu too
         assert_eq!(load(&both).unwrap().notes.package, []);

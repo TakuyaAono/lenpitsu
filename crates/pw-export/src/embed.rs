@@ -128,9 +128,22 @@ pub(crate) fn aliases(doc: &Document, book: &FontBook, family: &str) -> Vec<Stri
 }
 
 /// Brings the fonts in the opened file in line with how they are named now (earlier versions included them
-/// under the Japanese names written in the document).
+/// under the Japanese names written in the document). If two names point to the same font, only the first one
+/// stays (so that two files with the same name are not written).
 fn renamed(carried: &[EmbeddedFont], book: &FontBook) -> Vec<EmbeddedFont> {
-    carried.iter().map(|f| EmbeddedFont { family: canonical(book, &f.family), ..f.clone() }).collect()
+    let mut first: BTreeMap<String, &String> = BTreeMap::new();
+    let named = carried.iter().map(|f| (canonical(book, &f.family), f));
+    named.filter(|(n, f)| **first.entry(n.clone()).or_insert(&f.family) == f.family).map(|(family, f)| EmbeddedFont { family, ..f.clone() }).collect()
+}
+
+/// The names of the fonts that appear on the pages, in the record of the opened file, are brought in line in
+/// the same way.
+pub(crate) fn renamed_chars(page: &Chars, book: &FontBook) -> Chars {
+    let mut out = Chars::new();
+    for (n, chars) in page {
+        out.entry(canonical(book, n)).or_default().extend(chars);
+    }
+    out
 }
 
 /// Whether there are fonts that appear on the pages but whose characters are not known (the record in an
@@ -151,13 +164,40 @@ pub(crate) type Chars = BTreeMap<String, BTreeSet<char>>;
 #[derive(Clone, Debug, Default)]
 pub(crate) struct Carried {
     pub fonts: Vec<EmbeddedFont>,
-    /// Included by "Redistributable fonts".
-    pub auto: bool,
+    /// Of these, the ones included by "Redistributable fonts".
+    pub auto: BTreeSet<String>,
 }
 
 impl Carried {
     fn has(&self, family: &str) -> bool {
         self.fonts.iter().any(|c| c.family == family)
+    }
+
+    fn renamed(&self, book: &FontBook) -> Self {
+        Self { fonts: renamed(&self.fonts, book), auto: self.auto.iter().map(|n| canonical(book, n)).collect() }
+    }
+
+    /// Whether the font may stay under "Redistributable fonts" even if it is not known whether the one on
+    /// this PC may be included. Fonts the user chose to include stay only when they are not on this PC.
+    fn keeps(&self, family: &str, book: &FontBook) -> bool {
+        self.auto.contains(family) || book.get(family, 400).is_none()
+    }
+
+    /// The ones that may stay as they are under "Redistributable fonts".
+    pub fn kept(&self, book: &FontBook) -> Vec<EmbeddedFont> {
+        let c = self.renamed(book);
+        c.fonts.iter().filter(|f| c.keeps(&f.family, book)).cloned().collect()
+    }
+
+    /// Adds the fonts in `old` that are not here.
+    pub fn add_missing(&mut self, old: Self, book: &FontBook) {
+        let here: BTreeSet<String> = self.fonts.iter().map(|f| canonical(book, &f.family)).collect();
+        for f in old.fonts.into_iter().filter(|f| !here.contains(&canonical(book, &f.family))) {
+            if old.auto.contains(&f.family) {
+                self.auto.insert(f.family.clone());
+            }
+            self.fonts.push(f);
+        }
     }
 }
 
@@ -196,11 +236,11 @@ fn may_share(book: &FontBook, family: &str, free: &BTreeSet<String>) -> bool {
 
 /// What "Redistributable fonts" includes. `page` holds the fonts and characters that appear on the pages.
 pub(crate) fn build_auto(doc: &Document, book: &FontBook, page: &Chars, carried: &Carried, free: &BTreeSet<String>) -> Vec<EmbeddedFont> {
-    let carried = &Carried { fonts: renamed(&carried.fonts, book), auto: carried.auto };
+    let carried = &carried.renamed(book);
     let mut used = used_chars(doc, book);
     let mut names: BTreeSet<String> = page.keys().filter(|n| may_share(book, n, free)).cloned().collect();
     // What was in the opened file stays even if the font on this PC cannot be included
-    let kept = |n: &&String| carried.has(n) && !names.contains(*n) && (carried.auto || book.get(n, 400).is_none());
+    let kept = |n: &&String| carried.has(n) && !names.contains(*n) && carried.keeps(n, book);
     let kept: BTreeSet<String> = used.keys().chain(page.keys()).filter(kept).cloned().collect();
     names.extend(kept.iter().cloned());
     for (n, chars) in page {
@@ -264,7 +304,22 @@ pub(crate) fn build(doc: &Document, book: &FontBook, page: &Chars, carried: &[Em
     // be lost)
     let has_math = doc.blocks().iter().any(|b| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Math { .. })));
     let math = book.math(&doc.fonts).filter(|_| has_math).map(|m| m.font.family.clone());
-    make(&names, &used, math.as_ref(), book, carried, &BTreeSet::new())
+    // When saving without laying out pages, the characters of substitute fonts are not known. Include the
+    // characters that no other font has
+    let mut kept = BTreeSet::new();
+    if page.is_empty() {
+        let faces: Vec<Arc<Loaded>> = used.keys().filter_map(|n| book.get(n, 400)).collect();
+        let faces: Vec<_> = faces.iter().filter_map(|l| pw_page::Face::new(&l.data, l.font.index)).collect();
+        let all: BTreeSet<char> = used.values().flatten().copied().collect();
+        let lacking: BTreeSet<char> = all.into_iter().filter(|c| !faces.iter().any(|f| f.has_char(*c))).collect();
+        for n in names.iter().filter(|n| !used.contains_key(*n) && math.as_ref() != Some(n)).cloned().collect::<Vec<_>>() {
+            if lacking.is_empty() && carried.iter().any(|c| c.family == n) {
+                kept.insert(n.clone());
+            }
+            used.insert(n, lacking.clone());
+        }
+    }
+    make(&names, &used, math.as_ref(), book, carried, &kept)
 }
 
 /// Whether what was in the opened file (`carried`) has the same weight as the one on this PC (`here`) and has

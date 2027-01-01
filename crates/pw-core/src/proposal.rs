@@ -816,25 +816,34 @@ impl ProposalQueue {
         self.plan(doc, id, which).map(|(tx, done, _)| (tx, done))
     }
 
-    /// Among what changes approved earlier added after `target`, the last block that comes before the `i`-th
-    /// change of proposal `id`. What was already in the document when the AI that made the proposal read it
-    /// does not count (the AI chose the place knowing it).
-    fn added_before(&self, doc: &Document, id: &str, i: usize, target: &BlockId) -> Option<BlockId> {
+    /// Among what changes approved earlier (including `made` in the same transaction) added after `target`,
+    /// the last block that comes before the `i`-th change of proposal `id`. What was already in the document
+    /// when the AI that made the proposal read it does not count (the AI chose the place knowing it).
+    fn added_before(&self, doc: &Document, id: &str, i: usize, target: &BlockId, made: &[(usize, BlockId)]) -> Option<BlockId> {
         let at = self.items.iter().position(|p| p.id == id)?;
         let base = self.items[at].base_rev;
-        let from = doc.index_of(target)?;
-        // Paragraphs added by a replacement with several lines continue the target itself. They always come
-        // before additions
-        let rank = |p: usize, e: usize, x: &ProposedEdit| (x.edit.kind == EditKind::InsertAfter).then_some((p, e));
-        self.items[..=at]
-            .iter()
-            .enumerate()
-            .flat_map(|(p, x)| x.edits.iter().enumerate().map(move |(e, x)| (p, e, x)))
-            .chain(self.items[at + 1..].iter().flat_map(|x| x.edits.iter().filter(|e| e.edit.kind == EditKind::Replace).map(|e| (usize::MAX, 0, e))))
-            .filter(|(p, e, x)| x.state == EditState::Accepted && x.edit.target.as_ref() == Some(target) && rank(*p, *e, x).is_none_or(|r| r < (at, i)))
-            .filter_map(|(p, e, x)| x.added.as_ref().filter(|a| a.1 > base && doc.index_of(&a.0).is_some_and(|n| n > from)).map(|a| (rank(p, e, x), &a.0)))
-            .max_by_key(|a| a.0)
-            .map(|a| a.1.clone())
+        // What is added after a cell goes after the table, so the place is the same whichever cell of the
+        // table is pointed to
+        let at_target = doc.index_of(target)?;
+        let table = table_range(doc.blocks(), at_target);
+        let from = table.as_ref().map_or(at_target, |r| r.end - 1);
+        let same = |t: &BlockId| t == target || table.as_ref().is_some_and(|r| doc.index_of(t).is_some_and(|n| r.contains(&n)));
+        let all = self.items.iter().enumerate().flat_map(|(p, x)| x.edits.iter().enumerate().map(move |(e, x)| (p, e, x)));
+        all.filter_map(|(p, e, x)| {
+            // Paragraphs added by a replacement with several lines continue the target itself. They always
+            // come before additions
+            let rank = (x.edit.kind == EditKind::InsertAfter).then_some((p, e));
+            if rank.is_some_and(|r| r >= (at, i)) || !x.edit.target.as_ref().is_some_and(same) {
+                return None;
+            }
+            let last = match made.iter().find(|m| p == at && m.0 == e) {
+                Some(m) => &m.1,
+                None => &x.added.as_ref().filter(|a| x.state == EditState::Accepted && a.1 > base)?.0,
+            };
+            doc.index_of(last).filter(|n| *n > from).map(|_| (rank, last))
+        })
+        .max_by_key(|a| a.0)
+        .map(|a| a.1.clone())
     }
 
     /// The transaction of the changes to approve, the numbers of the changes, and the last block of each
@@ -855,17 +864,11 @@ impl ProposalQueue {
         // Build the next Ops while applying the changes one by one to a copy (since an earlier change alters
         // the neighboring blocks)
         let mut scratch = doc.clone();
-        let mut tails = Tails::new();
         let mut added = Vec::new();
         for &i in &done {
             let e = &p.edits[i].edit;
-            if let (EditKind::InsertAfter, Some(t)) = (e.kind, &e.target)
-                && !tails.contains_key(t)
-                && let Some(last) = self.added_before(doc, id, i, t)
-            {
-                tails.insert(t.clone(), last);
-            }
-            let ops = ops_for_edit(&mut scratch, e, &mut tails)?;
+            let tail = e.target.as_ref().filter(|_| e.kind == EditKind::InsertAfter).and_then(|t| self.added_before(&scratch, id, i, t, &added));
+            let ops = ops_for_edit(&mut scratch, e, tail.as_ref())?;
             added.extend(last_inserted(&ops).map(|last| (i, last)));
             tx.ops.extend(ops.iter().cloned());
             scratch.apply(Transaction { ops, ..Transaction::new(Origin::System) })?;
@@ -1241,11 +1244,9 @@ fn same_kind(a: BlockKind, b: BlockKind) -> bool {
     a == b || (a.cell().is_some() && b.cell().is_some())
 }
 
-/// In one set, the last block added after the target block.
-type Tails = std::collections::HashMap<BlockId, BlockId>;
-
-/// Turns one change into Ops. `doc` is a copy with the earlier changes of the set applied.
-fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<Op>, ModelError> {
+/// Turns one change into Ops. `doc` is a copy with the earlier changes of the set already applied. `tail` is
+/// the last block already added after the target.
+fn ops_for_edit(doc: &mut Document, e: &Edit, tail: Option<&BlockId>) -> Result<Vec<Op>, ModelError> {
     let mut out = Vec::new();
     let ops = &mut out;
     if e.kind == EditKind::Title {
@@ -1299,7 +1300,6 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
             let (first, content) = read_source(first);
             replace_text_ops(doc, target, &first, &content, ops)?;
             let mut after = target.clone();
-            let grown = ops.len();
             if let BlockKind::Cell(_) = kind {
                 // A new paragraph in the cell
                 for line in lines {
@@ -1312,23 +1312,17 @@ fn ops_for_edit(doc: &mut Document, e: &Edit, tails: &mut Tails) -> Result<Vec<O
             } else {
                 insert_lines(doc, after, &lines.collect::<Vec<_>>(), ops);
             }
-            if let Some(last) = last_inserted(&ops[grown..]) {
-                tails.entry(target.clone()).or_insert(last);
-            }
         }
         EditKind::InsertAfter => {
             // If something was added earlier after the same target, go after that. Do not insert after a
             // table cell; insert after its table
-            let at = tails.get(target).unwrap_or(target);
+            let at = tail.unwrap_or(target);
             let i = doc.index_of(at).expect("上で確かめた");
             let last = table_range(doc.blocks(), i).map_or(i, |r| r.end - 1);
             let after = doc.blocks()[last].id.clone();
             insert_lines(doc, after, &e.text.split('\n').collect::<Vec<_>>(), ops);
             if let Some(Op::InsertBlock { block, .. }) = ops.first_mut().filter(|_| e.page_break) {
                 block.attrs.break_before = true;
-            }
-            if let Some(last) = last_inserted(ops) {
-                tails.insert(target.clone(), last);
             }
         }
     }
@@ -1650,6 +1644,83 @@ mod tests {
             q.accept(&mut s, &p, None, 0).unwrap();
         }
         assert_eq!(s.doc().plain_text(), "一\n先\n後\n二");
+    }
+
+    /// Tries every combination of additions and replacements, orders of approval, points where the rest is
+    /// approved together, and undos on the way. The result is always in the order of the proposal.
+    #[test]
+    fn insertions_keep_their_order_in_every_way_to_accept() {
+        fn orders(n: usize) -> Vec<Vec<usize>> {
+            if n == 0 {
+                return vec![vec![]];
+            }
+            let less = orders(n - 1);
+            less.iter().flat_map(|o| (0..n).map(move |at| { let mut o = o.clone(); o.insert(at, n - 1); o })).collect()
+        }
+        // Which change is a replacement (4 for none), whether they are in one proposal, and whether they
+        // point to table cells
+        for (replace, split, cell) in (0..5).flat_map(|r| [(r, false, false), (r, true, false), (4, false, true), (4, true, true)]) {
+            let new = || {
+                let mut s = Session::new(doc(&["一", "二"]));
+                let a = id(s.doc(), 0);
+                let mut targets = vec![a.clone(); 4];
+                if cell {
+                    let mut q = ProposalQueue::new();
+                    let p = ask(&mut q, &mut s, vec![edit(a, EditKind::InsertAfter, "|い|ろ|\n|---|---|\n|は|に|")]);
+                    q.accept(&mut s, &p, None, 0).unwrap();
+                    targets = [2, 1, 4, 3].map(|i| id(s.doc(), i)).to_vec();
+                }
+                let mut q = ProposalQueue::new();
+                let edits: Vec<Edit> = (0..4)
+                    .map(|i| match i {
+                        _ if i == replace => edit(targets[i].clone(), EditKind::Replace, "壱\n続き\n終わり"),
+                        1 => edit(targets[i].clone(), EditKind::InsertAfter, "1a\n1b"),
+                        _ => edit(targets[i].clone(), EditKind::InsertAfter, &i.to_string()),
+                    })
+                    .collect();
+                let at: Vec<(String, usize)> = if split {
+                    edits.into_iter().map(|e| (ask(&mut q, &mut s, vec![e]), 0)).collect()
+                } else {
+                    let p = ask(&mut q, &mut s, edits);
+                    (0..4).map(|i| (p.clone(), i)).collect()
+                };
+                (s, q, at)
+            };
+            let first = if replace < 4 { "壱\n続き\n終わり" } else { "一" };
+            let added: Vec<&str> = (0..4).filter(|i| *i != replace).map(|i| ["0", "1a\n1b", "2", "3"][i]).collect();
+            let want = format!("{first}\n{}{}\n二", if cell { "い\nろ\nは\nに\n" } else { "" }, added.join("\n"));
+            for order in orders(4) {
+                // Approve `one` changes one at a time, then the rest together. At the `undo`-th change, undo
+                // that one and redo it
+                for (one, undo) in (0..=4).flat_map(|one| (0..=one).map(move |u| (one, u))) {
+                    let (mut s, mut q, at) = new();
+                    let back = |s: &mut Session, q: &mut ProposalQueue| {
+                        let r = s.undo().unwrap();
+                        q.undone(r.seq, s.doc());
+                    };
+                    for (n, &i) in order[..one].iter().enumerate() {
+                        q.accept(&mut s, &at[i].0, Some(at[i].1), 0).unwrap();
+                        if n + 1 == undo {
+                            back(&mut s, &mut q);
+                            if n % 2 == 0 {
+                                let r = s.redo().unwrap();
+                                q.redone(r.seq, s.doc());
+                            } else if n > 0 {
+                                // Undo two, then approve them again in the reverse order
+                                back(&mut s, &mut q);
+                                for i in [i, order[n - 1]] {
+                                    q.accept(&mut s, &at[i].0, Some(at[i].1), 0).unwrap();
+                                }
+                            }
+                        }
+                    }
+                    for (p, _) in &at {
+                        q.accept(&mut s, p, None, 0).unwrap();
+                    }
+                    assert_eq!(s.doc().plain_text(), want, "{replace} {split} {cell} {order:?} {one} {undo}");
+                }
+            }
+        }
     }
 
     /// An approval that does not change the text does not break the record of the one before it. After undo,
@@ -2062,7 +2133,7 @@ mod tests {
         let a = id(&d, 0);
         let run = |d: &mut Document, text: &str| {
             let mut tx = Transaction::user();
-            tx.ops = ops_for_edit(d, &edit(a.clone(), EditKind::Replace, text), &mut Tails::new())?;
+            tx.ops = ops_for_edit(d, &edit(a.clone(), EditKind::Replace, text), None)?;
             d.apply(tx)
         };
         for text in [

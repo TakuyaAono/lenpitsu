@@ -56,11 +56,16 @@ impl MarkKind {
         MarkKind::Math { latex: out, display }
     }
 
+    /// Makes it one line: each line break becomes one space, and spaces at both ends are removed.
+    pub fn one_line(text: &str) -> String {
+        let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
+        lines.join(" ")
+    }
+
     /// A footnote mark. The text is made one line (line breaks become one space, and surrounding spaces are
     /// removed).
     pub fn footnote(text: &str) -> Self {
-        let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
-        MarkKind::Footnote(lines.join(" ").chars().filter(|c| *c != OBJECT).collect())
+        MarkKind::Footnote(Self::one_line(text).chars().filter(|c| *c != OBJECT).collect())
     }
 
     /// Whether the mark stands for an object (math and so on) rather than characters.

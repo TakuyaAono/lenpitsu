@@ -1174,6 +1174,13 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                         }
                     }
                     "h1" | "h2" | "h3" | "h4" | "h5" | "h6" | "p" | "li" => {
+                        // Spaces before paragraphs in a cell (such as &nbsp;) do not become a paragraph
+                        if let Some(c) = table.as_mut().and_then(|t| t.cell.as_mut())
+                            && let Some(b) = cur.take_if(|b| b.text.trim().is_empty() && b.marks.is_empty() && b.open.is_empty() && b.notes.is_empty() && !b.after_picture)
+                            && c.3 == out.len()
+                        {
+                            (c.1, c.2) = (b.id, b.class);
+                        }
                         finish(&mut cur, out, ids, &mut taken, exact);
                         let cell = table.as_ref().and_then(|t| t.cell.as_ref()).map(|c| c.0);
                         // A heading in a list becomes a heading outside the list
@@ -1375,7 +1382,8 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                                 }
                             }
                             None => {
-                                let rt = c.text.trim();
+                                let rt = MarkKind::one_line(&c.text);
+                                let rt = rt.as_str();
                                 match &mut cur {
                                     // A reading without base characters becomes characters of the text
                                     Some(b) => {
@@ -1936,6 +1944,40 @@ mod tests {
                 assert_eq!(at(|k| matches!(k, MarkKind::Footnote(_))).as_deref(), Some("\u{FFFC}"), "{x}");
             }
         }
+    }
+
+    /// Line breaks inside ruby readings are not kept (if they were, a rewrite by AI would split the
+    /// paragraph).
+    #[test]
+    fn readings_are_one_line() {
+        for (x, want) in [("か\n    ん", "か ん"), ("\r\nかん\n", "かん"), ("か&#10;ん", "か ん"), ("か&#13;&#10;ん", "か ん")] {
+            for exact in [false, true] {
+                let mut out = Vec::new();
+                let body = format!("<html><body><p>あ<ruby>漢<rt>{x}</rt></ruby>い</p><p><rt>{x}</rt>う</p></body></html>");
+                read_chapter(&body, &mut out, &mut IdGen::fixed(3), &mut ReadNotes::default(), exact).unwrap();
+                assert_eq!(out[0].source(), format!("あ<ruby>漢<rt>{want}</rt></ruby>い"), "{x:?}");
+                assert_eq!(out[1].text(), format!("{want}う"), "{x:?}");
+                assert_eq!(pw_model::read_source(&out[0].source()).1.len(), 1);
+            }
+        }
+    }
+
+    /// Spaces before paragraphs in a cell do not become a paragraph even when written as references. Text
+    /// written directly in the cell is kept.
+    #[test]
+    fn blanks_before_the_paragraphs_of_a_cell() {
+        let read = |x: &str| {
+            let mut out = Vec::new();
+            read_chapter(&format!("<html><body><table><tr><td id='c' class='k'>{x}</td></tr></table></body></html>"), &mut out, &mut IdGen::fixed(3), &mut ReadNotes::default(), false).unwrap();
+            out.iter().map(|b| (b.id.as_str().to_string(), b.text().to_string())).collect::<Vec<_>>()
+        };
+        let own = |v: &[(&str, &str)]| v.iter().map(|(a, b)| (a.to_string(), b.to_string())).collect::<Vec<_>>();
+        for x in ["", "&#10;", "&nbsp;", "&#160; &#10;", "\n  "] {
+            assert_eq!(read(&format!("{x}<p id='p'>あ</p><p id='q'>い</p>")), own(&[("p", "あ"), ("q", "い")]), "{x:?}");
+        }
+        assert_eq!(read("&nbsp;"), own(&[("c", "\u{a0}")]));
+        assert_eq!(read("&#10;"), own(&[("c", "")]));
+        assert_eq!(read("&amp;<p id='p'>あ</p>"), own(&[("c", "&"), ("p", "あ")]));
     }
 
     /// The description of a "Decorative" picture is kept without being read aloud.

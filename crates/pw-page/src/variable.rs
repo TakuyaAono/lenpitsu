@@ -38,6 +38,10 @@ pub fn instance(data: &[u8], index: u32, weight: u16) -> Option<Instance> {
     let font = FontRef::from_index(data, index).ok()?;
     font.fvar().ok()?;
     let axis = font.axes().iter().find(|a| a.tag() == Tag::new(b"wght"));
+    // Broken fonts with a reversed range are not used (the calculation on the reading side would crash too)
+    if font.axes().iter().any(|a| a.min_value() > a.max_value()) {
+        return None;
+    }
     let value = axis.as_ref().map(|a| f32::from(weight).clamp(a.min_value(), a.max_value()));
     let location = font.axes().location(value.map(|v| ("wght", v)));
     let at = LocationRef::from(&location);

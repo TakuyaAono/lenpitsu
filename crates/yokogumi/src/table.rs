@@ -150,7 +150,7 @@ impl Sheet<'_> {
         }
         // If not even one line fits, go on even if it sticks out
         let start = from.max(head) - 0.01;
-        if cut <= from + 0.01 || (cut < limit || cut < head - 0.01) && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
+        if cut <= from + 0.01 || (cut < limit || from < head - 0.01) && !self.lines.iter().any(|l| l.top >= start && l.bottom <= cut + 0.01) {
             let next = self.lines.iter().filter(|l| l.top >= start).map(|l| l.bottom);
             return next.fold(f32::INFINITY, f32::min).max(limit).min(self.height);
         }
@@ -379,7 +379,7 @@ mod tests {
         // The heading (height 40, lines at 2 to 12 and 12 to 22, padding below), and the lines of a body row
         // (42 to 52, 52 to 62)
         let s = sheet(&[40.0, 70.0], 1, &[(2.0, 12.0), (12.0, 22.0), (42.0, 52.0), (52.0, 62.0)], para());
-        for room in [5.0, 22.0, 30.0, 39.0, 45.0] {
+        for room in [5.0, 22.0, 30.0, 39.0, 41.0, 45.0] {
             assert_eq!(s.line_cut(0.0, room, 40.0), 52.0, "{room}");
         }
         assert_eq!(s.line_cut(0.0, 55.0, 40.0), 52.0);

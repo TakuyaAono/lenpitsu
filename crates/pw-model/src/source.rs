@@ -226,14 +226,16 @@ pub fn read_source(s: &str) -> (String, Vec<Mark>) {
 /// A furigana mark. If a range with the same reading touches it right before, keeps the two from being
 /// joined.
 pub fn ruby_mark(marks: &[Mark], range: Range<usize>, reading: &str) -> Mark {
+    // If line breaks stayed, a rewrite by AI would split the paragraph
+    let reading = MarkKind::one_line(reading);
     let alt = marks
         .iter()
         .find_map(|m| match &m.kind {
-            MarkKind::Ruby { text, alt } if m.range.end == range.start && text == reading => Some(!alt),
+            MarkKind::Ruby { text, alt } if m.range.end == range.start && *text == reading => Some(!alt),
             _ => None,
         })
         .unwrap_or(false);
-    Mark::new(MarkKind::Ruby { text: reading.to_string(), alt }, range)
+    Mark::new(MarkKind::Ruby { text: reading, alt }, range)
 }
 
 /// Math at the start (LaTeX, whether display math, length used). So that prices such as `$5` are not read as
@@ -335,8 +337,14 @@ mod tests {
         Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m)
     }
 
-    /// The form shown to people adds furigana in brackets and uses no markup. How it maps to the original
-    /// characters can be found in that form too.
+    /// The form shown to people adds ruby in parentheses and uses no markup. The mapping to the original
+    /// characters is also given for that form. Even if a reading contains line breaks, it is written on one
+    /// line (the text is read line by line, so a remaining break would split the paragraph).
+    #[test]
+    fn readings_have_no_line_breaks() {
+        assert_eq!(ruby_mark(&[], 0..1, "か\r\n  ん\n").kind, MarkKind::Ruby { text: "か ん".into(), alt: false });
+    }
+
     #[test]
     fn shown_to_people_without_tags() {
         let raw = r"<ruby>記録<rt>きろく</rt></ruby>を\$5で<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>$x$";
