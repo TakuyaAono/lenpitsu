@@ -1696,13 +1696,16 @@ impl Canvas {
                 // If it hit the padding of a table or the space between paragraphs and the line did not
                 // change, go to the neighboring paragraph or cell
                 let stuck = self.caret_box_at(doc, &p, end).is_some_and(|b| (b.top() - cr.top()).abs() < 1.0);
-                let next = if stuck && matches!(key, K::ArrowUp | K::ArrowDown) { self.beyond(doc, &p, x, key == K::ArrowDown) } else { None };
-                // If there is no line below, goes to the end of the document (not back into the middle of the
-                // line)
-                let last_line = dy > 0.0 && (stuck && next.is_none() || p == self.sel.focus && end == self.at_end);
+                let next = if stuck { self.beyond(doc, &p, x, dy > 0.0) } else { None };
+                // If there is no line below, go to the end of the document (not back into the middle of the
+                // line). If a neighbor is found, go there
+                let last_line = dy > 0.0 && next.is_none() && (stuck || p == self.sel.focus && end == self.at_end);
                 let (p, end) = next.unwrap_or((p, end));
                 let p = if last_line {
-                    let last = doc.blocks().last().expect("ブロック");
+                    // In a document that ends with a table, go to the end of the current cell, not to the
+                    // cell next to it
+                    let cell = doc.index_of(&p.block).and_then(|i| self.tables.iter().flat_map(|t| &t.cells).find(|c| c.2.contains(&i)));
+                    let last = cell.and_then(|c| doc.blocks().get(c.2.end - 1)).or(doc.blocks().last()).expect("ブロック");
                     Position::new(last.id.clone(), last.len())
                 } else {
                     p

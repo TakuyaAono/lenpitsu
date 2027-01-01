@@ -1304,3 +1304,60 @@ fn the_end_of_a_wrapped_line_stays_on_the_line() {
         assert_eq!(at(&h).0, end + 1);
     }
 }
+
+/// In a table, moving up or down from a cell with fewer lines than its neighbor also goes to the cell in the
+/// next row. It does not jump to the end of the document.
+#[test]
+fn arrows_in_a_short_cell_go_to_the_next_row() {
+    let long = "とても長い文".repeat(30);
+    let start = |after: bool| {
+        let mut h = harness();
+        text(&mut h, "前");
+        key(&mut h, Key::Enter, Modifiers::NONE);
+        h.event(Event::Paste(format!("短\t{long}\r\n二\t{long}\r\n三\t{long}\r\n")));
+        h.run_steps(3);
+        if after {
+            key(&mut h, Key::End, Modifiers::COMMAND);
+            text(&mut h, "大事な後ろの文");
+        }
+        assert_eq!(size(&h), (3, 2));
+        // To the start of the top left cell of the table
+        key(&mut h, Key::Home, Modifiers::COMMAND);
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        h
+    };
+    let at = |h: &Harness<'static, App>| {
+        let s = h.state();
+        let f = s.canvas().selection().focus.clone();
+        let doc = s.session().doc();
+        doc.block(&f.block).unwrap().text().chars().take(3).collect::<String>()
+    };
+    let mut h = start(true);
+    for want in ["短", "二", "三", "大事な"] {
+        assert_eq!(at(&h), want);
+        key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    }
+    for want in ["三", "二", "短", "前"] {
+        key(&mut h, Key::ArrowUp, Modifiers::NONE);
+        assert_eq!(at(&h), want);
+    }
+    // While selecting, too, it goes only to the next row. Typing after that does not delete the text that
+    // follows
+    let mut h = start(true);
+    key(&mut h, Key::ArrowDown, Modifiers::SHIFT);
+    assert_eq!(at(&h), "二");
+    text(&mut h, "x");
+    assert!(plain(&h).ends_with("大事な後ろの文"), "{}", plain(&h));
+    // Moving by pages does not jump from the middle of a table to the end of the document either
+    let mut h = start(true);
+    key(&mut h, Key::PageDown, Modifiers::NONE);
+    assert!(at(&h) != "短" && at(&h) != "大事な", "{}", at(&h));
+    // If the table is the last thing in the document, it stays in the cell of the last row
+    let mut h = start(false);
+    if h.state().session().doc().blocks().last().unwrap().kind().cell().is_some() {
+        for _ in 0..5 {
+            key(&mut h, Key::ArrowDown, Modifiers::NONE);
+        }
+        assert_eq!(at(&h), "三");
+    }
+}

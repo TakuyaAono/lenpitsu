@@ -226,8 +226,10 @@ fn span_style(g: &Seg, b: &Seg) -> String {
     if (t.size - base.size).abs() >= 0.005 {
         let _ = write!(s, "font-size:{}px;", num(t.size));
     }
-    if (raise(t) - raise(base)).abs() >= 0.005 {
-        let _ = write!(s, "vertical-align:{}px;", num(raise(t) - raise(base)));
+    // The element itself is placed on the baseline of the line, so the amount to raise is written as it is
+    // even if the most common look is a superscript
+    if raise(t).abs() >= 0.005 {
+        let _ = write!(s, "vertical-align:{}px;", num(raise(t)));
     }
     if t.color != base.color {
         let _ = write!(s, "color:{};", t.color);
@@ -500,7 +502,7 @@ fn write_text_run(s: &mut String, run: &[&Text]) {
     }
     let base = common(&segs.iter().collect::<Vec<_>>());
     let t = base.t;
-    let _ = write!(s, "<div class=\"t\" style=\"left:{}px;top:{}px;{}\">{}", num(run[0].x), num(t.baseline - 2.0 * t.size), base_style(base), strut(t.size));
+    let _ = write!(s, "<div class=\"t\" style=\"left:{}px;top:{}px;{}\">{}", num(run[0].x), num(t.baseline + raise(t) - 2.0 * t.size), base_style(base), strut(t.size));
     write_segments(s, &segs, base);
     s.push_str("</div>\n");
 }

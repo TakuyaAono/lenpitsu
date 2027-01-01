@@ -163,3 +163,31 @@ fn a_paragraph_is_one_block_with_fixed_lines() {
     );
     assert!(x.contains(&want), "{x}\n{want}");
 }
+
+/// Even in a paragraph with mostly superscripts, ordinary characters are on the baseline of the line, and
+/// superscripts above it.
+#[test]
+fn a_line_with_mostly_raised_letters_keeps_its_baseline() {
+    let t = |x, up: f64, s: &str| {
+        Item::Text(Text {
+            x,
+            baseline: 100.0 - up,
+            size: 10.0,
+            font: font(),
+            color: "#000000".into(),
+            text: s.into(),
+            letter_spacing: 0.0,
+            width: 10.0 * s.chars().count() as f64,
+            line: Some(Line { para: 0, index: 0, baseline: 100.0, part: 0 }),
+        })
+    };
+    let b = "<span class=\"b\" style=\"height:20px\"></span>";
+    for (up, style) in [(3.0, "vertical-align:3px"), (-2.0, "vertical-align:-2px")] {
+        let x = page_xhtml(
+            &Page { width: 200.0, height: 300.0, items: vec![t(20.0, 0.0, "2"), t(30.0, up, "100")], src_ids: vec![] },
+            &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() },
+        );
+        assert!(x.contains("left:20px;top:80px;"), "{x}");
+        assert!(x.contains(&format!("{b}2<span style=\"{style}\">100</span>")), "{x}");
+    }
+}
