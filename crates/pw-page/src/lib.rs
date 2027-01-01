@@ -9,6 +9,7 @@
 pub mod pdf;
 mod raster;
 mod license;
+pub mod variable;
 pub mod vector;
 pub mod system_fonts;
 mod xhtml;
@@ -108,6 +109,11 @@ impl<'a> Face<'a> {
     /// Whether the outlines are CFF (TrueType otherwise).
     pub(crate) fn is_cff(&self) -> bool {
         self.font.cff().is_ok()
+    }
+
+    /// The number of glyphs.
+    pub fn glyph_count(&self) -> u16 {
+        self.metrics.glyph_count as u16
     }
 
     /// Number of the glyph for this character (0 if none).

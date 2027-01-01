@@ -273,33 +273,74 @@ pub fn font_file(font: &Font) -> Option<Vec<u8>> {
     if d.get(0..4)? != b"ttcf" {
         return Some(d.to_vec());
     }
+    let version = u32::from_be_bytes(d.get(face_offset(d, font.index)?..)?.get(..4)?.try_into().ok()?);
+    Some(join_tables(version, face_tables(d, font.index)?))
+}
+
+/// The location of the list of tables of face `index`.
+fn face_offset(d: &[u8], index: u32) -> Option<usize> {
     let be32 = |o: usize| -> Option<u32> { Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?)) };
-    let be16 = |o: usize| -> Option<u16> { Some(u16::from_be_bytes(d.get(o..o + 2)?.try_into().ok()?)) };
-    let num = be32(8)? as usize;
-    if font.index as usize >= num {
-        return None;
+    if d.get(0..4)? != b"ttcf" {
+        return (index == 0).then_some(0);
     }
-    let off = be32(12 + 4 * font.index as usize)? as usize;
-    let n = usize::from(be16(off + 4)?);
-    let mut out = d.get(off..off + 12)?.to_vec();
-    let mut tables = Vec::new();
-    let mut pos = 12 + 16 * n;
-    for i in 0..n {
-        let r = off + 12 + 16 * i;
-        let (t_off, t_len) = (be32(r + 8)? as usize, be32(r + 12)? as usize);
-        tables.push((d.get(r..r + 8)?.to_vec(), pos, d.get(t_off..t_off + t_len)?));
-        pos += t_len.div_ceil(4) * 4;
+    if index >= be32(8)? { None } else { be32(12 + 4 * index as usize).map(|o| o as usize) }
+}
+
+/// The tables of a font (name and contents).
+type Tables = Vec<([u8; 4], Vec<u8>)>;
+
+/// All the tables of face `index`.
+pub(crate) fn face_tables(d: &[u8], index: u32) -> Option<Tables> {
+    let be32 = |o: usize| -> Option<usize> { Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) };
+    let off = face_offset(d, index)?;
+    let n = usize::from(u16::from_be_bytes(d.get(off + 4..off + 6)?.try_into().ok()?));
+    (0..n)
+        .map(|i| {
+            let r = off + 12 + 16 * i;
+            let (at, len) = (be32(r + 8)?, be32(r + 12)?);
+            Some((d.get(r..r + 4)?.try_into().ok()?, d.get(at..at.checked_add(len)?)?.to_vec()))
+        })
+        .collect()
+}
+
+/// Puts tables together into a font file.
+pub(crate) fn join_tables(version: u32, mut tables: Tables) -> Vec<u8> {
+    tables.sort_by_key(|t| t.0);
+    let sum = |d: &[u8]| {
+        d.chunks(4).fold(0u32, |s, c| {
+            let mut w = [0; 4];
+            w[..c.len()].copy_from_slice(c);
+            s.wrapping_add(u32::from_be_bytes(w))
+        })
+    };
+    let n = tables.len() as u16;
+    let log = n.max(1).ilog2() as u16;
+    let mut out = version.to_be_bytes().to_vec();
+    for v in [n, 16 << log, log, 16 * n - (16 << log)] {
+        out.extend_from_slice(&v.to_be_bytes());
     }
-    for (head, p, data) in &tables {
-        out.extend_from_slice(head);
-        out.extend_from_slice(&(*p as u32).to_be_bytes());
-        out.extend_from_slice(&(data.len() as u32).to_be_bytes());
+    let mut pos = 12 + 16 * tables.len();
+    let mut head = None;
+    for (tag, d) in &mut tables {
+        if tag == b"head" && d.len() >= 12 {
+            d[8..12].fill(0);
+            head = Some(pos);
+        }
+        out.extend_from_slice(tag);
+        for v in [sum(d), pos as u32, d.len() as u32] {
+            out.extend_from_slice(&v.to_be_bytes());
+        }
+        pos += d.len().next_multiple_of(4);
     }
-    for (_, _, data) in &tables {
-        out.extend_from_slice(data);
-        out.resize(out.len().div_ceil(4) * 4, 0);
+    for (_, d) in &tables {
+        out.extend_from_slice(d);
+        out.resize(out.len().next_multiple_of(4), 0);
     }
-    Some(out)
+    if let Some(h) = head {
+        let all = 0xB1B0_AFBAu32.wrapping_sub(sum(&out));
+        out[h + 8..h + 12].copy_from_slice(&all.to_be_bytes());
+    }
+    out
 }
 
 /// Removes the bitmap tables for small text (they do not shrink on subsetting and are not used in EPUB; 2.4

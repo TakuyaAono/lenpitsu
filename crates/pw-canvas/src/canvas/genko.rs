@@ -1039,7 +1039,7 @@ impl Canvas {
             }
             let synth = Synth { squeeze: if made.run.hscale < 1.0 { (made.run.hscale * 100.0).round() as u8 } else { 0 }, ..Synth::default() };
             for g in &made.run.glyphs {
-                atlas.add_glyph(&mut mesh, &fonts.data[font], u32::from(g.id), made.run.size * ppp, synth, pos2(g.x, made.run.baseline), ppp, color);
+                atlas.add_glyph(&mut mesh, &fonts.data[font], &[], u32::from(g.id), made.run.size * ppp, synth, pos2(g.x, made.run.baseline), ppp, color);
             }
             made
         };

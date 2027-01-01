@@ -481,9 +481,10 @@ impl Pen<'_> {
                 let PositionedLayoutItem::GlyphRun(run) = item else { continue };
                 let r = run.run();
                 let synth = Synth::of(r);
+                let coords: Vec<i16> = r.normalized_coords().iter().map(|c| c.to_bits()).collect();
                 for g in run.positioned_glyphs() {
                     let at = base + vec2(g.x + n * gap, g.y);
-                    self.atlas.add_glyph(self.mesh, r.font(), g.id, r.font_size() * self.ppp, synth, at, self.ppp, run.style().brush);
+                    self.atlas.add_glyph(self.mesh, r.font(), &coords, g.id, r.font_size() * self.ppp, synth, at, self.ppp, run.style().brush);
                     n += 1.0;
                 }
             }
@@ -516,7 +517,7 @@ impl Pen<'_> {
             match *it {
                 MathItem::Glyph { id, x, y, size, text, .. } => {
                     let font = if text { f.text.as_ref().map_or(&f.math, |t| &t.1) } else { &f.math };
-                    self.atlas.add_glyph(self.mesh, font, id.into(), size * self.ppp, synth, origin + vec2(x, y), self.ppp, color);
+                    self.atlas.add_glyph(self.mesh, font, &[], id.into(), size * self.ppp, synth, origin + vec2(x, y), self.ppp, color);
                 }
                 MathItem::Rule { x, y, w, h } => {
                     let r = Rect::from_min_size(origin + vec2(x, y), vec2(w, h.max(1.0 / self.ppp)));
@@ -724,5 +725,40 @@ mod tests {
         assert_eq!(bold(BlockKind::Paragraph, vec![Mark::new(MarkKind::Bold, 0..3)]), (true, false));
         assert_eq!(bold(head, vec![]), (false, true));
         assert_eq!(bold(BlockKind::Heading(1), vec![]), (false, true));
+    }
+
+    /// Variable fonts are also drawn in the chosen weight (the default of Noto Serif JP in Windows is the
+    /// thinnest, 200).
+    #[test]
+    fn variable_fonts_are_drawn_at_their_weight() {
+        use pw_model::{BlockKind, Mark, MarkKind};
+        let Ok(data) = std::fs::read("C:/Windows/Fonts/NotoSerifJP-VF.ttf") else {
+            let ok = std::env::var_os("LENPITSU_SKIP_FONT_TESTS").is_some_and(|v| v == "1");
+            assert!(ok, "可変フォントの Noto Serif JP がない。飛ばすなら LENPITSU_SKIP_FONT_TESTS=1");
+            return;
+        };
+        let mut c = Canvas::new(&pw_model::Document::new());
+        c.set_fonts(CanvasFonts { body: Some("Noto Serif JP".into()), ..CanvasFonts::default() });
+        let mut drawn = |marks| {
+            let key = LayoutKey { text: "永".into(), marks, kind: BlockKind::Paragraph, width: 4000, zoom: 100 };
+            let (l, ..) = c.build_layout(&key, 400.0);
+            let line = l.lines().next().unwrap();
+            let Some(PositionedLayoutItem::GlyphRun(r)) = line.items().next() else { panic!() };
+            let g = r.positioned_glyphs().next().unwrap().id;
+            let run = *r.run();
+            assert!(!Synth::of(&run).embolden);
+            let coords: Vec<i16> = run.normalized_coords().iter().map(|c| c.to_bits()).collect();
+            GlyphAtlas::default().ink(run.font(), &coords, g, 200.0, Synth::of(&run))
+        };
+        let same = |w: u16| {
+            let i = pw_page::variable::instance(&data, 0, w).unwrap();
+            let f = font_data(&(std::sync::Arc::new(i.data), 0));
+            let id = swash::FontRef::from_index(f.data.data(), 0).unwrap().charmap().map('永');
+            GlyphAtlas::default().ink(&f, &[], id.into(), 200.0, Synth::default())
+        };
+        for (marks, w) in [(vec![], 400), (vec![Mark::new(MarkKind::Bold, 0..1)], 700)] {
+            let (a, b) = (drawn(marks), same(w));
+            assert!((a / b - 1.0).abs() < 0.02, "{w}: {a} {b}");
+        }
     }
 }

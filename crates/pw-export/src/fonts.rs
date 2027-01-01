@@ -47,6 +47,9 @@ impl Languages {
 #[derive(Debug)]
 pub struct Loaded {
     pub font: SystemFont,
+    /// The number in the original file. A variable font is kept fixed as a font with one face, so
+    /// `font.index` becomes 0.
+    pub face: u32,
     pub data: Arc<Vec<u8>>,
     pub languages: Languages,
     pub latin: bool,
@@ -204,10 +207,17 @@ impl FontBook {
         let mut map = self.loaded.lock().unwrap_or_else(|e| e.into_inner());
         map.entry(key)
             .or_insert_with(|| {
-                let font = self.sys.find_weight(&[family], weight)?;
-                let data = Arc::new(font.read().ok()?);
+                let mut font = self.sys.find_weight(&[family], weight)?;
+                let face = font.index;
+                let mut data = font.read().ok()?;
+                // Variable fonts are fixed to this weight (the default weight can be the thinnest)
+                if pw_page::variable::is_variable(&data, font.index) {
+                    let i = pw_page::variable::instance(&data, font.index, weight)?;
+                    (data, font.index, font.weight) = (i.data, 0, i.weight);
+                }
+                let data = Arc::new(data);
                 let (languages, latin) = coverage(&pw_page::Face::new(&data, font.index)?);
-                Some(Arc::new(Loaded { font, data, languages, latin }))
+                Some(Arc::new(Loaded { font, face, data, languages, latin }))
             })
             .clone()
     }

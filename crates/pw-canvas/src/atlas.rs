@@ -23,6 +23,8 @@ struct GlyphKey {
     /// Size in physical pixels (in units of 1/4 px).
     size_q: u32,
     synth: Synth,
+    /// The weight and so on of a variable font (`coords` combined into one value; 0 for the default).
+    coords: u64,
 }
 
 /// Request to make bold or italic by transforming glyphs when the face lacks them (made from `Synthesis` of
@@ -138,12 +140,13 @@ impl GlyphAtlas {
 
     /// Adds one glyph to the mesh. `origin` is the origin of the glyph (on the baseline, logical
     /// coordinates), `ppp` the physical pixels per logical unit, `size_px` the character size in physical
-    /// pixels.
+    /// pixels. `coords` holds the weight and so on of a variable font (empty for ordinary fonts).
     #[allow(clippy::too_many_arguments, reason = "字形 1 つの描画に要る値をそのまま受ける")]
     pub fn add_glyph(
         &mut self,
         mesh: &mut Mesh,
         font: &FontData,
+        coords: &[i16],
         glyph: u32,
         size_px: f32,
         synth: Synth,
@@ -157,11 +160,12 @@ impl GlyphAtlas {
             glyph,
             size_q: (size_px * 4.0).round() as u32,
             synth,
+            coords: coords.iter().fold(0, |h: u64, c| (h ^ u64::from(*c as u16)).wrapping_mul(0x0100_0000_01b3).rotate_left(17)),
         };
         let e = match self.map.get(&key) {
             Some(e) => *e,
             None => {
-                let e = self.rasterize(font, glyph, key.size_q as f32 / 4.0, synth);
+                let e = self.rasterize(font, coords, glyph, key.size_q as f32 / 4.0, synth);
                 self.map.insert(key, e);
                 e
             }
@@ -183,9 +187,9 @@ impl GlyphAtlas {
         mesh.add_rect_with_uv(rect, uv, c);
     }
 
-    fn rasterize(&mut self, font: &FontData, glyph: u32, size_px: f32, synth: Synth) -> Option<Entry> {
+    fn image(&mut self, font: &FontData, coords: &[i16], glyph: u32, size_px: f32, synth: Synth) -> Option<swash::scale::image::Image> {
         let fref = FontRef::from_index(font.data.data(), font.index as usize)?;
-        let mut scaler = self.scale.builder(fref).size(size_px).hint(false).build();
+        let mut scaler = self.scale.builder(fref).size(size_px).hint(false).normalized_coords(coords).build();
         let sources = [
             Source::ColorOutline(0),
             Source::ColorBitmap(StrikeWith::BestFit),
@@ -205,7 +209,17 @@ impl GlyphAtlas {
         if synth.embolden {
             render.embolden(size_px / 40.0);
         }
-        let img = render.render(&mut scaler, glyph as u16)?;
+        render.render(&mut scaler, glyph as u16)
+    }
+
+    /// The total darkness of a glyph (to compare weights in tests).
+    #[cfg(test)]
+    pub(crate) fn ink(&mut self, font: &FontData, coords: &[i16], glyph: u32, size_px: f32, synth: Synth) -> f32 {
+        self.image(font, coords, glyph, size_px, synth).unwrap().data.iter().map(|a| f32::from(*a)).sum()
+    }
+
+    fn rasterize(&mut self, font: &FontData, coords: &[i16], glyph: u32, size_px: f32, synth: Synth) -> Option<Entry> {
+        let img = self.image(font, coords, glyph, size_px, synth)?;
         let (w, h) = (img.placement.width as usize, img.placement.height as usize);
         if w == 0 || h == 0 {
             return None;

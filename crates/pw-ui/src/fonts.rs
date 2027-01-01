@@ -147,24 +147,30 @@ fn any_font(db: &fontdb::Database, text: &str) -> Option<(String, egui::FontData
 }
 
 fn load(db: &fontdb::Database, name: &str, weight: fontdb::Weight) -> Option<egui::FontData> {
+    use skrifa::MetadataProvider;
     let q = fontdb::Query {
         families: &[fontdb::Family::Name(name)],
         weight,
         ..Default::default()
     };
     let id = db.query(&q)?;
-    // A substitute with a nearby weight may be returned. If bold was asked for and the result is not bold,
-    // treat it as missing
-    if weight >= fontdb::Weight::SEMIBOLD && db.face(id)?.weight < fontdb::Weight::SEMIBOLD {
-        return None;
-    }
     let (src, index) = db.face_source(id)?;
     let data = match src {
         fontdb::Source::File(p) => std::fs::read(p).ok(),
         fontdb::Source::Binary(b) | fontdb::Source::SharedFile(_, b) => Some((*b).as_ref().to_vec()),
     }?;
+    // The default weight of a variable font can be the thinnest, so the weight is set when it is used
+    let variable = skrifa::FontRef::from_index(&data, index).is_ok_and(|f| f.axes().iter().any(|a| a.tag() == skrifa::Tag::new(b"wght") && a.max_value() >= f32::from(weight.0)));
+    // A substitute with a nearby weight may be returned. If bold was asked for and the result is not bold,
+    // treat it as missing
+    if weight >= fontdb::Weight::SEMIBOLD && db.face(id)?.weight < fontdb::Weight::SEMIBOLD && !variable {
+        return None;
+    }
     let mut fd = egui::FontData::from_owned(data);
     fd.index = index;
+    if variable {
+        fd.tweak.coords = egui::epaint::text::VariationCoords::new([(b"wght", f32::from(weight.0))]);
+    }
     Some(fd)
 }
 
@@ -254,6 +260,21 @@ mod tests {
             assert!(any_font(&db, s).is_some(), "{s}");
         }
         assert!(any_font(&db, "A\u{0378}").is_none());
+    }
+
+    /// Variable fonts are used in the weight asked for.
+    #[cfg(windows)]
+    #[test]
+    fn variable_fonts_have_a_weight() {
+        let mut db = fontdb::Database::new();
+        db.load_system_fonts();
+        for (w, v) in [(fontdb::Weight::NORMAL, 400.0), (fontdb::Weight::SEMIBOLD, 600.0)] {
+            let coords = |n: &str| load(&db, n, w).map(|f| f.tweak.coords);
+            if let Some(c) = coords("Noto Sans JP") {
+                assert_eq!(c, egui::epaint::text::VariationCoords::new([(b"wght", v)]));
+            }
+            assert_eq!(coords("Yu Gothic UI").unwrap(), Default::default());
+        }
     }
 
     /// Characters missing from the fonts of the screen are drawn with fonts for other languages. Characters

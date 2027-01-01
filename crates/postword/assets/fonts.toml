@@ -36,7 +36,7 @@
 #
 # Please note
 #   - Choose files with a fixed weight (Regular and Bold). Variable fonts (with [wght]
-#     in the name) can appear too thin
+#     in the name) also work, but the files are larger
 #   - For base, write a location whose contents never change (one that contains a commit
 #     number)
 #   - Files whose size or sha256 does not match are not used, even after they are downloaded
@@ -72,7 +72,7 @@
 #     files             標準と太字のファイル。bytes は大きさ、sha256 は中身の確かめ
 #
 # 気を付けること
-#   - 固定の太さのファイル（Regular と Bold）を選ぶ。可変フォント（名前に [wght] が付くもの）は、細く出ることがある
+#   - 固定の太さのファイル（Regular と Bold）を選ぶ。可変フォント（名前に [wght] が付くもの）も使えるが、ファイルが大きい
 #   - base には、あとから中身が変わらない場所（コミットの番号が入ったもの）を書く
 #   - 大きさと sha256 が合わないファイルは、取っても使わない
 

@@ -1202,19 +1202,27 @@ fn utc(secs: i64) -> String {
 mod tests {
     use super::*;
 
-    /// Rewrites files in an EPUB (returning `None` drops the file).
+    /// Rewrites the text files in an EPUB (returning `None` drops the file). Fonts and pictures are copied as
+    /// they are.
     fn rewrite(epub: &[u8], f: impl Fn(&str, String) -> Option<String>) -> Vec<u8> {
+        rewrite_bytes(epub, |n, b| match String::from_utf8(b) {
+            Ok(s) => f(n, s).map(String::into_bytes),
+            Err(e) => Some(e.into_bytes()),
+        })
+    }
+
+    fn rewrite_bytes(epub: &[u8], f: impl Fn(&str, Vec<u8>) -> Option<Vec<u8>>) -> Vec<u8> {
         use std::io::{Read, Write};
         let mut from = zip::ZipArchive::new(Cursor::new(epub)).unwrap();
         let mut to = zip::ZipWriter::new(Cursor::new(Vec::new()));
         for i in 0..from.len() {
             let mut e = from.by_index(i).unwrap();
             let name = e.name().unwrap().to_string();
-            let mut s = String::new();
-            e.read_to_string(&mut s).unwrap();
-            let Some(s) = f(&name, s) else { continue };
+            let mut b = Vec::new();
+            e.read_to_end(&mut b).unwrap();
+            let Some(b) = f(&name, b) else { continue };
             to.start_file(name, zip::write::SimpleFileOptions::default().compression_method(e.compression())).unwrap();
-            to.write_all(s.as_bytes()).unwrap();
+            to.write_all(&b).unwrap();
         }
         to.finish().unwrap().into_inner()
     }
@@ -1253,6 +1261,62 @@ mod tests {
         let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
         assert_eq!(l.layout.builds(), 0);
         assert_eq!(names(&again), files);
+    }
+
+    /// Variable fonts are fixed to the weights of the body and the headings, and only the characters in use
+    /// are included (they used to go in whole, in the thinnest default form). What was in the opened document
+    /// is not replaced while it has enough characters.
+    #[cfg(windows)]
+    #[test]
+    fn variable_fonts_go_in_at_the_weights_in_use() {
+        let book = crate::fonts::book();
+        let names = ["Noto Serif JP", "Noto Sans JP"];
+        if !names.iter().all(|n| book.get(n, 400).is_some_and(|l| pw_page::variable::is_variable(&std::fs::read(&l.font.path).unwrap(), l.face))) {
+            return;
+        }
+        let fonts = |b: &[u8]| -> Vec<(String, u16, Vec<u8>)> { load(b).unwrap().layout.carried.fonts.into_iter().map(|f| (f.family, f.weight, f.data)).collect() };
+        let mut d = doc();
+        d.fonts = BaseFonts { body: Some(names[0].into()), heading: Some(names[1].into()), math: None };
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let first = fonts(&bytes);
+        for n in names {
+            for w in [400, 700] {
+                let f = first.iter().find(|f| f.0 == n && f.1 == w).unwrap_or_else(|| panic!("{n} {w}"));
+                assert!(!pw_page::variable::is_variable(&f.2, 0) && f.2.len() < 1_000_000, "{n} {w} {}", f.2.len());
+            }
+        }
+        let css = |b: &[u8]| {
+            let mut r = EpubReader::new(Cursor::new(b)).unwrap();
+            String::from_utf8(r.read_file("layout/css/page.css").unwrap()).unwrap()
+        };
+        assert!(css(&bytes).contains("font-weight: 400") && css(&bytes).contains("font-weight: 700") && !css(&bytes).contains("font-weight: 100"));
+        // The thin form does not go into the PDF either
+        let pdf = crate::layout::pdf(&d, "").unwrap();
+        let has = |s: &str| pdf.windows(s.len()).any(|w| w == s.as_bytes());
+        assert!(has("NotoSerifJP-Regular") && has("NotoSansJP-Bold") && !has("-ExtraLight") && !has("-Thin"));
+        // A document with another version of the font (here, the form with weight 500 included as 400)
+        let l = book.get(names[0], 400).unwrap();
+        let other = pw_page::variable::instance(&std::fs::read(&l.font.path).unwrap(), l.face, 500).unwrap();
+        let chars: std::collections::BTreeSet<char> = (' '..='~').chain("・•◦‣○●■—（）\u{3000}目次".chars()).chain(d.blocks().iter().flat_map(|b| b.text().chars().collect::<Vec<_>>())).collect();
+        let other = pw_page::font_subset(&pw_page::Font { data: other.data.into(), index: 0, ..crate::layout::page_font(&l, "serif") }, &chars).unwrap();
+        let old = first.iter().find(|f| f.0 == names[0] && f.1 == 400).unwrap().2.clone();
+        let changed = rewrite_bytes(&bytes, |_, b| Some(if b == old { other.clone() } else { b }));
+        let mut l = load(&changed).unwrap();
+        let again = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert!(fonts(&again).iter().any(|f| f.2 == other), "保存し直しただけで、別のフォントに替わった");
+        assert_eq!(l.layout.builds(), 0);
+        // When a character is missing, it is replaced with the one on this PC
+        let id = l.doc.blocks().iter().find(|b| matches!(b.kind(), BlockKind::Paragraph)).unwrap().id.clone();
+        l.doc.apply_op(&pw_model::Op::InsertText { block: id, at: 0, text: "鯖".into(), marks: Default::default() }).unwrap();
+        let more = fonts(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap());
+        let body = more.iter().find(|f| f.0 == names[0] && f.1 == 400).unwrap();
+        assert!(body.2 != other && pw_page::Face::new(&body.2, 0).unwrap().has_char('鯖'));
+        // A document where an earlier version included the thin form whole is fixed by saving it again
+        let file = std::fs::read(&book.get(names[0], 400).unwrap().font.path).unwrap();
+        let thin = rewrite_bytes(&bytes, |_, b| Some(if b == old { file.clone() } else { b }));
+        let mut l = load(&thin).unwrap();
+        let healed = fonts(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap());
+        assert_eq!(healed.iter().find(|f| f.0 == names[0] && f.1 == 400).unwrap().2, old);
     }
 
     /// "Redistributable fonts": only in fixed documents, fonts that may be given to anyone are included, with

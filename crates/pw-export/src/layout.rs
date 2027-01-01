@@ -76,7 +76,8 @@ pub(crate) struct Registry {
     typeset: &'static Typeset,
     set: yk::FontSet,
     pub page: Vec<pw_page::Font>,
-    ids: HashMap<(PathBuf, u32), usize>,
+    /// The number for each file, number in it and weight (one file of a variable font gives several weights).
+    ids: HashMap<(PathBuf, u32, u16), usize>,
     /// Results of checking whether a character exists (per font number and character).
     has: HashMap<(usize, char), bool>,
     /// Characters found in no font.
@@ -89,7 +90,7 @@ impl Registry {
     }
 
     pub fn add(&mut self, l: &Loaded, generic: &str) -> usize {
-        let key = (l.font.path.clone(), l.font.index);
+        let key = (l.font.path.clone(), l.face, l.font.weight);
         if let Some(id) = self.ids.get(&key) {
             return *id;
         }

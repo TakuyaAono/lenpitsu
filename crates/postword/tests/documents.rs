@@ -306,10 +306,15 @@ fn the_save_dialog_decides_whether_fonts_go_in() {
     let mut a = App::new(pw_model::Document::new(), None);
     a.set_autosave_root(None);
     let to = std::env::temp_dir().join(format!("pw-save-check-{}.epub", std::process::id()));
+    // On PCs with many fonts, saving takes time and is moved to the next frame
+    let save = |a: &mut App| {
+        a.set_last_save_secs(0.0);
+        a.save_checked(to.clone(), false, None);
+    };
     for (was, on, now) in [(Auto, true, Auto), (Auto, false, Never), (Never, false, Never), (Never, true, Auto), (Chosen, true, Chosen), (Chosen, false, Never)] {
         a.session_and_ai().0.doc_for_ops().embedding = was;
         a.embed_on_save(on);
-        a.save_checked(to.clone(), false, None);
+        save(&mut a);
         let doc = pw_export::load(&std::fs::read(&to).unwrap()).unwrap().doc;
         assert_eq!(doc.embedding, now, "{was:?} {on}");
     }

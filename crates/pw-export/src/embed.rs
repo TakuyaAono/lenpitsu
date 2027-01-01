@@ -4,6 +4,7 @@
 //! Whether a font may be embedded is decided by `fsType` in its `OS/2` table.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::Arc;
 
 use pw_model::{Document, FontEmbedding, MarkKind};
 use pw_page::Embedding;
@@ -59,7 +60,7 @@ fn license(l: &Loaded) -> Option<Vec<u8>> {
 /// Characters in use, per font.
 fn used_chars(doc: &Document, book: &FontBook) -> Chars {
     let mut out = Chars::new();
-    let families = |f: Option<(std::sync::Arc<Loaded>, std::sync::Arc<Loaded>)>, named: &Option<String>| -> Vec<String> {
+    let families = |f: Option<(Arc<Loaded>, Arc<Loaded>)>, named: &Option<String>| -> Vec<String> {
         let mut v: Vec<String> = named.iter().map(|n| canonical(book, n)).collect();
         // With "Automatic", the paired font for alphanumerics is used too
         v.extend(f.into_iter().flat_map(|f| [f.0.font.family.clone(), f.1.font.family.clone()]));
@@ -227,6 +228,19 @@ pub(crate) fn build(doc: &Document, book: &FontBook, carried: &[EmbeddedFont]) -
     make(&names, &used, math.as_ref(), book, carried, &BTreeSet::new())
 }
 
+/// Whether what was in the opened file (`carried`) has the same weight as the one on this PC (`here`) and has
+/// all the characters in use. If so, it is used as it is (so that saving again does not change the look by
+/// switching to another version of the font).
+fn still_fits(family: &str, chars: &BTreeSet<char>, whole: bool, here: &[(Arc<Loaded>, pw_page::Face)], carried: &[EmbeddedFont]) -> bool {
+    !here.is_empty()
+        && here.iter().all(|(l, face)| {
+            let old = carried.iter().find(|c| c.family == family && c.weight == l.font.weight);
+            let Some(old) = old.filter(|c| !pw_page::variable::is_variable(&c.data, 0)).and_then(|c| pw_page::Face::new(&c.data, 0)) else { return false };
+            // Fonts included whole also need the glyphs that no character maps to
+            (!whole || old.glyph_count() >= face.glyph_count()) && chars.iter().all(|c| old.has_char(*c) || !face.has_char(*c))
+        })
+}
+
 /// Makes the files for `names`. `math` is included whole. For `kept`, the font that was in the opened file is
 /// used even if this PC has it.
 fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &FontBook, carried: &[EmbeddedFont], kept: &BTreeSet<String>) -> Vec<EmbeddedFont> {
@@ -238,7 +252,16 @@ fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &Fo
         if chars.is_empty() && !whole && !kept.contains(family) {
             continue;
         }
-        if kept.contains(family) || book.get(family, 400).is_none() {
+        // The other weights on this PC
+        let mut loaded: Vec<Arc<Loaded>> = Vec::new();
+        for l in [400, 700].into_iter().filter_map(|w| book.get(family, w)) {
+            if !loaded.iter().any(|x| x.font.weight == l.font.weight) {
+                loaded.push(l);
+            }
+        }
+        let faces = loaded.iter().filter_map(|l| Some((l.clone(), pw_page::Face::new(&l.data, l.font.index)?)));
+        let here: Vec<_> = faces.filter(|(_, f)| f.embedding().epub && (whole || chars.iter().any(|c| f.has_char(*c)))).collect();
+        if kept.contains(family) || loaded.is_empty() || still_fits(family, chars, whole, &here, carried) {
             for c in carried.iter().filter(|c| c.family == *family) {
                 let ext = c.name.rsplit('.').next().unwrap_or("ttf");
                 let license = c.license.as_ref().map(|l| (format!("f{}-license.txt", n + 1), l.1.clone()));
@@ -246,29 +269,18 @@ fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &Fo
             }
             continue;
         }
-        let mut done: Vec<u16> = Vec::new();
-        for weight in [400, 700] {
-            let Some(l) = book.get(family, weight).filter(|l| !done.contains(&l.font.weight)) else { continue };
-            let Some(face) = pw_page::Face::new(&l.data, l.font.index) else { continue };
-            let may = face.embedding();
-            let font = page_font(&l);
-            if !may.epub {
-                continue;
-            }
-            if !whole && !chars.iter().any(|c| face.has_char(*c)) {
-                continue;
-            }
+        for (l, face) in &here {
+            let font = page_font(l);
             // Fonts in a form that cannot be subset are embedded whole
-            let part = if may.subset && !whole { pw_page::font_subset(&font, chars) } else { None };
+            let part = if face.embedding().subset && !whole { pw_page::font_subset(&font, chars) } else { None };
             let Some(data) = part.or_else(|| pw_page::font_file(&font)) else { continue };
-            done.push(l.font.weight);
             let ext = if data.starts_with(b"OTTO") { "otf" } else { "ttf" };
             out.push(EmbeddedFont {
                 family: family.clone(),
                 weight: l.font.weight,
                 name: format!("f{}-{}.{ext}", n + 1, l.font.weight),
                 data,
-                license: license(&l).map(|t| (format!("f{}-license.txt", n + 1), t)),
+                license: license(l).map(|t| (format!("f{}-license.txt", n + 1), t)),
             });
         }
     }

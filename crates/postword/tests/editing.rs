@@ -335,11 +335,13 @@ fn rewrite_epub(bytes: &[u8], drop: &str, edit: impl Fn(&str, String) -> String)
         if name == drop {
             continue;
         }
-        let mut text = String::new();
-        f.read_to_string(&mut text).unwrap();
+        let mut data = Vec::new();
+        f.read_to_end(&mut data).unwrap();
+        // Fonts and pictures are copied as they are
+        let data = String::from_utf8(data).map_or_else(|e| e.into_bytes(), |s| edit(&name, s).into_bytes());
         let method = if name == "mimetype" { zip::CompressionMethod::Stored } else { zip::CompressionMethod::Deflated };
         out.start_file(&name, zip::write::SimpleFileOptions::default().compression_method(method)).unwrap();
-        out.write_all(edit(&name, text).as_bytes()).unwrap();
+        out.write_all(&data).unwrap();
     }
     out.finish().unwrap().into_inner()
 }

@@ -65,7 +65,7 @@ other details to include when you report a problem can be copied there too.
 Adding fonts to the list
 ------------------------
 The list in the Add fonts window is in fonts.toml. The start of that file explains the
-format (in Japanese). After you change it, start Lenpitsu again.
+format. After you change it, start Lenpitsu again.
 Write your own fonts in %APPDATA%\PostWord\my-fonts.toml in the same format. That file
 stays when you replace Lenpitsu with a new version.
 

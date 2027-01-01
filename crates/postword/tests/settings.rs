@@ -314,9 +314,19 @@ fn lists_open_above_a_reopened_window() {
             click(&mut h, at);
             let window = ctx.layer_id_at(at);
             // The one near the top is the field in the ribbon
-            let boxes: Vec<_> = h.query_all_by_role(Role::ComboBox).map(|n| n.rect()).filter(|r| r.top() > 200.0).collect();
-            assert_eq!(boxes.len(), lists, "{tab}");
-            for r in boxes {
+            let boxes = |h: &Harness<'static, App>| -> Vec<egui::Rect> { h.query_all_by_role(Role::ComboBox).map(|n| n.rect()).filter(|r| r.top() > 200.0).collect() };
+            assert_eq!(boxes(&h).len(), lists, "{tab}");
+            for i in 0..lists {
+                // On PCs where the message about included fonts is long, the field is below the visible part
+                let foot = h.get_by_role_and_label(Role::Button, "決定").rect().top() - 20.0;
+                while boxes(&h)[i].bottom() > foot {
+                    let before = boxes(&h)[i];
+                    h.hover_at(egui::pos2(before.center().x, foot - 60.0));
+                    h.event(Event::MouseWheel { unit: egui::MouseWheelUnit::Point, delta: egui::vec2(0.0, -60.0), phase: egui::TouchPhase::Move, source: egui::MouseWheelSource::Unknown, modifiers: Modifiers::NONE });
+                    h.run_steps(20);
+                    assert!(boxes(&h)[i].bottom() < before.bottom(), "送れない");
+                }
+                let r = boxes(&h)[i];
                 assert_eq!(ctx.layer_id_at(r.center()), window);
                 click(&mut h, r.center());
                 assert_ne!(ctx.layer_id_at(r.center_bottom() + egui::vec2(0.0, 20.0)), window, "{round} 回目の {tab}");
