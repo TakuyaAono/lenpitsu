@@ -705,6 +705,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
         FontEmbedding::Auto => Vec::new(),
         _ => or_else_panicking(|| crate::embed::build(doc, &book, &Chars::new(), &cache.carried.fonts), || cache.carried.fonts.clone()),
     };
+    let fonts = crate::embed::with_own_names(fonts);
     let css = theme_css(doc, &fonts);
     let flow_hash = flow_hash_of(&css, &fonts);
     pkg.add_item(Item::new("css", "css/theme.css", "text/css"));
@@ -1625,6 +1626,62 @@ mod tests {
                     hrefs.sort_unstable();
                     hrefs.dedup();
                     assert_eq!(hrefs.len(), n, "{x}");
+                }
+            }
+        }
+    }
+
+    /// Different fonts with the same file name that came from another version keep their own contents, also
+    /// when saving without laying out pages (autosave and versions).
+    #[test]
+    fn fonts_of_a_version_do_not_take_over_the_names() {
+        let font = |family: &str, weight: u16, byte: u8| EmbeddedFont {
+            family: family.into(),
+            weight,
+            name: format!("f1-{weight}.ttf"),
+            data: vec![0, 1, 0, 0, byte, weight as u8],
+            license: Some(("f1-license.txt".into(), vec![byte])),
+        };
+        let (a, b) = ("Lenpitsu No Such Font A", "Lenpitsu No Such Font B");
+        let carried = |name: &str, byte: u8| LayoutCache {
+            carried: Carried { fonts: vec![font(name, 400, byte), font(name, 700, byte)], auto: [name.to_string()].into() },
+            ..LayoutCache::default()
+        };
+        for embedding in [FontEmbedding::Auto, FontEmbedding::Chosen] {
+            for (draft, reflow_only, broken) in [(true, false, false), (true, true, false), (false, true, false), (false, false, false), (false, false, true)] {
+                if embedding == FontEmbedding::Auto && reflow_only {
+                    continue;
+                }
+                let mut d = doc();
+                d.fonts = BaseFonts { body: Some(a.into()), heading: Some(b.into()), math: None };
+                d.embedding = embedding;
+                if embedding == FontEmbedding::Chosen {
+                    d.embed_fonts = vec![a.into(), b.into()];
+                }
+                let mut c = carried(a, 7);
+                c.take_fonts(carried(b, 8));
+                c.break_layout = broken;
+                let opts = SaveOptions { draft, reflow_only, ..SaveOptions::default() };
+                let case = format!("{embedding:?} {draft} {reflow_only} {broken}");
+                let first = save_with(&mut d, &opts, &mut c).unwrap();
+                // The same after going back to what was kept as a version and keeping it once more
+                let mut l = load(&first).unwrap();
+                let again = save_with(&mut l.doc, &opts, &mut l.layout).unwrap();
+                for bytes in [first, again] {
+                    let mut got: Vec<_> = load(&bytes).unwrap().layout.carried.fonts.into_iter().map(|f| (f.family, f.weight, f.data, f.license.unwrap().1)).collect();
+                    got.sort();
+                    let want: Vec<_> = [(a, 7), (b, 8)].into_iter().flat_map(|(n, x)| [400u16, 700].map(|w| (n.to_string(), w, vec![0, 1, 0, 0, x, w as u8], vec![x]))).collect();
+                    assert_eq!(got, want, "{case}");
+                    for p in ["flow/package.xml", "flow/package.opf", "layout/package.opf"] {
+                        let mut r = EpubReader::new(Cursor::new(&bytes)).unwrap();
+                        let Ok(x) = r.read_file(p) else { continue };
+                        let x = String::from_utf8(x).unwrap();
+                        let mut hrefs: Vec<&str> = x.split("href=\"").skip(1).map(|s| s.split('"').next().unwrap()).collect();
+                        let n = hrefs.len();
+                        hrefs.sort_unstable();
+                        hrefs.dedup();
+                        assert_eq!(hrefs.len(), n, "{case} {x}");
+                    }
                 }
             }
         }

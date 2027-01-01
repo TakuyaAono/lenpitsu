@@ -5,6 +5,9 @@ Tags are `frame-xhtml-v<version>`.
 
 ## [Unreleased]
 
+### Fixed
+- Characters that cannot be written in XML 1.0 (such as control characters) are dropped
+
 ### Added
 - `Text::line`: the line within a paragraph. When known, a paragraph becomes one element and the text inside each line flows continuously
 - Combining characters (voiced marks, accents, variation selectors) go into the same element as the character they belong to

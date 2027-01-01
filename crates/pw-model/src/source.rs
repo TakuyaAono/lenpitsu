@@ -206,7 +206,7 @@ pub fn read_source(s: &str) -> (String, Vec<Mark>) {
                 out.push_str(&base.0);
                 let end = text::grapheme_len(&out);
                 marks.extend(base.1.into_iter().map(|m| Mark::new(m.kind, m.range.start + at..m.range.end + at)));
-                if !rt.is_empty() && end > at {
+                if !MarkKind::one_line(&rt).is_empty() && end > at {
                     marks.push(ruby_mark(&marks, at..end, &rt));
                 }
             }
@@ -337,14 +337,20 @@ mod tests {
         Block::new(BlockId::new("p").unwrap(), BlockAttrs::new(BlockKind::Paragraph), &t).with_marks(m)
     }
 
-    /// The form shown to people adds ruby in parentheses and uses no markup. The mapping to the original
-    /// characters is also given for that form. Even if a reading contains line breaks, it is written on one
-    /// line (the text is read line by line, so a remaining break would split the paragraph).
+    /// Even if a reading contains line breaks, it is written on one line (the text is read line by line, so a
+    /// remaining break would split the paragraph).
     #[test]
     fn readings_have_no_line_breaks() {
         assert_eq!(ruby_mark(&[], 0..1, "か\r\n  ん\n").kind, MarkKind::Ruby { text: "か ん".into(), alt: false });
+        assert_eq!(ruby_mark(&[], 0..1, "か\u{1}ん\u{FFFF} \u{1F}").kind, MarkKind::Ruby { text: "かん".into(), alt: false });
+        // A reading with only spaces does not become ruby
+        for rt in [" ", "   ", "\u{3000}", " \u{1} "] {
+            assert_eq!(read_source(&format!("<ruby>漢<rt>{rt}</rt></ruby>字")), ("漢字".to_string(), vec![]), "{rt:?}");
+        }
     }
 
+    /// The form shown to people adds furigana in brackets and uses no markup. How it maps to the original
+    /// characters can be found in that form too.
     #[test]
     fn shown_to_people_without_tags() {
         let raw = r"<ruby>記録<rt>きろく</rt></ruby>を\$5で<ruby>図<rt>と</rt>書<rt>しょ</rt></ruby>$x$";

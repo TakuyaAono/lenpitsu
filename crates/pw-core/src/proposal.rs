@@ -157,9 +157,22 @@ pub struct ProposedEdit {
     pub state: EditState,
     /// A person edited it before accepting (the text by the AI is `original_text`).
     pub original_text: Option<String>,
-    /// The last block that an approval added after another one, and the revision of the document then (so
-    /// that changes approved later go after it).
-    added: Option<(BlockId, u64)>,
+    /// The last block that an approval added after another one, and the revisions at which it came into the
+    /// document, went out, came in again, and so on (these grow with undo and redo). Used to place changes
+    /// approved later after it.
+    added: Option<(BlockId, Vec<u64>)>,
+}
+
+impl ProposedEdit {
+    /// With undo or redo, the added block went out of the document or came in again.
+    fn set_state(&mut self, state: EditState, rev: u64) {
+        if (self.state == EditState::Accepted) != (state == EditState::Accepted)
+            && let Some(a) = &mut self.added
+        {
+            a.1.push(rev);
+        }
+        self.state = state;
+    }
 }
 
 /// A point for the author to check (a contradiction or the like that the AI cannot decide). It does not
@@ -652,7 +665,7 @@ impl ProposalQueue {
         let rev = session.doc().rev();
         if let Some(p) = self.items.iter_mut().find(|p| p.id == id) {
             for (i, last) in added {
-                p.edits[i].added = Some((last, rev));
+                p.edits[i].added = Some((last, vec![rev]));
             }
         }
         if made {
@@ -679,7 +692,7 @@ impl ProposalQueue {
         let r = self.accept_inner(session, id, Some(which), now_ms, before.clone());
         if r.is_err() {
             // If it could not be applied, go back to before the edit
-            self.restore(before);
+            self.restore(before, session.doc().rev());
         }
         r
     }
@@ -689,7 +702,7 @@ impl ProposalQueue {
     pub fn undone(&mut self, seq: u64, doc: &Document) -> bool {
         let Some(m) = self.marks.iter().find(|m| m.seq == seq) else { return false };
         let back: Vec<_> = m.changes.iter().map(|(id, i, before, _)| (id.clone(), *i, before.clone())).collect();
-        self.restore(back);
+        self.restore(back, doc.rev());
         self.refresh(doc);
         true
     }
@@ -699,7 +712,7 @@ impl ProposalQueue {
     pub fn redone(&mut self, seq: u64, doc: &Document) -> bool {
         let Some(m) = self.marks.iter().find(|m| m.seq == seq) else { return false };
         let fwd: Vec<_> = m.changes.iter().map(|(id, i, _, after)| (id.clone(), *i, after.clone())).collect();
-        self.restore(fwd);
+        self.restore(fwd, doc.rev());
         self.refresh(doc);
         true
     }
@@ -719,12 +732,12 @@ impl ProposalQueue {
             .collect()
     }
 
-    fn restore(&mut self, snaps: impl IntoIterator<Item = (String, usize, EditSnap)>) {
+    fn restore(&mut self, snaps: impl IntoIterator<Item = (String, usize, EditSnap)>, rev: u64) {
         for (id, i, s) in snaps {
             // Those changed by undo or redo are shown again
             self.closed.remove(&id);
             if let Some(e) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.edits.get_mut(i)) {
-                e.state = s.state;
+                e.set_state(s.state, rev);
                 e.edit.text = s.text;
                 e.original_text = s.original_text;
             }
@@ -828,6 +841,9 @@ impl ProposalQueue {
         let table = table_range(doc.blocks(), at_target);
         let from = table.as_ref().map_or(at_target, |r| r.end - 1);
         let same = |t: &BlockId| t == target || table.as_ref().is_some_and(|r| doc.index_of(t).is_some_and(|n| r.contains(&n)));
+        // Whether it was in the revision read by the AI that made the proposal (it came in more times than it
+        // went out)
+        let seen = |revs: &[u64]| revs.iter().filter(|r| **r <= base).count() % 2 == 1;
         let all = self.items.iter().enumerate().flat_map(|(p, x)| x.edits.iter().enumerate().map(move |(e, x)| (p, e, x)));
         all.filter_map(|(p, e, x)| {
             // Paragraphs added by a replacement with several lines continue the target itself. They always
@@ -838,9 +854,9 @@ impl ProposalQueue {
             }
             let last = match made.iter().find(|m| p == at && m.0 == e) {
                 Some(m) => &m.1,
-                None => &x.added.as_ref().filter(|a| x.state == EditState::Accepted && a.1 > base)?.0,
+                None => &x.added.as_ref().filter(|a| x.state == EditState::Accepted && !seen(&a.1))?.0,
             };
-            doc.index_of(last).filter(|n| *n > from).map(|_| (rank, last))
+            doc.index_of(last).filter(|n| *n > from).map(|n| ((rank, n), last))
         })
         .max_by_key(|a| a.0)
         .map(|a| a.1.clone())
@@ -923,7 +939,7 @@ impl ProposalQueue {
             if let Some(e) = self.items.iter_mut().find(|p| p.id == id).and_then(|p| p.edits.get_mut(i))
                 && e.state == EditState::Accepted
             {
-                e.state = EditState::Reverted;
+                e.set_state(EditState::Reverted, session.doc().rev());
             }
         }
         self.record(session.last_seq(), before);
@@ -1718,6 +1734,104 @@ mod tests {
                         q.accept(&mut s, p, None, 0).unwrap();
                     }
                     assert_eq!(s.doc().plain_text(), want, "{replace} {split} {cell} {order:?} {one} {undo}");
+                }
+            }
+        }
+    }
+
+    fn step(s: &mut Session, q: &mut ProposalQueue, back: bool) {
+        if back {
+            let r = s.undo().unwrap();
+            q.undone(r.seq, s.doc());
+        } else {
+            let r = s.redo().unwrap();
+            q.redone(r.seq, s.doc());
+        }
+    }
+
+    /// Proposals made while an approval is undone (or reverted) go after what was not in the document then.
+    /// Proposals made after seeing it go right after the paragraph they point to.
+    #[test]
+    fn insertions_proposed_while_undone_keep_their_order() {
+        let add = |q: &mut ProposalQueue, s: &mut Session, t: &str| {
+            let a = id(s.doc(), 0);
+            ask(q, s, vec![edit(a, EditKind::InsertAfter, t)])
+        };
+        for first in [[0, 1], [1, 0]] {
+            for second in [[0, 1], [1, 0]] {
+                // How many to undo, whether the two proposals are made during separate undos, whether they
+                // are made after redoing and seeing the text, and whether `revert` takes the blocks out
+                for (undo, apart, seen, revert) in [(0, false, false, false), (1, false, false, false), (2, false, false, false), (2, true, false, false), (2, false, true, false), (1, false, false, true), (1, true, false, true)] {
+                    let mut s = Session::new(doc(&["一", "二"]));
+                    let mut q = ProposalQueue::new();
+                    let old = [add(&mut q, &mut s, "0\n0b"), add(&mut q, &mut s, "1")];
+                    for i in first {
+                        q.accept(&mut s, &old[i], None, 0).unwrap();
+                    }
+                    let out = |s: &mut Session, q: &mut ProposalQueue| match revert {
+                        true => q.revert(s, None, 0).unwrap(),
+                        false => (0..undo).for_each(|_| step(s, q, true)),
+                    };
+                    let again = |s: &mut Session, q: &mut ProposalQueue| (0..undo).for_each(|_| step(s, q, revert));
+                    out(&mut s, &mut q);
+                    if seen {
+                        again(&mut s, &mut q);
+                    }
+                    let a = add(&mut q, &mut s, "2");
+                    if apart {
+                        again(&mut s, &mut q);
+                        out(&mut s, &mut q);
+                    }
+                    let new = [a, add(&mut q, &mut s, "3")];
+                    if !seen {
+                        again(&mut s, &mut q);
+                    }
+                    for i in second {
+                        q.accept(&mut s, &new[i], None, 0).unwrap();
+                    }
+                    let want = match (undo, first[1]) {
+                        (0, _) => "一\n2\n3\n0\n0b\n1\n二",
+                        _ if seen => "一\n2\n3\n0\n0b\n1\n二",
+                        // The two proposals have seen 1, which was approved first
+                        (1, 0) if !revert => "一\n0\n0b\n2\n3\n1\n二",
+                        _ => "一\n0\n0b\n1\n2\n3\n二",
+                    };
+                    let case = format!("{first:?} {second:?} {undo} {apart} {seen} {revert}");
+                    assert_eq!(s.doc().plain_text(), want, "{case}");
+                    (0..2).for_each(|_| step(&mut s, &mut q, true));
+                    (0..2).for_each(|_| step(&mut s, &mut q, false));
+                    assert_eq!(s.doc().plain_text(), want, "{case}");
+                }
+            }
+        }
+    }
+
+    /// Even if the same paragraph is replaced with several lines twice, an addition proposed earlier goes
+    /// after all the paragraphs that were added.
+    #[test]
+    fn insertions_go_after_every_replacement() {
+        for order in [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]] {
+            // The addition is approved before, between or after the two replacements. `undo` is how many of
+            // the steps so far are undone and redone
+            for (early, mid) in (0..=3).flat_map(|e| (e..=3).map(move |m| (e, m))) {
+                for undo in 0..=2 {
+                    let mut s = Session::new(doc(&["一", "二"]));
+                    let a = id(s.doc(), 0);
+                    let mut q = ProposalQueue::new();
+                    let adds: Vec<String> = (0..3).map(|i| ask(&mut q, &mut s, vec![edit(a.clone(), EditKind::InsertAfter, &i.to_string())])).collect();
+                    let go = |s: &mut Session, q: &mut ProposalQueue, n: std::ops::Range<usize>| order[n].iter().for_each(|i| q.accept(s, &adds[*i], None, 0).unwrap());
+                    go(&mut s, &mut q, 0..early);
+                    for (n, text) in ["壱\n続き", "弐\n次\n次の次"].into_iter().enumerate() {
+                        let p = ask(&mut q, &mut s, vec![edit(a.clone(), EditKind::Replace, text)]);
+                        q.accept(&mut s, &p, None, 0).unwrap();
+                        if n == 0 {
+                            go(&mut s, &mut q, early..mid);
+                        }
+                    }
+                    (0..undo).for_each(|_| step(&mut s, &mut q, true));
+                    (0..undo).for_each(|_| step(&mut s, &mut q, false));
+                    go(&mut s, &mut q, mid..3);
+                    assert_eq!(s.doc().plain_text(), "弐\n次\n次の次\n続き\n0\n1\n2\n二", "{order:?} {early} {mid} {undo}");
                 }
             }
         }

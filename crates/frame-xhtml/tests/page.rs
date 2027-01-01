@@ -46,7 +46,7 @@ fn far_apart_runs_are_not_merged_and_text_is_escaped() {
     let page = Page {
         width: 200.0,
         height: 300.0,
-        items: vec![text(10.0, "a<b", 30.0, 0.0), text(150.0, "&", 10.0, 0.0)],
+        items: vec![text(10.0, "a\u{1}<\u{FFFF}b", 30.0, 0.0), text(150.0, "&", 10.0, 0.0)],
         src_ids: vec![],
     };
     let x = page_xhtml(&page, &PageOptions { title: "t".into(), lang: "ja".into(), css_href: "c.css".into() });

@@ -381,6 +381,24 @@ fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &Fo
     out
 }
 
+/// If file names clash in what came from another file (such as when going back to an earlier version), all of
+/// them get new names. Written with the clash, the contents of one would be replaced with those of the other.
+pub(crate) fn with_own_names(mut fonts: Vec<EmbeddedFont>) -> Vec<EmbeddedFont> {
+    let clash = |a: &EmbeddedFont, b: &EmbeddedFont| a.name == b.name || a.family != b.family && matches!((&a.license, &b.license), (Some(a), Some(b)) if a.0 == b.0);
+    if !fonts.iter().enumerate().any(|(i, a)| fonts[..i].iter().any(|b| clash(a, b))) {
+        return fonts;
+    }
+    let first: Vec<usize> = fonts.iter().map(|f| 1 + fonts.iter().position(|x| x.family == f.family).unwrap_or(0)).collect();
+    for (i, f) in fonts.iter_mut().enumerate() {
+        let ext = f.name.rsplit('.').next().unwrap_or("ttf");
+        f.name = format!("f{}-{}.{ext}", i + 1, f.weight);
+        if let Some(l) = &mut f.license {
+            l.0 = format!("f{}-license.txt", first[i]);
+        }
+    }
+    fonts
+}
+
 /// A copy without the fonts that must not go into PDF, and the names of the fonts removed.
 pub(crate) fn for_pdf(doc: &Document, book: &FontBook) -> (Document, Vec<String>) {
     let mut d = doc.clone();

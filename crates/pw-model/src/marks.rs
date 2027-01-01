@@ -56,8 +56,10 @@ impl MarkKind {
         MarkKind::Math { latex: out, display }
     }
 
-    /// Makes it one line: each line break becomes one space, and spaces at both ends are removed.
+    /// Makes it one line: each line break becomes one space, and spaces at both ends and characters that
+    /// cannot be in the text (such as control characters) are removed.
     pub fn one_line(text: &str) -> String {
+        let text: String = text.chars().filter(|c| matches!(c, '\n' | '\r') || crate::block::fits(*c)).collect();
         let lines: Vec<&str> = text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty()).collect();
         lines.join(" ")
     }
