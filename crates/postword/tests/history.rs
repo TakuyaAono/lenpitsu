@@ -293,6 +293,52 @@ fn what_stays_when_going_back() {
     assert_eq!(a.path(), Some(t.0.join("図書室だより.epub").as_path()));
 }
 
+/// Fonts that were in a version remain when it is brought back and saved, even if they are not on this PC.
+#[test]
+fn fonts_in_a_version_come_back() {
+    let t = Tmp::new("fonts");
+    let family = "Lenpitsu No Such Font";
+    let mut d = doc(&["一", "二"]);
+    d.fonts.body = Some(family.into());
+    d.embedding = pw_model::FontEmbedding::Chosen;
+    d.embed_fonts = vec![family.into()];
+    // Make a document with fonts inside (the contents need not be readable)
+    let plain = pw_export::save(&mut d, &pw_export::SaveOptions::default()).unwrap();
+    let made = common::add_to_epub(&plain, "shared/fonts/old-400.ttf", &[0, 1, 0, 0, 7, 7], |name, s| {
+        if name != "postword/manifest.json" {
+            return s;
+        }
+        let mut v: serde_json::Value = serde_json::from_str(&s).unwrap();
+        v["embedded_fonts"] = serde_json::json!([{ "family": family, "files": [[400, "shared/fonts/old-400.ttf"]] }]);
+        v.to_string()
+    });
+    let fonts = |p: &std::path::Path| pw_export::load(&std::fs::read(p).unwrap()).unwrap().layout.carried_fonts();
+    let p = t.0.join("字.epub");
+    std::fs::write(&p, &made).unwrap();
+    assert_eq!(fonts(&p), [family]);
+    let mut a = t.app(doc(&["空"]));
+    a.open_path(&p);
+    let mut h = common::show(a, (1264.0, 784.0), 1.0 / 60.0, 3);
+    run(&mut h, ids::HISTORY);
+    press(&mut h, "history-keep");
+    // After saving without the fonts and opening again, they are gone
+    {
+        let d = h.state_mut().session_and_ai().0.doc_for_ops();
+        d.fonts.body = None;
+        d.embed_fonts.clear();
+    }
+    insert(&mut h, 0, "新");
+    assert!(h.state_mut().save_as(&p, true));
+    assert!(fonts(&p).is_empty());
+    h.state_mut().open_path(&p);
+    settle(&mut h);
+    select(&mut h, 0);
+    press(&mut h, "history-back");
+    assert!(h.state_mut().save_as(&p, true));
+    assert_eq!(h.state().session().doc().fonts.body.as_deref(), Some(family));
+    assert_eq!(fonts(&p), [family]);
+}
+
 #[test]
 fn a_long_note_and_the_command() {
     let t = Tmp::new("note");

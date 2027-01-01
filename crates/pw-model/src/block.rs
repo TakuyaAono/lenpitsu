@@ -313,7 +313,13 @@ impl Block {
 /// Removes line breaks and characters that cannot be written in XML (control characters and so on). Tabs
 /// stay.
 pub(crate) fn strip_newlines(s: &str) -> String {
-    s.chars().filter(|c| *c == '\t' || !(*c < ' ' || matches!(*c, '\u{FFFE}' | '\u{FFFF}'))).collect()
+    s.chars().filter(|c| fits(*c)).collect()
+}
+
+/// Whether the character can be in the text. When counting the positions of formatting, characters that
+/// cannot are removed first (removing them later would shift the positions).
+pub fn fits(c: char) -> bool {
+    c == '\t' || !(c < ' ' || matches!(c, '\u{FFFE}' | '\u{FFFF}'))
 }
 
 #[cfg(test)]

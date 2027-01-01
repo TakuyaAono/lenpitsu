@@ -340,6 +340,86 @@ fn recovery_does_not_replace_unsaved_work() {
     assert!(first(&b).starts_with('あ') && f.is_file());
 }
 
+/// An autosaved file left by an earlier Lenpitsu with the same number is neither deleted nor overwritten when
+/// the same document is opened and "Later" is chosen. Recovery does not delete it either when the new copy
+/// cannot be written.
+#[test]
+fn leftovers_under_our_own_number_are_safe() {
+    let r = root("same-number");
+    let p = r.join("a.epub");
+    assert!(app(&r).save_as(&p, false));
+    let own = r.join("autosave").join(std::process::id().to_string());
+    let old = left(&r, 4_000_000_009, "い", Some(&p));
+    std::fs::create_dir_all(&own).unwrap();
+    // With the same name as a place it wrote itself it would look like its own, so use a copy with the number
+    // of another document
+    let text = std::fs::read(&old).unwrap();
+    let id = "00000000-0000-4000-8000-00000000000a";
+    let made = common::rewrite_epub(&text, |_, s| s.replace(old.file_stem().unwrap().to_str().unwrap(), id));
+    let file = own.join(format!("{id}.epub"));
+    std::fs::write(&file, &made).unwrap();
+    std::fs::write(file.with_extension("path"), p.to_str().unwrap()).unwrap();
+    std::fs::remove_dir_all(old.parent().unwrap()).unwrap();
+    std::fs::write(&p, common::rewrite_epub(&std::fs::read(&p).unwrap(), |_, s| s.replace(old.file_stem().unwrap().to_str().unwrap(), id))).unwrap();
+
+    let mut b = app(&r);
+    b.open_path(&p);
+    assert_eq!(b.find_recoverable(), 1);
+    // After "Later", write, autosave and save
+    type_one(&mut b, "う");
+    let now = b.autosave_now().unwrap();
+    assert_ne!(now, file);
+    assert_eq!(std::fs::read(&file).unwrap(), made);
+    assert_eq!(b.autosave_now().unwrap(), now, "自分のものは上書きする");
+    assert!(b.save_as(&p, false));
+    assert!(!now.exists());
+    assert_eq!(std::fs::read(&file).unwrap(), made);
+    assert_eq!(b.find_recoverable(), 1, "次に探しても見つかる");
+    // Recovery writes a copy before deleting
+    let mut c = app(&r);
+    c.open_path(&p);
+    c.find_recoverable();
+    c.recover(0).unwrap();
+    assert!(first(&c).starts_with('い'), "{}", first(&c));
+    assert!(!file.exists() && c.autosave_now().unwrap().is_file());
+}
+
+/// Even if the clock of the PC went back, the autosaved files of a running Lenpitsu do not count as left by a
+/// crash. Those of another program with the same number are found.
+#[test]
+fn a_running_lenpitsu_is_not_taken_for_a_crash() {
+    let r = root("clock");
+    let sleep = |mut c: std::process::Command| c.stdin(std::process::Stdio::null()).stdout(std::process::Stdio::null()).stderr(std::process::Stdio::null()).spawn().unwrap();
+    let mut same = std::process::Command::new(std::env::current_exe().unwrap());
+    same.args(["--ignored", "--exact", "wait_for_a_while"]);
+    let mut other = std::process::Command::new(if cfg!(windows) { "ping" } else { "sleep" });
+    if cfg!(windows) {
+        other.args(["-n", "30", "127.0.0.1"]);
+    } else {
+        other.arg("30");
+    }
+    for (c, found) in [(same, 0), (other, 1)] {
+        let mut child = sleep(c);
+        let f = left(&r, child.id(), "い", None);
+        // As if written 1 hour before the start
+        let t = std::time::SystemTime::now() - std::time::Duration::from_secs(3600);
+        std::fs::File::options().write(true).open(&f).unwrap().set_modified(t).unwrap();
+        let n = app(&r).find_recoverable();
+        child.kill().unwrap();
+        child.wait().unwrap();
+        assert_eq!(n, found);
+        assert_eq!(app(&r).find_recoverable(), 1, "終われば見つかる");
+        std::fs::remove_dir_all(f.parent().unwrap()).unwrap();
+    }
+}
+
+/// Used by the test above in place of a running Lenpitsu.
+#[test]
+#[ignore = "待つだけ"]
+fn wait_for_a_while() {
+    std::thread::sleep(std::time::Duration::from_secs(30));
+}
+
 /// With two of them, recovers or discards the one on the row that was pressed. The other is not deleted.
 #[test]
 fn the_recovery_window_acts_on_the_row_you_press() {

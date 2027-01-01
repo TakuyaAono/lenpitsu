@@ -214,7 +214,10 @@ pub fn read_source(s: &str) -> (String, Vec<Mark>) {
             continue;
         }
         let c = rest.chars().next().expect("残りがある");
-        out.push(c);
+        // Removing characters that cannot be in the text later would shift the positions of the formatting
+        if crate::block::fits(c) {
+            out.push(c);
+        }
         i += c.len_utf8();
     }
     (out, marks)

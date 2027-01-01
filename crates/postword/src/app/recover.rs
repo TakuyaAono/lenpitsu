@@ -36,12 +36,35 @@ impl Recoverable {
     }
 }
 
-/// Whether the process that wrote the autosave at `written` (UNIX seconds) is still running. One that started
-/// after the writing is another process, even with the same number.
+/// The places where this Lenpitsu wrote autosaved files.
+static WRITTEN: std::sync::Mutex<std::collections::BTreeSet<PathBuf>> = std::sync::Mutex::new(std::collections::BTreeSet::new());
+
+/// Remembers a place this process decided to write to.
+pub(super) fn claim(file: &Path) {
+    WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).insert(file.to_path_buf());
+}
+
+/// Even in the location for its own number, a file it does not remember was left by an earlier Lenpitsu with
+/// the same number. It must be neither deleted nor overwritten.
+pub(super) fn is_ours(file: &Path) -> bool {
+    WRITTEN.lock().unwrap_or_else(std::sync::PoisonError::into_inner).contains(file)
+}
+
+/// Whether the executable of the running process is called `name`, the same as this one. When the clock of
+/// the PC goes back, the time does not tell them apart, so with the same number and the same name, the
+/// Lenpitsu that wrote the autosave counts as still running (if that is wrong, the file is found the next
+/// time, after that process ends).
+fn same_program(name: Option<String>) -> bool {
+    let own = std::env::current_exe().ok().and_then(|p| Some(p.file_name()?.to_string_lossy().to_lowercase()));
+    name.is_some() && name.map(|n| n.trim_end_matches(" (deleted)").to_lowercase()) == own
+}
+
+/// Whether the process that wrote the autosave at `written` (UNIX seconds) is still running. Another program
+/// that started after the writing is not the same, even with the same number.
 #[cfg(windows)]
 fn process_alive(pid: u32, written: u64) -> bool {
     use windows::Win32::Foundation::{CloseHandle, FILETIME, STILL_ACTIVE};
-    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_QUERY_LIMITED_INFORMATION};
+    use windows::Win32::System::Threading::{GetExitCodeProcess, GetProcessTimes, OpenProcess, PROCESS_NAME_WIN32, PROCESS_QUERY_LIMITED_INFORMATION, QueryFullProcessImageNameW};
     unsafe {
         let Ok(h) = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, false, pid) else {
             // Cannot be opened: it has ended (lack of permission alone would mean it is running, but that
@@ -52,10 +75,13 @@ fn process_alive(pid: u32, written: u64) -> bool {
         let ok = GetExitCodeProcess(h, &mut code).is_ok();
         let (mut made, mut x, mut y, mut z) = <(FILETIME, FILETIME, FILETIME, FILETIME)>::default();
         let known = GetProcessTimes(h, &mut made, &mut x, &mut y, &mut z).is_ok();
+        let (mut path, mut n) = (vec![0u16; 32_768], 32_768u32);
+        let named = QueryFullProcessImageNameW(h, PROCESS_NAME_WIN32, windows::core::PWSTR(path.as_mut_ptr()), &mut n).is_ok();
+        let name = named.then(|| String::from_utf16_lossy(&path[..n as usize]).rsplit('\\').next().unwrap_or_default().to_string());
         let _ = CloseHandle(h);
         // A time counted in 100 nanoseconds from 1601, to UNIX seconds
         let started = ((u64::from(made.dwHighDateTime) << 32 | u64::from(made.dwLowDateTime)) / 10_000_000).saturating_sub(11_644_473_600);
-        ok && code == STILL_ACTIVE.0 as u32 && !(known && started > written + 1)
+        ok && code == STILL_ACTIVE.0 as u32 && (same_program(name) || !(known && started > written + 1))
     }
 }
 
@@ -66,7 +92,8 @@ fn process_alive(pid: u32, written: u64) -> bool {
     // is counted in 1/100 seconds from the start of the OS
     let ticks = stat.rsplit_once(')').and_then(|(_, rest)| rest.split_whitespace().nth(19)?.parse::<u64>().ok());
     let boot = std::fs::read_to_string("/proc/stat").ok().and_then(|s| s.lines().find_map(|l| l.strip_prefix("btime "))?.trim().parse::<u64>().ok());
-    !ticks.zip(boot).is_some_and(|(t, b)| b + t / 100 > written + 1)
+    let name = std::fs::read_link(format!("/proc/{pid}/exe")).ok().and_then(|p| Some(p.file_name()?.to_string_lossy().to_string()));
+    same_program(name) || !ticks.zip(boot).is_some_and(|(t, b)| b + t / 100 > written + 1)
 }
 
 #[cfg(not(any(windows, target_os = "linux")))]
@@ -76,20 +103,22 @@ fn process_alive(_pid: u32, _written: u64) -> bool {
 
 /// Looks under `root` for autosaved files left by processes that are no longer running (newest first).
 ///
-/// The process may have the same number as a Lenpitsu that crashed earlier, so files are not left out by the
-/// number alone (those written by this process count as running).
+/// The process may have the same number as a Lenpitsu that crashed earlier, so the location for its own
+/// number is also searched, except for what it wrote itself.
 pub fn find(root: &Path) -> Vec<Recoverable> {
     let mut out = Vec::new();
     let Ok(dirs) = std::fs::read_dir(root) else { return out };
     for d in dirs.flatten() {
         let Some(pid) = d.file_name().to_str().and_then(|s| s.parse::<u32>().ok()) else { continue };
         let Ok(files) = std::fs::read_dir(d.path()) else { continue };
-        let files: Vec<_> = files.flatten().collect();
+        let mut files: Vec<_> = files.flatten().collect();
         let time = |f: &std::fs::DirEntry| {
             let t = f.metadata().and_then(|m| m.modified()).ok()?;
             t.duration_since(std::time::UNIX_EPOCH).ok().map(|d| d.as_secs())
         };
-        if process_alive(pid, files.iter().filter_map(time).max().unwrap_or(u64::MAX - 1)) {
+        if pid == std::process::id() {
+            files.retain(|f| !is_ours(&f.path()));
+        } else if process_alive(pid, files.iter().filter_map(time).max().unwrap_or(u64::MAX - 1)) {
             continue;
         }
         if files.is_empty() {
@@ -200,7 +229,6 @@ impl App {
         if let Some(now) = copied {
             self.autosaved_rev = self.session.doc().rev();
             self.autosaved_format = self.format();
-            // If a process with the same number left it, it is the same as the place just written to
             if now != r.file {
                 remove(&r);
             }
@@ -362,6 +390,7 @@ mod tests {
             std::fs::create_dir_all(&d).unwrap();
             std::fs::write(d.join("a.epub"), b"x").unwrap();
         }
+        claim(&root.join(own.to_string()).join("a.epub"));
         std::fs::write(root.join("4000000001").join("a.path"), Path::new("文書").join("原稿.epub").to_str().unwrap()).unwrap();
         let found = find(&root);
         assert_eq!(found.len(), 1);
@@ -371,9 +400,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// Finds the autosave even if the number of the ended process is now used by another program (here, this
-    /// test). Empty places are cleaned up.
-    #[cfg(any(windows, target_os = "linux"))]
+    /// Even with the same number as a Lenpitsu that ended, everything except what it wrote itself is found,
+    /// whatever the time of writing. Empty locations are removed.
     #[test]
     fn finds_files_of_a_reused_process_number() {
         let root = std::env::temp_dir().join(format!("pw-recover-reused-{}", std::process::id()));
@@ -381,10 +409,10 @@ mod tests {
         let d = root.join(std::process::id().to_string());
         std::fs::create_dir_all(&d).unwrap();
         std::fs::write(d.join("a.epub"), b"x").unwrap();
-        assert_eq!(find(&root), [], "書いたのは、いま動いているプロセス");
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(3 * 86_400);
-        std::fs::File::options().write(true).open(d.join("a.epub")).unwrap().set_modified(old).unwrap();
-        assert_eq!(find(&root).len(), 1);
+        std::fs::write(d.join("b.epub"), b"x").unwrap();
+        claim(&d.join("b.epub"));
+        let found = find(&root);
+        assert!(found.len() == 1 && found[0].file == d.join("a.epub"));
         let empty = root.join("4000000001");
         std::fs::create_dir_all(&empty).unwrap();
         find(&root);

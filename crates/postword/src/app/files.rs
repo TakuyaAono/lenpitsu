@@ -1006,12 +1006,13 @@ impl App {
         }
         let mut doc = doc.clone();
         let mut cache = self.layout_cache.for_draft();
-        let file = dir.join(format!("{}.epub", self.autosave_stem()));
+        let file = self.own_autosave_file(&dir);
         // Also write the original location (to show which document it was on recovery)
         let hint = self.path.clone().or_else(|| self.save_hint.clone());
         Some(move || {
             std::fs::create_dir_all(&dir).ok()?;
             let bytes = pw_export::save_with(&mut doc, &opts, &mut cache).ok()?;
+            super::recover::claim(&file);
             write_atomic(&file, &bytes).ok()?;
             let side = file.with_extension("path");
             match hint {
@@ -1033,9 +1034,11 @@ impl App {
             let _ = s.thread.join();
         }
         let Some(dir) = self.own_autosave_dir() else { return };
-        let stem = self.autosave_stem();
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.epub")));
-        let _ = std::fs::remove_file(dir.join(format!("{stem}.path")));
+        let file = self.own_autosave_file(&dir);
+        if super::recover::is_ours(&file) {
+            let _ = std::fs::remove_file(&file);
+            let _ = std::fs::remove_file(file.with_extension("path"));
+        }
         // Remove the folder too once it is empty (if it is not empty, this simply fails)
         let _ = std::fs::remove_dir(&dir);
     }
@@ -1044,6 +1047,15 @@ impl App {
     /// autosave of another running Lenpitsu is not mistaken for a document that ended without being saved.
     pub(super) fn own_autosave_dir(&self) -> Option<PathBuf> {
         Some(self.autosave_root.as_ref()?.join(std::process::id().to_string()))
+    }
+
+    /// The autosave file of the current document. If there is one left by an earlier Lenpitsu with the same
+    /// number, another name is used (it may be the only copy).
+    fn own_autosave_file(&self, dir: &Path) -> PathBuf {
+        let stem = self.autosave_stem();
+        let names = || (0..100).map(|n| dir.join(format!("{stem}{}.epub", "-".repeat(n))));
+        let own = names().find(|f| f.exists() && super::recover::is_ours(f));
+        own.or_else(|| names().find(|f| !f.exists())).unwrap_or_else(|| dir.join(format!("{}.epub", pw_export::new_uuid_urn().trim_start_matches("urn:uuid:"))))
     }
 
     fn autosave_stem(&self) -> String {

@@ -36,6 +36,16 @@ pub fn rewrite_epub(bytes: &[u8], edit: impl Fn(&str, String) -> String) -> Vec<
     to.finish().unwrap().into_inner()
 }
 
+/// After [`rewrite_epub`], adds one file.
+#[allow(dead_code)]
+pub fn add_to_epub(bytes: &[u8], name: &str, data: &[u8], edit: impl Fn(&str, String) -> String) -> Vec<u8> {
+    use std::io::{Cursor, Write};
+    let mut to = zip::ZipWriter::new_append(Cursor::new(rewrite_epub(bytes, edit))).unwrap();
+    to.start_file(name, zip::write::SimpleFileOptions::default()).unwrap();
+    to.write_all(data).unwrap();
+    to.finish().unwrap().into_inner()
+}
+
 /// A document with paragraphs only. The paragraph numbers from the 2nd on start at `p_1`.
 #[allow(dead_code)]
 pub fn paragraphs(texts: &[&str]) -> pw_model::Document {

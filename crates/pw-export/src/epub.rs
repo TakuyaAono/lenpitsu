@@ -289,6 +289,19 @@ impl LayoutCache {
         Self { carried: self.carried.clone(), ..Self::default() }
     }
 
+    /// When replacing the document with what was opened from `from`, takes over the fonts in it. For those
+    /// not in `from`, the current ones stay.
+    pub fn take_fonts(&mut self, from: Self) {
+        let mut new = from.carried;
+        if new.fonts.is_empty() {
+            return;
+        }
+        let old = std::mem::take(&mut self.carried.fonts);
+        let more: Vec<_> = old.into_iter().filter(|f| !new.fonts.iter().any(|n| n.family == f.family)).collect();
+        new.fonts.extend(more);
+        self.carried = new;
+    }
+
     /// Names of the fonts that were in the opened file.
     pub fn carried_fonts(&self) -> Vec<String> {
         self.carried.fonts.iter().map(|f| f.family.clone()).collect()
@@ -838,12 +851,12 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         m
     });
     let mut blocks = Vec::new();
-    // To find pictures and the like whose names do not appear in the text of the chapters
-    let mut media: Vec<&str> = pkg
+    // To find pictures and other files that no chapter points to
+    let mut media: Vec<String> = pkg
         .manifest
         .iter()
         .filter(|i| ["image/", "audio/", "video/"].iter().any(|t| i.media_type.starts_with(t)))
-        .map(|i| i.href.rsplit('/').next().unwrap_or(&i.href))
+        .map(|i| resolve_href(&root.full_path, &i.href))
         .collect();
     let mut ids = IdGen::new();
     let mut pictures: std::collections::HashMap<String, (ImageData, bool)> = Default::default();
@@ -855,7 +868,10 @@ pub fn load(bytes: &[u8]) -> Result<Loaded, String> {
         }
         let path = resolve_href(&root.full_path, &item.href);
         let x = r.read_string(&path).map_err(|e| pw_i18n::t!("export-file-unreadable", path = path.clone(), error = e.to_string()))?;
-        media.retain(|n| !x.contains(n));
+        if !media.is_empty() {
+            let used = references(&x, &path);
+            media.retain(|n| !used.contains(n));
+        }
         flow::read_chapter(&x, &mut blocks, &mut ids, &mut notes, manifest.is_some()).map_err(|e| format!("{path}: {e}"))?;
         for p in std::mem::take(&mut notes.pictures) {
             let Some(b) = blocks.iter_mut().rfind(|b| b.id == p.block) else { continue };
@@ -995,7 +1011,19 @@ fn toc_changes(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, doc:
 
 const NCX: &str = "application/x-dtbncx+xml";
 
-/// The parts of an EPUB made by other software that would be lost when Lenpitsu saves it again.
+/// The parts of an EPUB from other software that are lost when Lenpitsu saves it again. The files (paths in
+/// the zip) that the quoted parts of a chapter may point to. Also looks inside `srcset` and `url(...)`.
+fn references(xhtml: &str, path: &str) -> std::collections::HashSet<String> {
+    let mut out = std::collections::HashSet::new();
+    // Pictures written inline (data:) and long text are not file names
+    for t in xhtml.split(['"', '\'']).filter(|t| t.len() < 2000 && !t.starts_with("data:")) {
+        let t = t.replace("&amp;", "&");
+        out.insert(resolve_href(path, t.trim()));
+        out.extend(t.split([' ', ',', '(', ')', '\t', '\n', '\r']).filter(|p| !p.is_empty()).map(|p| resolve_href(path, p)));
+    }
+    out
+}
+
 fn lost_parts(r: &mut EpubReader<Cursor<&[u8]>>, opf: &str, pkg: &Package, blocks: &[pw_model::Block], media: bool, ours: Option<&AppManifest>) -> Vec<PackagePart> {
     let mut out = Vec::new();
     let fonts: Vec<&str> = ours.iter().flat_map(|m| &m.embedded_fonts).flat_map(|f| &f.files).map(|f| f.1.as_str()).collect();
@@ -1673,6 +1701,29 @@ mod tests {
         got.sort();
         use PackagePart::*;
         assert_eq!(got, [Style, Media, Metadata, Vertical, Chapters, Links]);
+    }
+
+    /// A picture used nowhere is reported even if its name is the same as the end of another picture's name,
+    /// or the same in another folder. Used ones are not reported.
+    #[test]
+    fn unused_media_are_found_by_their_whole_path() {
+        let mut d = doc();
+        let bytes = save(&mut d, &SaveOptions { reflow_only: true, ..SaveOptions::default() }).unwrap();
+        let lost = |href: &str, used: &str| {
+            let b = rewrite(&bytes, |n, s| match n {
+                FLOW_ONLY_OPF => Some(s.replace("</manifest>", &format!("<item id='c' href='{href}' media-type='image/jpeg'/></manifest>"))),
+                _ if n.ends_with("ch-001.xhtml") => Some(s.replace("</body>", &format!("{used}</body>"))),
+                _ => Some(s),
+            });
+            load(&b).unwrap().notes.package.contains(&PackagePart::Media)
+        };
+        assert!(lost("img/1.jpg", "<p><img src='../img/fig1.jpg' alt=''/></p>"));
+        assert!(lost("img/1.jpg", "<p><img src='../other/1.jpg' alt=''/></p>"));
+        assert!(lost("img/1.jpg", "<p>img/1.jpg</p>"));
+        for used in ["<img src='../img/1.jpg'/>", "<img src=\"../img/%31.jpg#x\"/>", "<svg><image xlink:href='../img/1.jpg'/></svg>", "<p style='background: url(../img/1.jpg)'>x</p>", "<img src='a' srcset='b.jpg 1x, ../img/1.jpg 2x'/>"] {
+            assert!(!lost("img/1.jpg", used), "{used}");
+        }
+        assert!(!lost("img/a%20&amp;%20(b).jpg", "<img src='../img/a & (b).jpg'/>".replace(" & ", " &amp; ").as_str()));
     }
 
     use pw_model::{BlockAttrs, BlockKind, Op, Transaction};

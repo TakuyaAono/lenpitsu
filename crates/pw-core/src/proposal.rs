@@ -157,6 +157,9 @@ pub struct ProposedEdit {
     pub state: EditState,
     /// A person edited it before accepting (the text by the AI is `original_text`).
     pub original_text: Option<String>,
+    /// The last block that an approval added after another one, and the revision of the document then (so
+    /// that changes approved later go after it).
+    added: Option<(BlockId, u64)>,
 }
 
 /// A point for the author to check (a contradiction or the like that the AI cannot decide). It does not
@@ -380,6 +383,7 @@ fn checked(doc: &Document, base_rev: u64, mut e: Edit, seen: &mut HashSet<(Block
             edit: e,
             state: EditState::Pending,
             original_text: None,
+            added: None,
         });
     }
     let mut target = e.target.clone().ok_or(ProposeError::NoTarget)?;
@@ -431,6 +435,7 @@ fn checked(doc: &Document, base_rev: u64, mut e: Edit, seen: &mut HashSet<(Block
         edit: e,
         state: EditState::Pending,
         original_text: None,
+        added: None,
     })
 }
 
@@ -634,14 +639,25 @@ impl ProposalQueue {
         now_ms: u64,
         before: Vec<(String, usize, EditSnap)>,
     ) -> Result<(), ModelError> {
-        let (tx, done) = self.accept_tx(session.doc(), id, which)?;
+        let (tx, done, added) = self.plan(session.doc(), id, which)?;
         if done.is_empty() {
             return Ok(());
         }
+        // An approval that does not change the text makes no transaction. Do not rewrite the record of the
+        // transaction before it
+        let made = !tx.ops.is_empty();
         session.break_coalescing();
         session.commit(tx, Coalesce::Never, now_ms)?;
         self.mark_accepted(id, &done);
-        self.record(session.last_seq(), before);
+        let rev = session.doc().rev();
+        if let Some(p) = self.items.iter_mut().find(|p| p.id == id) {
+            for (i, last) in added {
+                p.edits[i].added = Some((last, rev));
+            }
+        }
+        if made {
+            self.record(session.last_seq(), before);
+        }
         self.refresh(session.doc());
         Ok(())
     }
@@ -797,6 +813,34 @@ impl ProposalQueue {
         id: &str,
         which: Option<usize>,
     ) -> Result<(Transaction, Vec<usize>), ModelError> {
+        self.plan(doc, id, which).map(|(tx, done, _)| (tx, done))
+    }
+
+    /// Among what changes approved earlier added after `target`, the last block that comes before the `i`-th
+    /// change of proposal `id`. What was already in the document when the AI that made the proposal read it
+    /// does not count (the AI chose the place knowing it).
+    fn added_before(&self, doc: &Document, id: &str, i: usize, target: &BlockId) -> Option<BlockId> {
+        let at = self.items.iter().position(|p| p.id == id)?;
+        let base = self.items[at].base_rev;
+        let from = doc.index_of(target)?;
+        // Paragraphs added by a replacement with several lines continue the target itself. They always come
+        // before additions
+        let rank = |p: usize, e: usize, x: &ProposedEdit| (x.edit.kind == EditKind::InsertAfter).then_some((p, e));
+        self.items[..=at]
+            .iter()
+            .enumerate()
+            .flat_map(|(p, x)| x.edits.iter().enumerate().map(move |(e, x)| (p, e, x)))
+            .chain(self.items[at + 1..].iter().flat_map(|x| x.edits.iter().filter(|e| e.edit.kind == EditKind::Replace).map(|e| (usize::MAX, 0, e))))
+            .filter(|(p, e, x)| x.state == EditState::Accepted && x.edit.target.as_ref() == Some(target) && rank(*p, *e, x).is_none_or(|r| r < (at, i)))
+            .filter_map(|(p, e, x)| x.added.as_ref().filter(|a| a.1 > base && doc.index_of(&a.0).is_some_and(|n| n > from)).map(|a| (rank(p, e, x), &a.0)))
+            .max_by_key(|a| a.0)
+            .map(|a| a.1.clone())
+    }
+
+    /// The transaction of the changes to approve, the numbers of the changes, and the last block of each
+    /// change that added something after a block.
+    #[allow(clippy::type_complexity)]
+    fn plan(&self, doc: &Document, id: &str, which: Option<usize>) -> Result<(Transaction, Vec<usize>, Vec<(usize, BlockId)>), ModelError> {
         let p = self
             .get(id)
             .ok_or_else(|| ModelError::Invalid(format!("提案 {id} がない")))?;
@@ -812,13 +856,22 @@ impl ProposalQueue {
         // the neighboring blocks)
         let mut scratch = doc.clone();
         let mut tails = Tails::new();
+        let mut added = Vec::new();
         for &i in &done {
-            let ops = ops_for_edit(&mut scratch, &p.edits[i].edit, &mut tails)?;
+            let e = &p.edits[i].edit;
+            if let (EditKind::InsertAfter, Some(t)) = (e.kind, &e.target)
+                && !tails.contains_key(t)
+                && let Some(last) = self.added_before(doc, id, i, t)
+            {
+                tails.insert(t.clone(), last);
+            }
+            let ops = ops_for_edit(&mut scratch, e, &mut tails)?;
+            added.extend(last_inserted(&ops).map(|last| (i, last)));
             tx.ops.extend(ops.iter().cloned());
             scratch.apply(Transaction { ops, ..Transaction::new(Origin::System) })?;
         }
         done.sort_unstable();
-        Ok((tx, done))
+        Ok((tx, done, added))
     }
 
     /// Replaces the text of a pending change with what a person edited (it is accepted after this). The text
@@ -1544,6 +1597,92 @@ mod tests {
 
     fn state(q: &ProposalQueue, id: &str, i: usize) -> EditState {
         q.get(id).unwrap().edits[i].state.clone()
+    }
+
+    fn ask(q: &mut ProposalQueue, s: &mut Session, edits: Vec<Edit>) -> String {
+        let rev = s.doc().rev();
+        q.propose(s, AiPolicy::Approval, DeleteGuard::default(), "c", rev, edits, "", "", 0).unwrap().id().to_string()
+    }
+
+    /// Changes that add after the same paragraph end up in the order of the proposal, whatever the order in
+    /// which they are approved one at a time. The same as approving them together.
+    #[test]
+    fn insertions_keep_their_order_one_by_one() {
+        let orders = [[0, 1, 2], [0, 2, 1], [1, 0, 2], [1, 2, 0], [2, 0, 1], [2, 1, 0]];
+        for (replace, want) in [(false, "一\nあ\nい\nう\n二"), (true, "壱\n続き\nあ\nう\n二")] {
+            for order in orders {
+                for split in [false, true] {
+                    let mut s = Session::new(doc(&["一", "二"]));
+                    let a = id(s.doc(), 0);
+                    let mid = if replace { edit(a.clone(), EditKind::Replace, "壱\n続き") } else { edit(a.clone(), EditKind::InsertAfter, "い") };
+                    let edits = vec![edit(a.clone(), EditKind::InsertAfter, "あ"), mid, edit(a.clone(), EditKind::InsertAfter, "う")];
+                    let mut q = ProposalQueue::new();
+                    // Within one proposal, and across separate proposals
+                    let at: Vec<(String, usize)> = if split {
+                        edits.into_iter().map(|e| (ask(&mut q, &mut s, vec![e]), 0)).collect()
+                    } else {
+                        let p = ask(&mut q, &mut s, edits);
+                        (0..3).map(|i| (p.clone(), i)).collect()
+                    };
+                    for i in order {
+                        q.accept(&mut s, &at[i].0, Some(at[i].1), 0).unwrap();
+                    }
+                    assert_eq!(s.doc().plain_text(), want, "{order:?} {split}");
+                    // The same after undo and redo
+                    for _ in 0..3 {
+                        let r = s.undo().unwrap();
+                        q.undone(r.seq, s.doc());
+                    }
+                    assert_eq!(s.doc().plain_text(), "一\n二");
+                    for i in order {
+                        q.accept(&mut s, &at[i].0, Some(at[i].1), 0).unwrap();
+                    }
+                    assert_eq!(s.doc().plain_text(), want, "{order:?} {split}");
+                }
+            }
+        }
+        // A proposal made knowing what was already added goes right after the paragraph it points to
+        let mut s = Session::new(doc(&["一", "二"]));
+        let a = id(s.doc(), 0);
+        let mut q = ProposalQueue::new();
+        for t in ["後", "先"] {
+            let p = ask(&mut q, &mut s, vec![edit(a.clone(), EditKind::InsertAfter, t)]);
+            q.accept(&mut s, &p, None, 0).unwrap();
+        }
+        assert_eq!(s.doc().plain_text(), "一\n先\n後\n二");
+    }
+
+    /// An approval that does not change the text does not break the record of the one before it. After undo,
+    /// the text and the state agree.
+    #[test]
+    fn accepting_no_change_leaves_the_record() {
+        let mut s = Session::new(doc(&["一", "二"]));
+        let (a, b) = (id(s.doc(), 0), id(s.doc(), 1));
+        let mut q = ProposalQueue::new();
+        let p = ask(&mut q, &mut s, vec![edit(a, EditKind::Replace, "壱"), edit(b, EditKind::Replace, "弐")]);
+        q.accept(&mut s, &p, Some(0), 0).unwrap();
+        q.accept_amended(&mut s, &p, 1, "二", 0).unwrap();
+        assert_eq!(s.doc().plain_text(), "壱\n二");
+        let r = s.undo().unwrap();
+        q.undone(r.seq, s.doc());
+        assert_eq!(s.doc().plain_text(), "一\n二");
+        assert_eq!((state(&q, &p, 0), state(&q, &p, 1)), (EditState::Pending, EditState::Accepted));
+        let r = s.redo().unwrap();
+        q.redone(r.seq, s.doc());
+        assert_eq!((s.doc().plain_text().as_str(), state(&q, &p, 0)), ("壱\n二", EditState::Accepted));
+    }
+
+    /// Even if there are characters that cannot be in the text, the positions of the formulas and footnotes
+    /// after them are right.
+    #[test]
+    fn control_characters_do_not_move_what_follows() {
+        let mut s = Session::new(doc(&["一", "二"]));
+        let a = id(s.doc(), 0);
+        let mut q = ProposalQueue::new();
+        let p = ask(&mut q, &mut s, vec![edit(a.clone(), EditKind::Replace, "\u{1}あ\u{2}$x$う"), edit(a, EditKind::InsertAfter, "え\u{3}$y$お")]);
+        q.accept(&mut s, &p, None, 0).unwrap();
+        let got: Vec<String> = s.doc().blocks().iter().map(|b| b.source()).collect();
+        assert_eq!(got, ["あ$x$う", "え$y$お", "二"]);
     }
 
     #[test]

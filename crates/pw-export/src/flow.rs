@@ -227,7 +227,13 @@ fn chapter_xhtml(doc: &Document, label: &str, blocks: &[&Block], from: usize, im
             BlockKind::Picture => {
                 close_all(&mut s, &mut lists);
                 if let Some(p) = b.picture() {
-                    let (alt, role) = if p.decorative { ("", " role=\"presentation\"") } else { (p.alt.as_str(), "") };
+                    // The description that was written is kept even if the picture is "Decorative" (it is not
+                    // used for reading aloud)
+                    let (alt, role) = match (p.decorative, p.alt.as_str()) {
+                        (false, alt) => (alt, String::new()),
+                        (true, "") => ("", " role=\"presentation\"".to_string()),
+                        (true, kept) => ("", format!(" role=\"presentation\" data-alt=\"{}\"", escape(kept))),
+                    };
                     s.push_str(&format!(
                         "<figure{attrs}><img src=\"{}\" alt=\"{}\"{role} style=\"width: {}%\"/></figure>\n",
                         escape(&images.href(&p.image, "../../")),
@@ -656,6 +662,9 @@ fn picture(
     let mut p = Picture::new(ImageData::new(src, "", Vec::new(), None), 600);
     p.alt = Picture::clean_alt(&attr(e, "alt").unwrap_or_default());
     p.decorative = p.alt.is_empty() && matches!(attr(e, "role").as_deref(), Some("presentation" | "none"));
+    if p.decorative {
+        p.alt = Picture::clean_alt(&attr(e, "data-alt").unwrap_or_default());
+    }
     let attrs = BlockAttrs { style: class.filter(|c| !c.is_empty()), ..BlockAttrs::picture(p) };
     out.push(Block::new(id, attrs, ""));
 }
@@ -843,6 +852,7 @@ fn lost_attrs(e: &BytesStart, name: &str, in_table: bool, exact: bool, notes: &m
             }
             "href" if name == "a" => {}
             "src" | "alt" | "width" if name == "img" => {}
+            "data-alt" if name == "img" && exact => {}
             "role" if name == "img" && matches!(value.as_str(), "presentation" | "none") => {}
             "colspan" | "rowspan" if cell => {}
             "style" => lost_styles(&value, name, in_table, exact, notes),
@@ -1244,8 +1254,16 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                     "rp" => skip = 1,
                     "img" => {
-                        let in_table = table.is_some();
+                        let (in_table, at) = (table.is_some(), out.len());
                         picture(&e, &mut figure, &mut cur, in_table, out, ids, &mut taken, notes);
+                        // Page breaks set directly on a picture (for a picture that could not be placed, they
+                        // go before the next paragraph)
+                        if page.0 {
+                            breaks.push(at);
+                        }
+                        if page.1 {
+                            breaks.push(out.len());
+                        }
                         skip = 1;
                     }
                     "figure" if table.is_none() => {
@@ -1532,7 +1550,7 @@ pub fn read_chapter(xhtml: &str, out: &mut Vec<Block>, ids: &mut IdGen, notes: &
                     }
                 }
                 if let Some(b) = &mut cur {
-                    b.push_str(&value);
+                    push_text(b, &value);
                 } else if in_body && !value.trim().is_empty() {
                     push_unique(&mut notes.skipped, "text");
                 }
@@ -1624,6 +1642,10 @@ impl Building {
     }
 
     fn push(&mut self, c: char) {
+        // If they are not removed here, the positions of the formatting and formulas after them shift
+        if !pw_model::fits(c) {
+            return;
+        }
         self.text.push(c);
         self.soft_end = false;
     }
@@ -1692,7 +1714,7 @@ fn finish(cur: &mut Option<Building>, out: &mut Vec<Block>, ids: &mut IdGen, tak
     }
     let blank = |c: char| !exact && c.is_ascii_whitespace();
     let lead = b.text.len() - b.text.trim_start_matches(blank).len();
-    let lead_g = text::grapheme_len(&b.text[..lead]);
+    let lead_g = text::grapheme_len(&b.text) - text::grapheme_len(&b.text[lead..]);
     let txt = b.text.trim_matches(blank).to_string();
     if b.after_picture && txt.trim().is_empty() {
         return;
@@ -1895,7 +1917,45 @@ mod tests {
         assert!(read[table].kind().cell().is_some());
     }
 
-    /// In EPUB files of other software, reads only page breaks written directly on elements.
+    /// For EPUBs from other software, only page breaks written directly on elements are read. Even if a
+    /// paragraph contains a line break written as a reference, or characters that cannot be in the text, the
+    /// positions of the formulas, footnotes and formatting after them are right.
+    #[test]
+    fn newlines_by_reference_keep_what_follows() {
+        for (x, want) in [("&#10;", " "), ("&#13;", " "), ("&#xA;&#xD;", " "), ("&#13;&#10;", " "), ("&#1;", ""), ("\u{FFFE}", ""), ("&#xFFFF;", ""), ("&#9;", "\t")] {
+            for exact in [false, true] {
+                let body = format!("<html xmlns:epub='http://www.idpf.org/2007/ops'><body><p>あ{x}い<b>太字</b><ruby>漢{x}字<rt>かん{x}じ</rt></ruby><math xmlns='http://www.w3.org/1998/Math/MathML'><semantics><mi>x</mi><annotation encoding='application/x-tex'>x</annotation></semantics></math>う<a epub:type='noteref' href='#n'>1</a>え</p><aside epub:type='footnote' id='n'><p>注</p></aside></body></html>");
+                let mut out = Vec::new();
+                read_chapter(&body, &mut out, &mut IdGen::fixed(3), &mut ReadNotes::default(), exact).unwrap();
+                let b = &out[0];
+                assert_eq!(b.text(), format!("あ{want}い太字漢{want}字\u{FFFC}う\u{FFFC}え"), "{x}");
+                let at = |k: fn(&MarkKind) -> bool| b.marks().iter().find(|m| k(&m.kind)).map(|m| text::slice(b.text(), m.range.clone()).unwrap().to_string());
+                assert_eq!(at(|k| matches!(k, MarkKind::Bold)).as_deref(), Some("太字"), "{x}");
+                assert_eq!(at(|k| matches!(k, MarkKind::Ruby { .. })), Some(format!("漢{want}字")), "{x}");
+                assert_eq!(at(|k| matches!(k, MarkKind::Math { .. })).as_deref(), Some("\u{FFFC}"), "{x}");
+                assert_eq!(at(|k| matches!(k, MarkKind::Footnote(_))).as_deref(), Some("\u{FFFC}"), "{x}");
+            }
+        }
+    }
+
+    /// The description of a "Decorative" picture is kept without being read aloud.
+    #[test]
+    fn descriptions_of_decorative_pictures_are_kept() {
+        for alt in ["窓の <絵>", ""] {
+            let mut m = Document::with_id_gen(IdGen::fixed(1));
+            let p = Picture { alt: alt.into(), decorative: true, ..Picture::new(ImageData::new("a.png", "image/png", vec![1, 2], Some((4, 2))), 600) };
+            let b = m.new_block(BlockAttrs::picture(p), "");
+            let d = Document::from_blocks(vec![b], IdGen::fixed(2)).unwrap();
+            let x = chapters(&d, "T")[0].xhtml.clone();
+            assert!(x.contains(" alt=\"\" role=\"presentation\""), "{x}");
+            let (mut out, mut notes) = (Vec::new(), ReadNotes::default());
+            read_chapter(&x, &mut out, &mut IdGen::fixed(3), &mut notes, true).unwrap();
+            let p = out[0].picture().unwrap();
+            assert_eq!((p.alt.as_str(), p.decorative), (alt, true));
+            assert!(notes.package.is_empty(), "{:?}", notes.package);
+        }
+    }
+
     #[test]
     fn page_breaks_of_other_epubs() {
         let read = |x: &str| {
@@ -1909,6 +1969,10 @@ mod tests {
         assert_eq!(read("<p>一</p><div style='page-break-after: always'></div><p>二</p>"), "一/^二");
         assert_eq!(read("<p>一</p><div style='page-break-before: always'></div><p>二</p>"), "一/^二");
         assert_eq!(read("<p>一</p><div style='page-break-before: always'/><p>二</p>"), "一/^二");
+        // Set directly on the picture. The paragraph of a picture has no text, so only the mark is visible
+        assert_eq!(read("<p>一</p><img src='a.png' style='page-break-before: always'/><p>二</p>"), "一/^/二");
+        assert_eq!(read("<p>一</p><p><img src='a.png' style='break-before: page'/></p><p>二</p>"), "一/^/二");
+        assert_eq!(read("<p>一</p><figure><img src='a.png' style='break-after: page'></img></figure><p>二</p>"), "一//^二");
         assert_eq!(read("<p>一<ruby>字<rt style='break-after:page'>じ</rt></ruby></p><p>二</p>"), "一字/二");
         assert_eq!(read("<p>一</p><table style='break-before:page'><tr><td style='break-before:page'>左</td><td style='break-before:page'>右</td></tr></table><p>二</p>"), "一/^左/右/二");
     }

@@ -341,6 +341,8 @@ impl App {
         let Some(entry) = self.versions.list.iter().find(|e| e.id == b.id).cloned() else { return };
 
         self.reflow_only = loaded.manifest.as_ref().is_some_and(|m| m.reflow_only);
+        // Take over the fonts that were in that version (fonts not on this PC cannot be made again)
+        self.layout_cache.take_fonts(loaded.layout);
         let from_file = super::files::title_is_from_file(&loaded.doc.meta.title, loaded.manifest.as_ref(), self.path.as_deref());
         let mut doc = super::files::with_language(loaded.doc).in_place_of(self.session.doc());
         doc.meta.identifier.clone_from(&self.session.doc().meta.identifier);

@@ -1200,16 +1200,18 @@ fn recovers_files_left_under_the_same_process_number() {
     let mut h = harness();
     h.state_mut().set_autosave_root(Some(root.clone()));
     text(&mut h, "書きかけ");
-    let file = h.state_mut().autosave_now().unwrap();
-    let old = std::time::SystemTime::now() - std::time::Duration::from_secs(86_400);
-    std::fs::File::options().write(true).open(&file).unwrap().set_modified(old).unwrap();
+    let made = h.state_mut().autosave_now().unwrap();
+    // Use a name this test does not remember writing, to stand for something left by an earlier Lenpitsu
+    let file = made.with_file_name("left.epub");
+    std::fs::rename(&made, &file).unwrap();
     drop(h);
     let mut h = harness();
     h.state_mut().set_autosave_root(Some(root.clone()));
     assert_eq!(h.state_mut().find_recoverable(), 1);
     h.state_mut().recover(0).unwrap();
     assert_eq!(h.state().session().doc().plain_text(), "書きかけ");
-    assert!(file.exists(), "復元したあとの、ただ 1 つの写し");
+    assert!(!file.exists());
+    assert_eq!(std::fs::read_dir(made.parent().unwrap()).unwrap().count(), 1, "復元したあとの、ただ 1 つの写し");
     let _ = std::fs::remove_dir_all(&root);
 }
 

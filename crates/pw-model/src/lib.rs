@@ -21,7 +21,7 @@ mod table;
 mod toc;
 pub mod text;
 
-pub use block::{Block, BlockAttrs, BlockId, BlockKind};
+pub use block::{Block, BlockAttrs, BlockId, BlockKind, fits};
 pub use doc::{Applied, Document, FontEmbedding, Metadata, Mode, ModelError, TitleState};
 pub use history::{COALESCE_MS, Coalesce, Restored, RevertError, Session};
 pub use id::IdGen;
