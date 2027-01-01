@@ -1666,10 +1666,15 @@ mod tests {
                 let first = save_with(&mut d, &opts, &mut c).unwrap();
                 // The same after going back to what was kept as a version and keeping it once more
                 let mut l = load(&first).unwrap();
+                l.layout.break_layout = broken;
                 let again = save_with(&mut l.doc, &opts, &mut l.layout).unwrap();
                 for bytes in [first, again] {
                     let mut got: Vec<_> = load(&bytes).unwrap().layout.carried.fonts.into_iter().map(|f| (f.family, f.weight, f.data, f.license.unwrap().1)).collect();
                     got.sort();
+                    // When pages are laid out, redistributable fonts used as substitutes (such as Noto on
+                    // Linux) also go in, as the rules say
+                    let others: Vec<_> = got.extract_if(.., |f| f.0 != a && f.0 != b).map(|f| f.0).collect();
+                    assert!(others.is_empty() || embedding == FontEmbedding::Auto && !draft && !reflow_only && !broken, "{case} {others:?}");
                     let want: Vec<_> = [(a, 7), (b, 8)].into_iter().flat_map(|(n, x)| [400u16, 700].map(|w| (n.to_string(), w, vec![0, 1, 0, 0, x, w as u8], vec![x]))).collect();
                     assert_eq!(got, want, "{case}");
                     for p in ["flow/package.xml", "flow/package.opf", "layout/package.opf"] {
