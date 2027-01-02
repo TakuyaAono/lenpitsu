@@ -46,6 +46,37 @@ fn press(h: &mut Harness<'static, App>, key: &str) {
     h.run_steps(5);
 }
 
+/// Puts an .otf into the form in which Lenpitsu up to 2027.01.01.02 included it (`CFF` with shifted numbers,
+/// empty names), and gives the font a name that is not on this PC.
+fn cut_by_older_version(from: &Path, to: &Path) {
+    use std::io::{Read, Write};
+    let mut from = zip::ZipArchive::new(std::fs::File::open(from).unwrap()).unwrap();
+    let mut out = zip::ZipWriter::new(std::fs::File::create(to).unwrap());
+    for i in 0..from.len() {
+        let mut e = from.by_index(i).unwrap();
+        let name = e.name().unwrap().to_string();
+        let mut b = Vec::new();
+        e.read_to_end(&mut b).unwrap();
+        if name.starts_with("shared/fonts/") {
+            let mut t = pw_page::tables(&b).unwrap();
+            t.retain(|(t, _)| t != b"loca");
+            for (t, d) in &mut t {
+                match &t[..] {
+                    b"glyf" => *t = *b"CFF ",
+                    b"name" => *d = vec![0, 0, 0, 0, 0, 6],
+                    _ => {}
+                }
+            }
+            b = pw_page::from_tables(0x4F54_544F, t);
+        } else if let Ok(s) = std::str::from_utf8(&b) {
+            b = s.replace("Yu Mincho", "No Such Mincho").into_bytes();
+        }
+        out.start_file(name, zip::write::SimpleFileOptions::default().compression_method(e.compression())).unwrap();
+        out.write_all(&b).unwrap();
+    }
+    out.finish().unwrap();
+}
+
 #[test]
 fn left_out_fonts_are_told_once() {
     postword::lang::set("ja");
@@ -135,6 +166,21 @@ fn left_out_fonts_are_told_once() {
     h.state_mut().save_checked(root.join("flow.epub"), true, None);
     h.run_steps(4);
     assert!(!shown(&h));
+
+    // An .otf included by an earlier version shows other characters, so it is left out. If the original font
+    // is not on this PC, say that it cannot be made again
+    let mut h = window(app(None));
+    h.state_mut().session_and_ai().0.doc_for_ops().fonts.heading = Some("Yu Mincho".into());
+    h.state_mut().session_and_ai().0.doc_for_ops().embed_fonts = vec!["Yu Mincho".into()];
+    h.state_mut().session_and_ai().0.doc_for_ops().embedding = FontEmbedding::Chosen;
+    save(&mut h, &root.join("good.epub"));
+    assert!(!shown(&h));
+    cut_by_older_version(&root.join("good.epub"), &root.join("cut.epub"));
+    let mut h = open(None, &root.join("cut.epub"));
+    save(&mut h, &root.join("cut2.epub"));
+    assert!(shown(&h));
+    h.get_by_label("No Such Mincho");
+    h.get_by_label(&tr("font-embed-missing"));
 
     // When there is a version that can be downloaded: stopping goes back to the first window, and if it
     // fails, the reason is shown and it can be tried again

@@ -583,10 +583,13 @@ fn build_units(fonts: &FontSet, para: &Paragraph, opts: &Options, range: Range<u
                 ruby_glyphs = spread(ruby_glyphs, width);
             }
             spread_base(&mut base, width - bw);
+            // Spaces at the ends of the base text are not treated as spaces that disappear at a line end or
+            // as spaces between words (the characters and the reading would disappear too)
+            let solid = |c: Option<Class>| c.filter(|c| *c != Class::Space).unwrap_or(Class::Ideographic);
             units.push(Unit {
                 bytes: r.base.clone(),
-                first: inner.first().map_or(Class::Ideographic, |u| u.first),
-                last: inner.last().map_or(Class::Ideographic, |u| u.last),
+                first: solid(inner.first().map(|u| u.first)),
+                last: solid(inner.last().map(|u| u.last)),
                 font,
                 width,
                 glyph_shift: 0.0,

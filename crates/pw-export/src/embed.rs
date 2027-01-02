@@ -264,6 +264,16 @@ pub(crate) fn left_out(page: &Chars, fonts: &[EmbeddedFont], book: &FontBook) ->
     page.iter().filter(|(n, c)| lacks(n, c)).map(|(n, _)| n.clone()).collect()
 }
 
+/// Fonts that were in the opened file but were left out because they show other characters, and whose
+/// originals are not on this PC either.
+pub(crate) fn lost(carried: &[EmbeddedFont], fonts: &[EmbeddedFont], book: &FontBook) -> Vec<String> {
+    let broken = |c: &&EmbeddedFont| pw_page::has_broken_tables(&c.data) && pw_page::without_broken_tables(&c.data).is_none();
+    let gone = |n: &String| book.family(n).is_none() && !fonts.iter().any(|f| f.family == *n);
+    let mut out: Vec<String> = carried.iter().filter(broken).map(|c| c.family.clone()).filter(gone).collect();
+    out.dedup();
+    out
+}
+
 /// The fonts in use and their characters, as far as the settings of the document tell (without formulas and
 /// the paired font for Latin letters and digits).
 pub(crate) fn doc_chars(doc: &Document, book: &FontBook) -> Chars {
@@ -329,7 +339,7 @@ fn still_fits(family: &str, chars: &BTreeSet<char>, whole: bool, here: &[(Arc<Lo
     !here.is_empty()
         && here.iter().all(|(l, face)| {
             let old = carried.iter().find(|c| c.family == family && c.weight == l.font.weight);
-            let Some(old) = old.filter(|c| !pw_page::variable::is_variable(&c.data, 0)).and_then(|c| pw_page::Face::new(&c.data, 0)) else { return false };
+            let Some(old) = old.filter(|c| !pw_page::variable::is_variable(&c.data, 0) && !pw_page::has_broken_tables(&c.data)).and_then(|c| pw_page::Face::new(&c.data, 0)) else { return false };
             // Fonts included whole also need the glyphs that no character maps to
             (!whole || old.glyph_count() >= face.glyph_count()) && chars.iter().all(|c| old.has_char(*c) || !face.has_char(*c))
         })
@@ -359,7 +369,15 @@ fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &Fo
             for c in carried.iter().filter(|c| c.family == *family) {
                 let ext = c.name.rsplit('.').next().unwrap_or("ttf");
                 let license = c.license.as_ref().map(|l| (format!("f{}-license.txt", n + 1), l.1.clone()));
-                out.push(EmbeddedFont { name: format!("f{}-{}.{ext}", n + 1, c.weight), license, ..c.clone() });
+                let mut new = EmbeddedFont { name: format!("f{}-{}.{ext}", n + 1, c.weight), license, ..c.clone() };
+                // Repair fonts included by earlier versions that other readers do not use
+                if pw_page::has_broken_tables(&new.data) {
+                    // One that cannot be fixed would show other characters, so it is not included (and is
+                    // reported as a font that was not included)
+                    let Some(d) = pw_page::without_broken_tables(&new.data) else { continue };
+                    new.data = d;
+                }
+                out.push(new);
             }
             continue;
         }

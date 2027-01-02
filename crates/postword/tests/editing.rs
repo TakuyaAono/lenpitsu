@@ -1363,3 +1363,41 @@ fn arrows_in_a_short_cell_go_to_the_next_row() {
         assert_eq!(at(&h), "三");
     }
 }
+
+/// Even when a key that joins paragraphs and an Up or Down key arrive in the same frame, the cursor moves to
+/// the neighboring line.
+#[test]
+fn keys_in_one_frame_use_the_new_lines() {
+    use pw_model::{Block, BlockAttrs, IdGen, Position, Selection};
+    for (key, want) in [(Key::ArrowDown, 2), (Key::ArrowUp, 0), (Key::End, 1)] {
+        for mode in [pw_model::Mode::Yokogaki, pw_model::Mode::Genko] {
+            let mut m = Document::with_id_gen(IdGen::fixed(1));
+            let blocks: Vec<Block> = ["一行目の文", "二行目の文", "三行目の文", "四行目の文"].iter().map(|t| m.new_block(BlockAttrs::new(BlockKind::Paragraph), t)).collect();
+            let at = Selection::caret(Position::new(blocks[2].id.clone(), 0));
+            let mut d = Document::from_blocks(blocks, IdGen::fixed(2)).unwrap();
+            d.mode = mode;
+            let mut a = App::new(d.clone(), None);
+            a.set_autosave_root(None);
+            let mut h = common::show(a, (1000.0, 700.0), 0.25, 2);
+            h.state_mut().canvas_mut().set_selection(&d, at);
+            h.run_steps(2);
+            // In vertical writing, the next line is to the left
+            let key = match (mode, key) {
+                (pw_model::Mode::Genko, Key::ArrowDown) => Key::ArrowLeft,
+                (pw_model::Mode::Genko, Key::ArrowUp) => Key::ArrowRight,
+                _ => key,
+            };
+            // Joins the third line to the second. The lines are then 一, 二三, 四
+            for k in [Key::Backspace, key] {
+                h.input_mut().events.push(Event::Key { key: k, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::NONE });
+            }
+            h.input_mut().events.push(Event::Text("字".into()));
+            h.run_steps(3);
+            let blocks = h.state().session().doc().blocks();
+            assert_eq!(blocks.len(), 3);
+            let n = blocks.iter().position(|b| b.text().contains('字')).unwrap();
+            assert_eq!(n, want, "{mode:?} {key:?}");
+            assert!(!blocks[n].text().starts_with('字'), "{mode:?} {key:?}: {}", blocks[n].text());
+        }
+    }
+}

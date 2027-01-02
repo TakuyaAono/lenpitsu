@@ -831,7 +831,7 @@ impl Canvas {
                     place(self, session.doc());
                 }
                 if self.focused && self.composition.block.is_none() {
-                    out.changed |= self.handle_keys(ui, session, now_ms, &mut out);
+                    out.changed |= self.handle_keys(ui, session, now_ms, &mut out, place);
                     if out.changed {
                         // Paragraphs were added or removed, so lay out again before drawing
                         self.sel = edit::clamp_sel(session.doc(), &self.sel);
@@ -1436,8 +1436,11 @@ impl Canvas {
     }
 
     /// Editing keys. True if the document changed.
-    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64, out: &mut CanvasOutput) -> bool {
+    fn handle_keys(&mut self, ui: &Ui, session: &mut Session, now_ms: u64, out: &mut CanvasOutput, place: impl Fn(&mut Self, &Document)) -> bool {
+        use egui::Key as K;
         let events = ui.input(|i| i.events.clone());
+        // The revision of the document in the typesetting that is placed
+        let mut laid = session.doc().rev();
         let mut changed = false;
         for ev in events {
             self.sel = edit::clamp_sel(session.doc(), &self.sel);
@@ -1521,6 +1524,13 @@ impl Canvas {
                     modifiers,
                     ..
                 } => {
+                    // Keys that move by looking at the typeset shape. If an earlier key or character in the
+                    // same frame changed the document, typeset it again first (looking at the place of a
+                    // paragraph that is gone would make the cursor jump to the start of the document)
+                    if matches!(key, K::ArrowUp | K::ArrowDown | K::ArrowLeft | K::ArrowRight | K::PageUp | K::PageDown | K::Home | K::End) && session.doc().rev() != laid {
+                        place(self, session.doc());
+                        laid = session.doc().rev();
+                    }
                     changed |= self.key(key, modifiers, session, now_ms);
                 }
                 _ => {}

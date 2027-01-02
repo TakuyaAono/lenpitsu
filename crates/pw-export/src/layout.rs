@@ -26,8 +26,8 @@ use crate::typeset::Typeset;
 /// Name and version of the layout engine (`layout_engine` of `postword/manifest.json`).
 pub fn engine_name(mode: Mode) -> &'static str {
     match mode {
-        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+cut+para",
-        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2+notes+para",
+        Mode::Yokogaki => "yokogumi 0.4.0+quote2+dash2+notes+cut+para+ruby2+emoji",
+        Mode::Genko => "genko-grid 0.1.0+ruby2+tab+lang+dash2+notes+para+emoji",
     }
 }
 
@@ -100,6 +100,15 @@ impl Registry {
         id
     }
 
+    /// The font for math. Even if it is the same font as the body (such as DejaVu Serif on Linux), it gets
+    /// its own number. Parts such as stretched brackets have no characters, so the fixed layout draws them as
+    /// outlines.
+    fn add_math(&mut self, l: &Loaded) -> usize {
+        let id = self.set.add(yk::Font::new(l.data.clone(), l.font.index).expect("一度読めたフォント"));
+        self.page.push(pw_page::Font { outline_in_xhtml: true, ..page_font(l, "serif") });
+        id
+    }
+
     pub fn has(&mut self, id: usize, c: char) -> bool {
         let page = &self.page;
         *self.has.entry((id, c)).or_insert_with(|| page[id].face().is_some_and(|f| f.has_char(c)))
@@ -135,6 +144,19 @@ impl Registry {
     pub fn other(&mut self, c: char) -> Option<usize> {
         let l = self.book.fallback(self.typeset, c).and_then(|n| self.book.get(&n, 400))?;
         Some(self.add(&l, "sans-serif"))
+    }
+
+    /// [`Self::rescue`] for one visible character (grapheme). Emoji that join several characters (families,
+    /// skin colors) use an emoji font that has the joined shape. Other fonts show them as separate
+    /// characters.
+    pub fn rescue_whole(&mut self, st: yk::TextStyle, g: &str) -> Option<yk::TextStyle> {
+        let c = g.chars().next()?;
+        let joined = !c.is_ascii() && g.chars().skip(1).any(|c| matches!(c, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}'));
+        if let Some(l) = joined.then(|| self.book.emoji(self.typeset, c)).flatten() {
+            let id = self.add(&l, "sans-serif");
+            return Some(yk::TextStyle { cjk_font: id, latin_font: id, ..st });
+        }
+        self.rescue(st, c)
     }
 
     /// The look for characters missing from the font of `st`. `None` if it has the character.
@@ -382,10 +404,7 @@ impl Composer<'_> {
                     note: Some(self.notes.paragraphs.len()),
                 });
                 let style = self.note_style.clone();
-                let other = |(at, c): (usize, char)| {
-                    self.reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0, note: None })
-                };
-                let spans = t.char_indices().filter_map(other).collect();
+                let spans = rescued(&mut self.reg, t, style.text);
                 self.notes.paragraphs.push(yk::Paragraph {
                     id: None,
                     text: t.to_string(),
@@ -458,7 +477,7 @@ impl Composer<'_> {
             let mut at = start;
             for g in pw_model::text::graphemes(&text) {
                 let end = at + g.len();
-                if let Some(other) = g.chars().next().and_then(|c| self.reg.rescue(style, c)) {
+                if let Some(other) = self.reg.rescue_whole(style, g) {
                     push(from..at, style, plain);
                     push(at..end, other, false);
                     from = end;
@@ -707,13 +726,7 @@ fn yokogaki(doc: &Document, f: &Fonts, base: pw_page::Document, emit: &mut dyn F
     let (rule, ground) = (rgb(look.colors.line), rgb(look.colors.ground));
     // Makes bold headings look bold even when the font of the text used for them has no bold face
     let thick = Tint { bold: doc.look.is_some(), ..Tint::default() };
-    let math_font = f.math.as_ref().map(|m| {
-        let id = reg.add(m, "serif");
-        // Parts of stretched brackets and the like do not correspond to characters, so draw them as outlines
-        // in fixed layout
-        reg.page[id].outline_in_xhtml = true;
-        id
-    });
+    let math_font = f.math.as_ref().map(|m| reg.add_math(m));
 
     let body_text = doc.body_text.unwrap_or_default();
     let (body_size, body_line) = body_pt(body_text);
@@ -1113,12 +1126,23 @@ fn source_offset(from: &[(usize, usize)], at: usize) -> usize {
     from.partition_point(|f| f.0 <= at).checked_sub(1).map_or(0, |i| from[i].1)
 }
 
+/// The ranges of characters in `text` that the font of `style` does not have, and the looks to use instead.
+fn rescued(reg: &mut Registry, text: &str, style: yk::TextStyle) -> Vec<yk::Span> {
+    let mut at = 0;
+    let mut out = Vec::new();
+    for g in pw_model::text::graphemes(text) {
+        let range = at..at + g.len();
+        at = range.end;
+        out.extend(reg.rescue_whole(style, g).map(|style| yk::Span { range, style, shift: 0.0, tag: 0, note: None }));
+    }
+    out
+}
+
 /// The notice (in the UI language) and the file name shown in the frame of a picture that cannot be
 /// displayed. Characters missing from the font of the body text come from other fonts.
 fn hole_lines(reg: &mut Registry, name: &str, style: &yk::ParaStyle) -> Vec<yk::Paragraph> {
     let line = |text: String| {
-        let other = |(at, c): (usize, char)| reg.rescue(style.text, c).map(|style| yk::Span { range: at..at + c.len_utf8(), style, shift: 0.0, tag: 0, note: None });
-        let spans = text.char_indices().filter_map(other).collect();
+        let spans = rescued(reg, &text, style.text);
         yk::Paragraph { id: None, text, spans, ruby: vec![], objects: vec![], marker: None, style: style.clone() }
     };
     [pw_i18n::tr("picture-unshown"), name.to_string()].map(line).into()
@@ -1257,6 +1281,51 @@ mod tests {
         let mut maker = Document::with_id_gen(IdGen::fixed(1));
         let blocks = lines.iter().map(|(k, t)| maker.new_block(BlockAttrs::new(*k), t)).collect();
         Document::from_blocks(blocks, IdGen::fixed(2)).unwrap()
+    }
+
+    /// Even if the body and the math use the same font (such as DejaVu Serif on Linux), the fixed layout
+    /// writes the body as text, not as outlines.
+    #[test]
+    fn a_body_in_the_formula_font_stays_text() {
+        let en = Typeset::of("en");
+        let Some(math) = crate::fonts::book().math(&Default::default()).filter(|m| m.covers(en)) else { return };
+        let mut d = doc(&[(BlockKind::Paragraph, "Plain text, \u{FFFC}.")]);
+        d.meta.language = "en".into();
+        d.fonts.body = Some(math.font.family.clone());
+        let id = d.blocks()[0].id.clone();
+        let op = d.set_mark_op(&id, 12..13, MarkKind::math("x", false), true).unwrap();
+        d.apply_op(&op).unwrap();
+        let pages = layout(&d, "").unwrap();
+        let drawn = |outline: bool| -> String {
+            let runs = pages.pages[0].items.iter().filter_map(|i| if let pw_page::Item::Glyphs(r) = i { Some(r) } else { None });
+            runs.filter(|r| pages.fonts[r.font].outline_in_xhtml == outline).flat_map(|r| r.glyphs.iter().map(|g| g.text.as_str())).collect()
+        };
+        assert!(drawn(false).starts_with("Plain text,"), "{} / {}", drawn(false), drawn(true));
+        assert!(!drawn(true).is_empty() && !drawn(true).contains("Plain"));
+        assert!(crate::embed::page_chars(&pages).contains_key(&math.font.family));
+    }
+
+    /// Joined emoji (families, skin colors) are not broken apart; they become one shape with the width of one
+    /// character.
+    #[cfg(windows)]
+    #[test]
+    fn joined_emoji_stay_in_one_piece() {
+        for mode in [Mode::Yokogaki, Mode::Genko] {
+            let mut d = doc(&[(BlockKind::Paragraph, "家族👨‍👩‍👧‍👦と👍🏽友達👨の分。")]);
+            d.mode = mode;
+            let out = layout(&d, "").unwrap();
+            let mut seen = Vec::new();
+            for i in out.pages.iter().flat_map(|p| &p.items) {
+                let (pw_page::Item::Glyphs(r) | pw_page::Item::Cell(pw_page::Cell { run: r, .. })) = i else { continue };
+                if out.fonts[r.font].family.contains("Emoji") {
+                    // Only one glyph has a width
+                    let face = out.fonts[r.font].face().unwrap();
+                    seen.push(r.glyphs.iter().filter(|g| face.advance(g.id) > 0.0).count());
+                }
+            }
+            // The family becomes one shape with two pictures, left and right (4 people if broken apart)
+            assert_eq!(seen, [2, 1], "{mode:?}");
+        }
     }
 
     #[test]

@@ -246,10 +246,101 @@ pub fn epub_fonts(doc: &Document, embedded: &dyn Fn(&Font) -> Option<String>) ->
 pub fn font_subset(font: &Font, chars: &std::collections::BTreeSet<char>) -> Option<Vec<u8>> {
     let data = without_bitmaps(&font_file(font)?)?;
     let list: Vec<u32> = chars.iter().map(|c| u32::from(*c)).collect();
-    let out = std::panic::catch_unwind(|| fontcull::subset_font_data_unicode(&data, &list, &[])).ok()?.ok()?;
+    // The subsetter keeps CFF glyphs (most .otf files) under their original numbers. Other characters would
+    // appear, so do not take a subset
+    if !face_tables(&data, 0)?.iter().any(|(t, _)| t == b"glyf") {
+        return None;
+    }
+    let cut = |d: &[u8]| std::panic::catch_unwind(|| fontcull::subset_font_data_unicode(d, &list, &[])).ok()?.ok();
+    let mut tables = face_tables(&cut(&data)?, 0)?;
+    tables.retain(|(t, _)| KEPT.contains(&t));
+    // The subsetter keeps the vertical advances for the original number of glyphs. Left like that, browsers
+    // do not use the font at all (2027-01-01). Put them in the place of the horizontal advances, take the
+    // subset once more, and match the glyph numbers
+    tables.retain(|(t, _)| !matches!(t, b"vhea" | b"vmtx"));
+    let mut source = face_tables(&data, 0)?;
+    if [b"vhea", b"vmtx"].iter().all(|v| source.iter().any(|(t, _)| t == *v)) {
+        source.retain(|(t, _)| !matches!(t, b"hhea" | b"hmtx" | b"GPOS"));
+        for (t, _) in &mut source {
+            if t == b"vhea" {
+                *t = *b"hhea";
+            } else if t == b"vmtx" {
+                *t = *b"hmtx";
+            }
+        }
+        for (t, d) in face_tables(&cut(&join_tables(version(&data)?, source))?, 0)? {
+            match &t {
+                b"hhea" => tables.push((*b"vhea", d)),
+                b"hmtx" => tables.push((*b"vmtx", d)),
+                _ => {}
+            }
+        }
+    }
+    // Keep the names and the copyright notice as they are (the subsetter empties them)
+    if let Some(name) = face_tables(&data, 0)?.into_iter().find(|(t, _)| t == b"name") {
+        tables.retain(|(t, _)| t != b"name");
+        tables.push(name);
+    }
+    let out = join_tables(version(&data)?, tables);
     // Use it only after checking that every character in the original is still there
     let (old, new) = (crate::Face::new(&data, 0)?, crate::Face::new(&out, 0)?);
     chars.iter().all(|c| old.has_char(*c) == new.has_char(*c)).then_some(out)
+}
+
+/// Whether it is a font taken out by Lenpitsu up to 2027.01.01.02 that still has tables whose numbers do not
+/// match (browsers do not use it, other characters appear, and so on).
+///
+/// The number of vertical advances does not match the number of glyphs, or it was taken out (its name table
+/// is empty) and still has glyphs that cannot be taken out (CFF) or `kern`.
+pub fn has_broken_tables(data: &[u8]) -> bool {
+    use skrifa::raw::TableProvider;
+    let Ok(f) = skrifa::FontRef::new(data) else { return false };
+    let has = |t: &[u8; 4]| f.data_for_tag(skrifa::Tag::new(t)).is_some();
+    was_cut(&f) && (has(b"CFF ") || has(b"kern")) || !vertical_fits(&f)
+}
+
+/// Whether the name table is empty (the way fonts were taken out up to 2027.01.01.02 leaves it empty).
+fn was_cut(f: &skrifa::FontRef) -> bool {
+    use skrifa::raw::TableProvider;
+    f.name().is_ok_and(|n| n.count() == 0)
+}
+
+/// Whether the number of vertical advances matches the number of glyphs (true if there are none).
+fn vertical_fits(f: &skrifa::FontRef) -> bool {
+    use skrifa::raw::TableProvider;
+    let (Ok(v), Ok(m)) = (f.vhea(), f.maxp()) else { return true };
+    let (long, count) = (usize::from(v.number_of_long_ver_metrics()), usize::from(m.num_glyphs()));
+    // In fonts where many glyphs have the same advance, the count is smaller than the number of glyphs, but
+    // the data is still there for all the original glyphs
+    let len = f.data_for_tag(skrifa::Tag::new(b"vmtx")).map_or(0, |d| d.as_bytes().len());
+    long <= count && !(was_cut(f) && len > (long * 4 + (count - long) * 2).next_multiple_of(4))
+}
+
+/// Removes the tables whose numbers do not match, to make the font usable (for when the original font is not
+/// at hand). Fonts whose glyph numbers are shifted, so that other characters appear (CFF), cannot be fixed
+/// and give `None`.
+pub fn without_broken_tables(data: &[u8]) -> Option<Vec<u8>> {
+    let f = skrifa::FontRef::new(data).ok()?;
+    let (cut, fits) = (was_cut(&f), vertical_fits(&f));
+    let mut tables = face_tables(data, 0)?;
+    if cut && !tables.iter().any(|(t, _)| t == b"glyf") {
+        return None;
+    }
+    tables.retain(|(t, _)| (fits || !matches!(t, b"vhea" | b"vmtx")) && (!cut || KEPT.contains(&t) || matches!(t, b"name" | b"vhea" | b"vmtx")));
+    Some(join_tables(version(data)?, tables))
+}
+
+/// The tables to keep in a font with only the characters in use. Other tables (such as `kern`, `LTSH` and
+/// `DSIG`) keep the original glyph numbers after taking a subset, so their contents would no longer match.
+const KEPT: [&[u8; 4]; 31] = [
+    b"BASE", b"CBDT", b"CBLC", b"COLR", b"CPAL", b"GDEF", b"GPOS", b"GSUB", b"HVAR", b"MVAR", b"OS/2", b"STAT", b"VORG", b"VVAR", b"avar",
+    b"cmap", b"cvar", b"cvt ", b"fpgm", b"fvar", b"gasp", b"glyf", b"gvar", b"head", b"hhea", b"hmtx", b"loca", b"maxp", b"post", b"prep",
+    b"sbix",
+];
+
+/// The format mark at the start of the file.
+fn version(d: &[u8]) -> Option<u32> {
+    Some(u32::from_be_bytes(d.get(..4)?.try_into().ok()?))
 }
 
 /// Names referred to by `local()` (full names and PostScript names in the name table; all languages, no
@@ -289,6 +380,12 @@ fn face_offset(d: &[u8], index: u32) -> Option<usize> {
 /// The tables of a font (name and contents).
 type Tables = Vec<([u8; 4], Vec<u8>)>;
 
+/// All the tables of the first font (for tests).
+#[doc(hidden)]
+pub fn face_zero_tables(d: &[u8]) -> Option<Vec<([u8; 4], Vec<u8>)>> {
+    face_tables(d, 0)
+}
+
 /// All the tables of face `index`.
 pub(crate) fn face_tables(d: &[u8], index: u32) -> Option<Tables> {
     let be32 = |o: usize| -> Option<usize> { Some(u32::from_be_bytes(d.get(o..o + 4)?.try_into().ok()?) as usize) };
@@ -304,7 +401,7 @@ pub(crate) fn face_tables(d: &[u8], index: u32) -> Option<Tables> {
 }
 
 /// Puts tables together into a font file.
-pub(crate) fn join_tables(version: u32, mut tables: Tables) -> Vec<u8> {
+pub fn join_tables(version: u32, mut tables: Tables) -> Vec<u8> {
     tables.sort_by_key(|t| t.0);
     let sum = |d: &[u8]| {
         d.chunks(4).fold(0u32, |s, c| {
@@ -411,11 +508,77 @@ mod tests {
         assert_eq!(e[0].sources, [fx::FontSource::Url("../fonts/f1.ttf".into())]);
     }
 
+    /// For glyphs that cannot be taken out (most .otf files), do not make a font with shifted numbers; leave
+    /// it to the side that includes the whole font.
+    #[test]
+    fn a_font_with_other_outlines_is_not_cut() {
+        let path = r"C:\Windows\Fonts\yumin.ttf";
+        let Some(mut doc) = doc_with(path, 0) else { return crate::may_skip(path) };
+        let chars = "春AB".chars().collect();
+        assert!(font_subset(&doc.fonts[0], &chars).is_some());
+        let mut tables = face_tables(&doc.fonts[0].data, 0).unwrap();
+        tables.retain(|(t, _)| t != b"loca");
+        tables.iter_mut().filter(|(t, _)| t == b"glyf").for_each(|(t, _)| *t = *b"CFF ");
+        doc.fonts[0].data = Arc::new(join_tables(0x4F54_544F, tables));
+        assert!(font_subset(&doc.fonts[0], &chars).is_none());
+        // What an earlier version took out (with an empty name table) is made again
+        assert!(!has_broken_tables(&doc.fonts[0].data));
+        let mut tables = face_tables(&doc.fonts[0].data, 0).unwrap();
+        tables.iter_mut().filter(|(t, _)| t == b"name").for_each(|(_, d)| *d = vec![0, 0, 0, 0, 0, 6]);
+        let cut = join_tables(0x4F54_544F, tables);
+        // The numbers are shifted and other characters would appear, so it cannot be fixed
+        assert!(has_broken_tables(&cut) && without_broken_tables(&cut).is_none());
+    }
+
+    /// Fixes a font taken out by an earlier version without the original font.
+    #[test]
+    fn tables_cut_by_older_versions_are_dropped() {
+        for path in [r"C:\Windows\Fonts\yumin.ttf", r"C:\Windows\Fonts\msgothic.ttc", r"C:\Windows\Fonts\meiryo.ttc"] {
+            let Some(doc) = doc_with(path, 0) else {
+                crate::may_skip(path);
+                continue;
+            };
+            let data = font_subset(&doc.fonts[0], &"春、「図書室」ーAB".chars().collect()).expect("取り出し");
+            let whole = face_tables(&font_file(&doc.fonts[0]).unwrap(), 0).unwrap();
+            let count = crate::Face::new(&data, 0).unwrap().glyph_count();
+            let empty = |tables: &mut Tables| tables.iter_mut().filter(|(t, _)| t == b"name").for_each(|(_, d)| *d = vec![0, 0, 0, 0, 0, 6]);
+            let fixed = |tables: Tables| {
+                let old = join_tables(version(&data).unwrap(), tables);
+                assert!(has_broken_tables(&old), "{path}");
+                let new = without_broken_tables(&old).unwrap();
+                assert!(!has_broken_tables(&new), "{path}");
+                let face = crate::Face::new(&new, 0).unwrap();
+                assert!(face.has_char('春') && face.glyph_count() == count, "{path}");
+                face_tables(&new, 0).unwrap().iter().map(|t| t.0).collect::<Vec<_>>()
+            };
+            // There are fewer vertical advances than glyphs, but the data is there for all the original
+            // glyphs
+            let mut tables = face_tables(&data, 0).unwrap();
+            empty(&mut tables);
+            for (t, d) in &mut tables {
+                if let Some(w) = whole.iter().find(|w| w.0 == *t && matches!(&w.0, b"vhea" | b"vmtx")) {
+                    *d = w.1.clone();
+                }
+                if t == b"vhea" {
+                    d[34..36].copy_from_slice(&1u16.to_be_bytes());
+                }
+            }
+            assert!(!fixed(tables).contains(b"vmtx"), "{path}");
+            // If only `kern` is left over, the vertical advances can be used
+            let mut tables = face_tables(&data, 0).unwrap();
+            empty(&mut tables);
+            tables.push((*b"kern", vec![0; 4]));
+            let left = fixed(tables);
+            assert!(!left.contains(b"kern") && left.contains(b"vmtx"), "{path}");
+        }
+    }
+
     /// Only the characters in use remain, and so does the glyph substitution for vertical writing.
     #[test]
     fn a_subset_keeps_the_letters_and_vertical_forms() {
         use skrifa::raw::TableProvider;
-        for path in [r"C:\Windows\Fonts\yumin.ttf", r"C:\Windows\Fonts\msgothic.ttc"] {
+        use skrifa::MetadataProvider;
+        for path in [r"C:\Windows\Fonts\yumin.ttf", r"C:\Windows\Fonts\msgothic.ttc", r"C:\Windows\Fonts\meiryo.ttc"] {
             let Some(doc) = doc_with(path, 0) else {
                 crate::may_skip(path);
                 continue;
@@ -428,6 +591,21 @@ mod tests {
             let gsub = face.font.gsub().expect("GSUB");
             let features = gsub.feature_list().unwrap();
             assert!(features.feature_records().iter().any(|f| f.feature_tag() == skrifa::Tag::new(b"vert")), "{path}");
+            // The vertical advances also match the numbers of the glyphs that were kept
+            assert!(!has_broken_tables(&data), "{path}");
+            let old = doc.fonts[0].face().unwrap();
+            let count = face.font.maxp().unwrap().num_glyphs();
+            let long = face.font.vhea().unwrap().number_of_long_ver_metrics();
+            assert!(long <= count, "{path}: {long} > {count}");
+            assert_eq!(face.font.data_for_tag(skrifa::Tag::new(b"vmtx")).unwrap().len(), usize::from(long) * 4 + usize::from(count - long) * 2, "{path}");
+            for c in &chars {
+                let of = |f: &crate::Face| {
+                    let (id, v) = (f.font.charmap().map(*c).unwrap(), f.font.vmtx().unwrap());
+                    (v.advance(id), v.side_bearing(id))
+                };
+                assert_eq!(of(&face), of(&old), "{path}: {c}");
+            }
+            assert!(face.family_name().is_some() && face.font.data_for_tag(skrifa::Tag::new(b"kern")).is_none(), "{path}");
         }
     }
 }

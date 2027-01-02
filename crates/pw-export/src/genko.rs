@@ -441,7 +441,7 @@ impl GridFonts {
         let family = p.text.fonts.iter().find(|(r, _)| r.contains(&c.bytes.start)).map(|x| x.1.as_str());
         let base = yk::TextStyle { cjk_font: self.body, latin_font: self.body, size: 1.0 };
         let st = self.reg.apply(base, family, false);
-        let st = self.reg.rescue(st, ch).unwrap_or(st);
+        let st = self.reg.rescue_whole(st, p.char(c)).unwrap_or(st);
         let id = if self.reg.has(st.cjk_font, ch) && !ch.is_ascii() { st.cjk_font } else { st.latin_font };
         // If the font has neither glyphs for vertical writing nor substitute characters, draws with a font
         // that has the substitute

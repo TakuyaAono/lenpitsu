@@ -309,6 +309,12 @@ impl FontBook {
         })
     }
 
+    /// An emoji font that has the character `c`. Used to show joined emoji as one shape.
+    pub fn emoji(&self, t: &Typeset, c: char) -> Option<Arc<Loaded>> {
+        let usable = |l: &Arc<Loaded>| pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.has_char(c) && f.embedding().pdf);
+        t.fonts.fallback.iter().filter(|n| n.contains("Emoji")).find_map(|n| self.get(n, 400).filter(usable))
+    }
+
     /// Name of a font with a glyph for this character (for characters missing from the body font).
     pub fn fallback(&self, t: &Typeset, c: char) -> Option<String> {
         let mut map = self.fallback.lock().unwrap_or_else(|e| e.into_inner());

@@ -553,6 +553,7 @@ pub fn save_fixed_with(doc: &mut Document, opts: &SaveOptions, cache: &mut Layou
         _ => crate::embed::build(doc, &book, &page, &cache.carried.fonts),
     };
     cache.left_out = crate::embed::left_out(&page, &fonts, &book);
+    cache.left_out.extend(crate::embed::lost(&cache.carried.fonts, &fonts, &book));
     let mut built = build_layout(doc, &pages, &title, &lang, "", &fonts);
     built.package.modified = utc_now();
     fonts.retain(|f| built.package.manifest.iter().any(|i| i.href.ends_with(&format!("/{}", f.name))));
@@ -739,6 +740,7 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             }
             None => Vec::new(),
         };
+        cache.left_out.extend(crate::embed::lost(&cache.carried.fonts, &fonts, &book));
     }
     if let Some(built) = cache.built.as_mut().filter(|_| with_layout) {
         built.package.modified = modified.clone();
@@ -1359,6 +1361,70 @@ mod tests {
         let mut l = load(&thin).unwrap();
         let healed = fonts(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap());
         assert_eq!(healed.iter().find(|f| f.0 == names[0] && f.1 == 400).unwrap().2, old);
+    }
+
+    /// Earlier versions included fonts with the wrong number of vertical advances (browsers and Kindle do not
+    /// use them). Saving again fixes them.
+    #[cfg(windows)]
+    #[test]
+    fn fonts_other_readers_refuse_are_healed() {
+        let book = crate::fonts::book();
+        if book.get("Yu Mincho", 400).is_none() {
+            return;
+        }
+        let fonts = |b: &[u8]| load(b).unwrap().layout.carried.fonts;
+        let mut d = doc();
+        d.fonts.body = Some("Yu Mincho".into());
+        d.embedding = FontEmbedding::Chosen;
+        d.embed_fonts = vec!["Yu Mincho".into()];
+        let bytes = save(&mut d, &SaveOptions::default()).unwrap();
+        let good = fonts(&bytes);
+        assert!(!good.is_empty() && good.iter().all(|f| !pw_page::has_broken_tables(&f.data)));
+        // Make the number of vertical advances larger than the number of glyphs
+        let spoil = |b: &[u8]| {
+            let mut b = b.to_vec();
+            let n = usize::from(u16::from_be_bytes([b[4], b[5]]));
+            let r = (0..n).map(|i| 12 + 16 * i).find(|r| &b[*r..*r + 4] == b"vhea").unwrap();
+            let at = u32::from_be_bytes(b[r + 8..r + 12].try_into().unwrap()) as usize;
+            b[at + 34..at + 36].copy_from_slice(&23_396u16.to_be_bytes());
+            b
+        };
+        let bad = rewrite_bytes(&bytes, |_, b| Some(if good.iter().any(|f| f.data == b) { spoil(&b) } else { b }));
+        assert!(fonts(&bad).iter().all(|f| pw_page::has_broken_tables(&f.data)));
+        let mut l = load(&bad).unwrap();
+        let healed = fonts(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap());
+        assert!(healed.len() == good.len() && healed.iter().zip(&good).all(|(a, b)| a.data == b.data), "この PC にあるフォントで作り直す");
+        // For a font not on this PC, only the broken tables are removed
+        let gone = rewrite_bytes(&bad, |n, b| {
+            let text = n.ends_with(".xhtml") || n.ends_with(".css") || n.ends_with(".json") || n.ends_with(".opf") || n.ends_with(".xml");
+            Some(if text { String::from_utf8(b).unwrap().replace("Yu Mincho", "No Such Mincho").into_bytes() } else { b })
+        });
+        let mut l = load(&gone).unwrap();
+        let kept = fonts(&save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap());
+        assert!(kept.len() == good.len() && kept.iter().all(|f| f.family == "No Such Mincho" && !pw_page::has_broken_tables(&f.data)));
+        let glyphs = |f: &crate::embed::EmbeddedFont| pw_page::Face::new(&f.data, 0).unwrap().glyph_count();
+        assert!(kept.iter().zip(&good).all(|(a, b)| glyphs(a) == glyphs(b)));
+        assert!(l.layout.left_out().iter().all(|n| n != "No Such Mincho"));
+        // Glyphs with shifted numbers (an .otf taken out by an earlier version) cannot be fixed, so leave
+        // them out and report it
+        let otf = |b: &[u8]| {
+            let mut t = pw_page::tables(b).unwrap();
+            t.retain(|(t, _)| t != b"loca");
+            for (t, d) in &mut t {
+                match &t[..] {
+                    b"glyf" => *t = *b"CFF ",
+                    b"name" => *d = vec![0, 0, 0, 0, 0, 6],
+                    _ => {}
+                }
+            }
+            pw_page::from_tables(0x4F54_544F, t)
+        };
+        let cut = rewrite_bytes(&gone, |_, b| Some(if pw_page::has_broken_tables(&b) { otf(&b) } else { b }));
+        let mut l = load(&cut).unwrap();
+        assert_eq!(l.layout.carried.fonts.len(), good.len());
+        let out = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
+        assert!(fonts(&out).is_empty());
+        assert_eq!(l.layout.left_out().iter().filter(|n| *n == "No Such Mincho").count(), 1, "{:?}", l.layout.left_out());
     }
 
     /// "Redistributable fonts": only in fixed documents, fonts that may be given to anyone are included, with

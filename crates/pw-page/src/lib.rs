@@ -24,7 +24,9 @@ use skrifa::{FontRef, GlyphId, MetadataProvider};
 pub use pdf::write_pdf;
 pub use raster::{decode_png, render_line, render_one, render_page, render_png};
 pub use license::{Embedding, License};
-pub use xhtml::{epub_fonts, font_subset, font_file, local_names, to_frame_pages};
+#[doc(hidden)]
+pub use xhtml::{face_zero_tables as tables, join_tables as from_tables};
+pub use xhtml::{epub_fonts, font_file, font_subset, has_broken_tables, local_names, to_frame_pages, without_broken_tables};
 
 /// A font used in the document.
 #[derive(Clone)]

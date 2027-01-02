@@ -249,6 +249,22 @@ fn styles_inside_a_ruby_base() {
     assert!(base.iter().any(|r| r.font == 0 && r.glyphs.len() == 2));
 }
 
+/// Even if the base text starts or ends with a half-width space, in the middle or at the end of a line, the
+/// characters and the reading do not disappear.
+#[test]
+fn a_base_with_spaces_is_kept() {
+    let Some(fonts) = font() else { return };
+    for (text, base) in [("前 漢字 後", 3..11), ("前 漢字", 3..10), (" 漢字", 0..7), ("漢字 ", 0..7), ("前  ", 3..5)] {
+        let mut p = plain(text);
+        p.ruby = vec![Ruby { base, text: "かんじ".into(), tag: 0 }];
+        let lines = layout_paragraph(&fonts, &p, 100.0, &Options::default());
+        let drawn = |ruby: bool| -> String {
+            lines[0].runs.iter().filter(|r| (r.baseline < 0.0) == ruby).flat_map(|r| &r.glyphs).map(|g| g.text.as_str()).collect::<String>().split_whitespace().collect()
+        };
+        assert_eq!((drawn(false), drawn(true)), (text.split_whitespace().collect(), "かんじ".into()), "{text:?}");
+    }
+}
+
 #[test]
 fn every_character_has_a_place() {
     let Some(fonts) = font() else { return };

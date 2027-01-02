@@ -92,7 +92,16 @@ impl App {
         let used = if names.is_empty() { Vec::new() } else { font_use::used(doc, &book) };
         let mut out: Vec<Left> = Vec::new();
         for n in names {
-            let Some(f) = book.family(n) else { continue };
+            let Some(f) = book.family(n) else {
+                // A font included by an earlier version that shows other characters. It is not on this PC, so
+                // it could not be made again and was left out
+                if let Some(u) = used.iter().find(|u| u.name == *n)
+                    && !out.iter().any(|l| l.family == *n)
+                {
+                    out.push(Left { unknown: true, note: u.note(), hint: t!("font-embed-missing"), entry: None, family: n.clone() });
+                }
+                continue;
+            };
             let family = f.names[0].clone();
             if out.iter().any(|l| l.family == family) {
                 continue;
