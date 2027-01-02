@@ -147,11 +147,12 @@ impl Registry {
     }
 
     /// [`Self::rescue`] for one visible character (grapheme). Emoji that join several characters (families,
-    /// skin colors) use an emoji font that has the joined shape. Other fonts show them as separate
+    /// skin colors, keycaps) use an emoji font that has the joined shape. Other fonts show them as separate
     /// characters.
     pub fn rescue_whole(&mut self, st: yk::TextStyle, g: &str) -> Option<yk::TextStyle> {
         let c = g.chars().next()?;
-        let joined = !c.is_ascii() && g.chars().skip(1).any(|c| matches!(c, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}'));
+        // In keycaps (1️⃣), the first character is a digit
+        let joined = g.chars().skip(1).any(|n| n == '\u{20E3}' || !c.is_ascii() && matches!(n, '\u{200D}' | '\u{1F3FB}'..='\u{1F3FF}'));
         if let Some(l) = joined.then(|| self.book.emoji(self.typeset, c)).flatten() {
             let id = self.add(&l, "sans-serif");
             return Some(yk::TextStyle { cjk_font: id, latin_font: id, ..st });
@@ -1325,7 +1326,41 @@ mod tests {
             }
             // The family becomes one shape with two pictures, left and right (4 people if broken apart)
             assert_eq!(seen, [2, 1], "{mode:?}");
+            // Runs of text on fixed pages end before the next run (if the width is too small, the characters
+            // after it shift up to the end of the line)
+            for p in pw_page::to_frame_pages(&out, &|_| None).iter().filter(|_| mode == Mode::Yokogaki) {
+                let t: Vec<_> = p.items.iter().filter_map(|i| if let frame_xhtml::Item::Text(t) = i { Some(t) } else { None }).collect();
+                assert!(t.len() > 2 && t.iter().any(|t| t.text.contains('と')));
+                for w in t.windows(2).filter(|w| w[0].baseline == w[1].baseline) {
+                    // The space before and after emoji is at most 1/4 of the character size
+                    let gap = w[1].x - w[0].x - w[0].width;
+                    assert!((-0.1..w[0].size * 0.26).contains(&gap), "{gap}: {:?} {:?}", w[0], w[1]);
+                }
+            }
         }
+    }
+
+    /// Keycaps (1️⃣) become one shape in the emoji font, in the body and in notes.
+    #[cfg(windows)]
+    #[test]
+    fn keycaps_stay_in_one_piece() {
+        let key = "1\u{FE0F}\u{20E3}";
+        let mut d = doc(&[(BlockKind::Paragraph, &format!("囲み{key}と1の字\u{FFFC}。"))]);
+        let id = d.blocks()[0].id.clone();
+        let at = d.blocks()[0].text().find('\u{FFFC}').map(|b| pw_model::text::graphemes(&d.blocks()[0].text()[..b]).len()).unwrap();
+        let op = d.set_mark_op(&id, at..at + 1, MarkKind::Footnote(format!("注{key}1")), true).unwrap();
+        d.apply_op(&op).unwrap();
+        let out = layout(&d, "").unwrap();
+        let mut seen = 0;
+        for i in out.pages.iter().flat_map(|p| &p.items) {
+            let pw_page::Item::Glyphs(r) = i else { continue };
+            assert!(r.glyphs.iter().all(|g| g.id != 0), "字形のない字: {:?}", r.glyphs);
+            if out.fonts[r.font].family.contains("Emoji") {
+                assert_eq!(r.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), key);
+                seen += 1;
+            }
+        }
+        assert_eq!(seen, 2);
     }
 
     #[test]

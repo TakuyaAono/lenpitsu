@@ -2,7 +2,7 @@
 
 use frame_xhtml as fx;
 
-use crate::{Document, EMBOLDEN, Font, GlyphRun, Item, SLANT, glyph_advance};
+use crate::{Document, EMBOLDEN, Font, Glyph, GlyphRun, Item, SLANT, glyph_advance};
 
 const PX: f32 = 4.0 / 3.0;
 
@@ -70,6 +70,19 @@ fn run_paths(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
     }
 }
 
+/// When the one character `text` is typeset, the offset of its first glyph and the whole advance (in font
+/// units). `None` if it does not become `parts` glyphs.
+fn cluster_advance(font: &Font, text: &str, parts: usize) -> Option<(f32, f32)> {
+    let data: std::sync::Arc<dyn AsRef<[u8]> + Send + Sync> = font.data.clone();
+    let shaper = harfrust::Font::new(data, font.index)?;
+    let mut buf = harfrust::Buffer::new();
+    buf.push_str(text);
+    buf.guess_segment_properties();
+    harfrust::shape(&harfrust::ShaperFont::new(&shaper), &mut buf, harfrust::ShapeOptions::new()).ok()?;
+    let all = buf.glyph_positions();
+    (all.len() == parts).then(|| (all[0].x_offset as f32, all.iter().map(|p| p.x_advance as f32).sum()))
+}
+
 /// Splits a run of glyphs into strings with constant character spacing (reproduced with CSS letter-spacing).
 fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
     let font = &doc.fonts[run.font];
@@ -86,17 +99,26 @@ fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
         last_end: f32,
     }
     let mut chunks: Vec<Chunk> = Vec::new();
-    for g in &run.glyphs {
-        let adv = glyph_advance(&face, g.id, run.size) * run.hscale;
+    for (i, g) in run.glyphs.iter().enumerate() {
         if g.text.is_empty() {
             // The 2nd and later glyphs when one character became several (the first glyph has the character)
-            if let Some(c) = chunks.last_mut() {
-                c.last_end = c.last_end.max(g.x + adv);
-            }
             continue;
         }
+        let parts = 1 + run.glyphs[i + 1..].iter().take_while(|g| g.text.is_empty()).count();
+        // The width by which the reader moves on for the character. With several glyphs (such as family
+        // emoji) there are overlaps and offsets, so typeset it once more to find it
+        let (x, adv) = match if parts > 1 { cluster_advance(font, &g.text, parts) } else { None } {
+            Some((off, adv)) => {
+                let s = run.size / face.units_per_em() * run.hscale;
+                (g.x - off * s, adv * s)
+            }
+            None => {
+                let end = |g: &Glyph| g.x + glyph_advance(&face, g.id, run.size) * run.hscale;
+                (g.x, run.glyphs[i..i + parts].iter().map(end).fold(g.x, f32::max) - g.x)
+            }
+        };
         if let Some(c) = chunks.last_mut() {
-            let gap = g.x - c.last_end;
+            let gap = x - c.last_end;
             let ok = match c.delta {
                 None => gap.abs() < run.size * 2.0,
                 Some(d) => (gap - d).abs() < 0.01,
@@ -106,11 +128,11 @@ fn run_texts(doc: &Document, run: &GlyphRun, out: &mut Vec<fx::Item>) {
                 c.text.push_str(&g.text);
                 c.adv += adv;
                 c.count += 1;
-                c.last_end = g.x + adv;
+                c.last_end = x + adv;
                 continue;
             }
         }
-        chunks.push(Chunk { x: g.x, text: g.text.clone(), adv, count: 1, delta: None, last_end: g.x + adv });
+        chunks.push(Chunk { x, text: g.text.clone(), adv, count: 1, delta: None, last_end: x + adv });
     }
     for c in chunks {
         let d = c.delta.unwrap_or(0.0);

@@ -300,9 +300,9 @@ impl LayoutCache {
         self.carried = new;
     }
 
-    /// Names of the fonts that were in the opened file.
+    /// The names of the fonts in the opened file that can be kept.
     pub fn carried_fonts(&self) -> Vec<String> {
-        self.carried.fonts.iter().map(|f| f.family.clone()).collect()
+        self.carried.fonts.iter().filter(|f| !crate::embed::unusable(f)).map(|f| f.family.clone()).collect()
     }
 
     /// Fonts that appeared on the pages but were not included in the document in the previous save (one with
@@ -741,6 +741,9 @@ pub fn save_with(doc: &mut Document, opts: &SaveOptions, cache: &mut LayoutCache
             None => Vec::new(),
         };
         cache.left_out.extend(crate::embed::lost(&cache.carried.fonts, &fonts, &book));
+    } else if !opts.draft {
+        // Those that had been chosen and included in a file with only the reflow version
+        cache.left_out = if doc.embedding == FontEmbedding::Chosen { crate::embed::lost(&cache.carried.fonts, &fonts, &book) } else { Vec::new() };
     }
     if let Some(built) = cache.built.as_mut().filter(|_| with_layout) {
         built.package.modified = modified.clone();
@@ -1422,6 +1425,11 @@ mod tests {
         let cut = rewrite_bytes(&gone, |_, b| Some(if pw_page::has_broken_tables(&b) { otf(&b) } else { b }));
         let mut l = load(&cut).unwrap();
         assert_eq!(l.layout.carried.fonts.len(), good.len());
+        assert!(l.layout.carried_fonts().is_empty(), "残せないものは、残すと言わない");
+        // It is reported even when saving only the reflow version
+        let mut flow = load(&cut).unwrap();
+        save_with(&mut flow.doc, &SaveOptions { reflow_only: true, ..Default::default() }, &mut flow.layout).unwrap();
+        assert_eq!(flow.layout.left_out(), ["No Such Mincho"]);
         let out = save_with(&mut l.doc, &SaveOptions::default(), &mut l.layout).unwrap();
         assert!(fonts(&out).is_empty());
         assert_eq!(l.layout.left_out().iter().filter(|n| *n == "No Such Mincho").count(), 1, "{:?}", l.layout.left_out());

@@ -94,8 +94,11 @@ impl App {
         for n in names {
             let Some(f) = book.family(n) else {
                 // A font included by an earlier version that shows other characters. It is not on this PC, so
-                // it could not be made again and was left out
-                if let Some(u) = used.iter().find(|u| u.name == *n)
+                // it could not be made again and was left out If the document refers to it by another name,
+                // this PC cannot tell whether it is the same one. If some font is missing, take it to be that
+                // one
+                let other = |u: &&font_use::Used| u.missing && !names.contains(&u.name);
+                if let Some(u) = used.iter().find(|u| u.name == *n).or_else(|| used.iter().find(other))
                     && !out.iter().any(|l| l.family == *n)
                 {
                     out.push(Left { unknown: true, note: u.note(), hint: t!("font-embed-missing"), entry: None, family: n.clone() });
@@ -174,7 +177,9 @@ impl App {
     /// After saving, shows the window if some fonts could not be included (true if shown; what was going on
     /// continues after the window closes). With `again`, it appears even if everything was told before.
     pub(super) fn warn_left_fonts(&mut self, again: bool, path: PathBuf, then: Option<Pending>) -> bool {
-        let watched = !self.reflow_only && !self.layout_cache.failed() && self.session.doc().embedding != FontEmbedding::Never;
+        let embedding = self.session.doc().embedding;
+        // With only the reflow version, only those that had been chosen and included
+        let watched = if self.reflow_only { embedding == FontEmbedding::Chosen } else { !self.layout_cache.failed() && embedding != FontEmbedding::Never };
         if !watched {
             return false;
         }

@@ -71,6 +71,12 @@ impl Face<'_> {
         }
     }
 
+    /// Whether an EPUB can include only the characters used. Glyphs that are not TrueType (many .otf files)
+    /// cannot be taken out, so the font is included whole.
+    pub fn cuts_for_epub(&self) -> bool {
+        self.embedding().subset && self.font.data_for_tag(skrifa::Tag::new(b"glyf")).is_some()
+    }
+
     pub fn license(&self) -> License {
         let one = |id: StringId| {
             // The Japanese one if there is one

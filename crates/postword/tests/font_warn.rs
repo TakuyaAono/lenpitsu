@@ -181,6 +181,15 @@ fn left_out_fonts_are_told_once() {
     assert!(shown(&h));
     h.get_by_label("No Such Mincho");
     h.get_by_label(&tr("font-embed-missing"));
+    // It is reported even if the document refers to the font by another name, or has only the reflow version
+    for reflow in [false, true] {
+        let mut h = open(None, &root.join("cut.epub"));
+        h.state_mut().session_and_ai().0.doc_for_ops().fonts.heading = Some("ないフォント".into());
+        h.state_mut().save_checked(root.join("alias.epub"), reflow, None);
+        h.run_steps(4);
+        assert!(shown(&h), "{reflow}");
+        h.get_by_label("No Such Mincho");
+    }
 
     // When there is a version that can be downloaded: stopping goes back to the first window, and if it
     // fails, the reason is shown and it can be tried again

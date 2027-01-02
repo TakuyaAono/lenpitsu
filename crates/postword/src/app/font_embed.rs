@@ -208,7 +208,7 @@ impl FontEmbed {
                     State::NotEditable
                 } else if l.class == Class::Unknown {
                     State::Check
-                } else if l.used.math || !may.subset {
+                } else if l.used.math || embed::goes_whole(&x) {
                     State::Whole(embed::whole_size(&x))
                 } else {
                     State::Part

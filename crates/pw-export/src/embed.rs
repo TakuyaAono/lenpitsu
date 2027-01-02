@@ -234,6 +234,14 @@ fn may_share(book: &FontBook, family: &str, free: &BTreeSet<String>) -> bool {
     !all.is_empty() && all.iter().all(|l| may_embed(l).epub && (free.contains(family) || license(l).is_some()))
 }
 
+/// The font for formulas (`None` if there are no formulas). If it is included, it is included whole (with
+/// only the characters used, glyphs such as symbols in other sizes and the table for formulas would be
+/// missing).
+fn math_family(doc: &Document, book: &FontBook) -> Option<String> {
+    let has_math = doc.blocks().iter().any(|b| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Math { .. })));
+    book.math(&doc.fonts).filter(|_| has_math).map(|m| m.font.family.clone())
+}
+
 /// What "Redistributable fonts" includes. `page` holds the fonts and characters that appear on the pages.
 pub(crate) fn build_auto(doc: &Document, book: &FontBook, page: &Chars, carried: &Carried, free: &BTreeSet<String>) -> Vec<EmbeddedFont> {
     let carried = &carried.renamed(book);
@@ -246,7 +254,8 @@ pub(crate) fn build_auto(doc: &Document, book: &FontBook, page: &Chars, carried:
     for (n, chars) in page {
         used.entry(n.clone()).or_default().extend(chars);
     }
-    make(&names, &used, None, book, &carried.fonts, &kept)
+    let math = math_family(doc, book).filter(|m| names.contains(m));
+    make(&names, &used, math.as_ref(), book, &carried.fonts, &kept)
 }
 
 /// Fonts that appear on the pages but are not in the document (also those with missing characters).
@@ -264,12 +273,16 @@ pub(crate) fn left_out(page: &Chars, fonts: &[EmbeddedFont], book: &FontBook) ->
     page.iter().filter(|(n, c)| lacks(n, c)).map(|(n, _)| n.clone()).collect()
 }
 
+/// Fonts included by an earlier version that show other characters and cannot be fixed.
+pub(crate) fn unusable(f: &EmbeddedFont) -> bool {
+    pw_page::has_broken_tables(&f.data) && pw_page::without_broken_tables(&f.data).is_none()
+}
+
 /// Fonts that were in the opened file but were left out because they show other characters, and whose
 /// originals are not on this PC either.
 pub(crate) fn lost(carried: &[EmbeddedFont], fonts: &[EmbeddedFont], book: &FontBook) -> Vec<String> {
-    let broken = |c: &&EmbeddedFont| pw_page::has_broken_tables(&c.data) && pw_page::without_broken_tables(&c.data).is_none();
     let gone = |n: &String| book.family(n).is_none() && !fonts.iter().any(|f| f.family == *n);
-    let mut out: Vec<String> = carried.iter().filter(broken).map(|c| c.family.clone()).filter(gone).collect();
+    let mut out: Vec<String> = carried.iter().filter(|c| unusable(c)).map(|c| c.family.clone()).filter(gone).collect();
     out.dedup();
     out
 }
@@ -310,10 +323,7 @@ pub(crate) fn build(doc: &Document, book: &FontBook, page: &Chars, carried: &[Em
             names.insert(f.1.font.family.clone());
         }
     }
-    // Embed math fonts whole (with only the characters in use, glyphs such as size variants of symbols would
-    // be lost)
-    let has_math = doc.blocks().iter().any(|b| b.marks().iter().any(|m| matches!(m.kind, MarkKind::Math { .. })));
-    let math = book.math(&doc.fonts).filter(|_| has_math).map(|m| m.font.family.clone());
+    let math = math_family(doc, book);
     // When saving without laying out pages, the characters of substitute fonts are not known. Include the
     // characters that no other font has
     let mut kept = BTreeSet::new();
@@ -384,7 +394,7 @@ fn make(names: &BTreeSet<String>, used: &Chars, math: Option<&String>, book: &Fo
         for (l, face) in &here {
             let font = page_font(l);
             // Fonts in a form that cannot be subset are embedded whole
-            let part = if face.embedding().subset && !whole { pw_page::font_subset(&font, chars) } else { None };
+            let part = if face.cuts_for_epub() && !whole { pw_page::font_subset(&font, chars) } else { None };
             let Some(data) = part.or_else(|| pw_page::font_file(&font)) else { continue };
             let ext = if data.starts_with(b"OTTO") { "otf" } else { "ttf" };
             out.push(EmbeddedFont {
@@ -451,6 +461,11 @@ pub(crate) fn for_pdf(doc: &Document, book: &FontBook) -> (Document, Vec<String>
         let _ = d.apply_op(op);
     }
     (d, dropped)
+}
+
+/// Whether it will be included whole in an EPUB.
+pub fn goes_whole(l: &Loaded) -> bool {
+    !pw_page::Face::new(&l.data, l.font.index).is_some_and(|f| f.cuts_for_epub())
 }
 
 /// Whether this font may be embedded in documents.
