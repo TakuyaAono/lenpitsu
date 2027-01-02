@@ -1435,6 +1435,30 @@ mod tests {
         assert_eq!(l.layout.left_out().iter().filter(|n| *n == "No Such Mincho").count(), 1, "{:?}", l.layout.left_out());
     }
 
+    /// If the body and the formulas use the same font, it is included whole even with "Include those that may
+    /// be redistributed" (the table for formulas and glyphs such as stretched brackets are needed).
+    #[test]
+    fn a_body_in_the_formula_font_goes_in_whole() {
+        let Some(math) = crate::fonts::book().math(&Default::default()).filter(|m| crate::embed::may_embed(m).epub) else { return };
+        let name = math.font.family.clone();
+        for formula in [false, true] {
+            let mut d = doc();
+            d.meta.language = "en".into();
+            d.fonts.body = Some(name.clone());
+            let id = d.blocks().iter().find(|b| b.len() > 2).unwrap().id.clone();
+            if formula {
+                let op = d.insert_text_op(&id, 0, "\u{FFFC}", &[]);
+                d.apply_op(&op).unwrap();
+                let op = d.set_mark_op(&id, 0..1, MarkKind::math("x", false), true).unwrap();
+                d.apply_op(&op).unwrap();
+            }
+            let opts = SaveOptions { free_fonts: [name.clone()].into(), ..Default::default() };
+            let fonts = load(&save(&mut d, &opts).unwrap()).unwrap().layout.carried.fonts;
+            let f = fonts.iter().find(|f| f.family == name).expect("入る");
+            assert_eq!(pw_page::tables(&f.data).unwrap().iter().any(|(t, _)| t == b"MATH"), formula);
+        }
+    }
+
     /// "Redistributable fonts": only in fixed documents, fonts that may be given to anyone are included, with
     /// only the characters in use.
     #[cfg(windows)]
